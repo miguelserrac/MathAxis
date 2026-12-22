@@ -50,6 +50,15 @@ ttf-parser = "0.25"
 tempfile = "3"
 pollster = "0.4"
 
+[workspace.lints.clippy]
+# Constructores simbólicos: `a.neg()` crea un nodo, no opera con números.
+should_implement_trait = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+type_complexity = "allow"
+# `!(x <= y)` distingue a propósito el caso NaN.
+neg_cmp_op_on_partial_ord = "allow"
+
 [profile.release]
 lto = "thin"
 strip = true

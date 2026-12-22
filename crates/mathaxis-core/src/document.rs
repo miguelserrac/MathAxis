@@ -1,0 +1,1245 @@
+//! Documento: lo que se guarda, se deshace y comparten la interfaz y el servidor MCP.
+
+use crate::{
+    expr::Expr,
+    model::Model,
+    num::fmt_real,
+    parser::{literal, parse_row, scan, RowAst, MAX_INPUT},
+    strings::{Msg, S},
+};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// Colores que se asignan por turno a las filas nuevas.
+pub const PALETTE: [&str; 6] = [
+    "#F57C24", "#C9D1DA", "#5AA9E6", "#7BC67E", "#B48EAD", "#E5C07B",
+];
+
+pub const MAX_ROWS: usize = 500;
+pub const MAX_PARAMS: usize = 200;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RowType {
+    #[default]
+    Expression,
+    Note,
+    Folder,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fill {
+    #[default]
+    Solid,
+    Mesh,
+    Translucent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// Aspecto de un objeto. En el archivo solo aparece lo que cambia.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    /// Grosor de línea en píxeles.
+    pub width: f32,
+    pub dash: Dash,
+    pub fill: Fill,
+    pub opacity: f32,
+    /// Color según la altura.
+    pub by_height: bool,
+    /// Curvas de nivel sobre la superficie.
+    pub contours: bool,
+    /// Curvas de nivel proyectadas en la base de la caja.
+    pub projected: bool,
+    pub contour_count: u32,
+    /// Malla sobre la superficie sólida.
+    pub grid: bool,
+    /// Flechas por lado en un campo vectorial.
+    pub density: u32,
+    pub arrows: bool,
+    pub streamlines: bool,
+    /// Partículas que recorren el campo.
+    pub flow: bool,
+    pub label: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            width: 2.5,
+            dash: Dash::Solid,
+            fill: Fill::Solid,
+            opacity: 0.55,
+            by_height: false,
+            contours: false,
+            projected: false,
+            contour_count: 12,
+            grid: true,
+            density: 12,
+            arrows: true,
+            streamlines: false,
+            flow: false,
+            label: true,
+        }
+    }
+}
+
+impl Style {
+    /// Lleva los valores a su intervalo admitido.
+    pub fn sanitize(&mut self) {
+        let d = Style::default();
+        let fix = |x: f32, lo: f32, hi: f32, d: f32| {
+            if x.is_finite() {
+                x.clamp(lo, hi)
+            } else {
+                d
+            }
+        };
+        self.width = fix(self.width, 0.5, 12.0, d.width);
+        self.opacity = fix(self.opacity, 0.05, 1.0, d.opacity);
+        self.contour_count = self.contour_count.clamp(1, 60);
+        self.density = self.density.clamp(3, 40);
+    }
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+fn yes() -> bool {
+    true
+}
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    pub id: String,
+    pub input: String,
+    #[serde(default = "yes")]
+    pub visible: bool,
+    #[serde(default = "first_color")]
+    pub color: String,
+    #[serde(default)]
+    pub style: Style,
+    #[serde(default, rename = "type", skip_serializing_if = "is_default")]
+    pub kind: RowType,
+    /// Carpeta que contiene la fila.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub collapsed: bool,
+    /// Se edita como texto lineal.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub text_mode: bool,
+}
+
+fn first_color() -> String {
+    PALETTE[0].into()
+}
+
+impl Row {
+    pub fn is_expression(&self) -> bool {
+        self.kind == RowType::Expression
+    }
+
+    /// Color `#RRGGBB` como tres bytes.
+    pub fn rgb(&self) -> [u8; 3] {
+        parse_color(&self.color).unwrap_or([0xF5, 0x7C, 0x24])
+    }
+}
+
+pub fn parse_color(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Animation {
+    /// Vuelve al mínimo al llegar al máximo.
+    #[default]
+    Loop,
+    /// Va y viene.
+    Bounce,
+    Once,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Param {
+    pub name: String,
+    pub value: f64,
+    #[serde(default = "minus_ten")]
+    pub min: f64,
+    #[serde(default = "ten")]
+    pub max: f64,
+    #[serde(default = "hundredth")]
+    pub step: f64,
+    #[serde(default)]
+    pub animation: Animation,
+    #[serde(default = "one")]
+    pub speed: f64,
+}
+
+fn minus_ten() -> f64 {
+    -10.0
+}
+fn ten() -> f64 {
+    10.0
+}
+fn hundredth() -> f64 {
+    0.01
+}
+fn one() -> f64 {
+    1.0
+}
+
+impl Param {
+    pub fn new(name: &str) -> Param {
+        // `t` es el tiempo: empieza en cero y no retrocede.
+        let time = name == "t";
+        Param {
+            name: name.into(),
+            value: if time { 0.0 } else { 1.0 },
+            min: if time { 0.0 } else { -10.0 },
+            max: 10.0,
+            step: 0.01,
+            animation: Animation::Loop,
+            speed: 1.0,
+        }
+    }
+
+    /// Ajusta el valor al paso y a los límites.
+    pub fn snap(&self, x: f64) -> f64 {
+        let x = if self.step > 0.0 {
+            let k = ((x - self.min) / self.step).round();
+            // Redondeo decimal: 0.1 + 0.2 debe quedar en 0.3.
+            let v = self.min + k * self.step;
+            let digits = (-self.step.abs().log10()).ceil().clamp(0.0, 12.0) as usize + 2;
+            format!("{v:.digits$}").parse().unwrap_or(v)
+        } else {
+            x
+        };
+        x.clamp(self.min, self.max)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewMode {
+    #[serde(rename = "2d")]
+    D2,
+    #[default]
+    #[serde(rename = "3d")]
+    D3,
+    #[serde(rename = "split")]
+    Split,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Camera {
+    /// Acimut y elevación en grados.
+    pub yaw: f64,
+    pub pitch: f64,
+    /// Distancia relativa al tamaño de la caja.
+    pub distance: f64,
+    /// Punto al que mira, en coordenadas de la caja normalizada.
+    pub target: [f64; 3],
+    pub orthographic: bool,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            yaw: -52.0,
+            pitch: 27.0,
+            distance: 3.6,
+            target: [0.0; 3],
+            orthographic: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bounds {
+    pub x: [f64; 2],
+    pub y: [f64; 2],
+    pub z: [f64; 2],
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        let r = [-5.0, 5.0];
+        Self { x: r, y: r, z: r }
+    }
+}
+
+impl Bounds {
+    pub fn axes(&self) -> [[f64; 2]; 3] {
+        [self.x, self.y, self.z]
+    }
+    pub fn set(&mut self, k: usize, r: [f64; 2]) {
+        match k {
+            0 => self.x = r,
+            1 => self.y = r,
+            _ => self.z = r,
+        }
+    }
+    /// Radio que cubre la caja en el plano XY.
+    pub fn radius(&self) -> f64 {
+        let m = |r: [f64; 2]| r[0].abs().max(r[1].abs());
+        m(self.x).min(m(self.y))
+    }
+}
+
+/// Ventana del plano: centro y unidades por píxel.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plane2 {
+    pub center: [f64; 2],
+    /// Unidades visibles a lo ancho.
+    pub width: f64,
+}
+
+impl Default for Plane2 {
+    fn default() -> Self {
+        Self {
+            center: [0.0, 0.0],
+            width: 16.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClipPlane {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Se conserva el lado `n · p ≤ d`.
+    pub normal: [f64; 3],
+    pub offset: f64,
+}
+
+/// Coordenadas con las que se leen los puntos y se dibuja la rejilla.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Coords {
+    #[default]
+    Cartesian,
+    Polar,
+    Cylindrical,
+    Spherical,
+}
+
+/// Punto fijado al trazar.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pin {
+    pub at: [f64; 3],
+    /// Se fijó en el plano y no en el espacio.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub flat: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    pub mode: ViewMode,
+    pub camera: Camera,
+    pub bounds: Bounds,
+    pub plane: Plane2,
+    pub clip_planes: Vec<ClipPlane>,
+    pub coords: Coords,
+    #[serde(skip_serializing_if = "is_true")]
+    pub grid: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub axes: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub show_box: bool,
+    #[serde(skip_serializing_if = "is_true")]
+    pub lighting: bool,
+    /// Misma escala en los tres ejes.
+    #[serde(skip_serializing_if = "is_default")]
+    pub equal: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<Pin>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            mode: ViewMode::D3,
+            camera: Camera::default(),
+            bounds: Bounds::default(),
+            plane: Plane2::default(),
+            clip_planes: Vec::new(),
+            coords: Coords::Cartesian,
+            grid: true,
+            axes: true,
+            show_box: true,
+            lighting: true,
+            equal: false,
+            pins: Vec::new(),
+        }
+    }
+}
+
+/// Planos de corte admitidos.
+pub const MAX_CLIPS: usize = 3;
+
+impl View {
+    pub fn check(&self) -> Result<(), Msg> {
+        let c = &self.camera;
+        let nums = [c.yaw, c.pitch, c.distance, self.plane.width]
+            .into_iter()
+            .chain(c.target)
+            .chain(self.plane.center);
+        if nums.into_iter().any(|x| !x.is_finite()) {
+            return Err(S::BadView.into());
+        }
+        if c.distance <= 0.0 || !(1e-12..=1e12).contains(&self.plane.width) {
+            return Err(S::BadView.into());
+        }
+        for r in self.bounds.axes() {
+            let ok = r[0].is_finite() && r[1].is_finite() && r[1] > r[0] && r[1] - r[0] < 1e9;
+            if !ok {
+                return Err(S::BadBounds.into());
+            }
+        }
+        if self.clip_planes.len() > MAX_CLIPS {
+            return Err(Msg::with(S::TooManyClips, [MAX_CLIPS.to_string()]));
+        }
+        for p in &self.clip_planes {
+            let n: f64 = p.normal.iter().map(|x| x * x).sum();
+            if !(n.is_finite() && n > 0.0 && p.offset.is_finite()) {
+                return Err(S::BadClip.into());
+            }
+        }
+        if self.pins.len() > 100 || self.pins.iter().flat_map(|p| p.at).any(|x| !x.is_finite()) {
+            return Err(S::BadView.into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    /// Dormand-Prince 5(4) adaptativo.
+    #[default]
+    Dopri5,
+    /// Runge-Kutta clásico de paso fijo.
+    Rk4,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimView {
+    #[default]
+    Trajectory,
+    Phase,
+    Series,
+}
+
+/// Dibujo mecánico que acompaña a una trayectoria.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mechanism {
+    #[default]
+    None,
+    Pendulum,
+    DoublePendulum,
+}
+
+/// Configuración de un sistema dinámico, asociada a sus variables.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Simulation {
+    pub system: String,
+    pub method: Method,
+    pub step: f64,
+    pub rtol: f64,
+    pub atol: f64,
+    pub duration: f64,
+    /// Estados iniciales adicionales.
+    pub starts: Vec<Vec<f64>>,
+    /// Estados que se dibujan en cada eje.
+    pub axes: Vec<usize>,
+    pub view: SimView,
+    pub speed: f64,
+    /// Longitud de la estela en unidades de tiempo; 0 la deja completa.
+    pub trail: f64,
+    pub nullclines: bool,
+    pub direction_field: bool,
+    pub equilibria: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub mechanism: Mechanism,
+}
+
+impl Default for Simulation {
+    fn default() -> Self {
+        Self {
+            system: String::new(),
+            method: Method::Dopri5,
+            step: 0.01,
+            rtol: 1e-8,
+            atol: 1e-10,
+            duration: 40.0,
+            starts: Vec::new(),
+            axes: Vec::new(),
+            view: SimView::Trajectory,
+            speed: 1.0,
+            trail: 0.0,
+            nullclines: true,
+            direction_field: true,
+            equilibria: true,
+            mechanism: Mechanism::None,
+        }
+    }
+}
+
+/// Trayectorias simultáneas de un sistema.
+pub const MAX_STARTS: usize = 24;
+
+impl Simulation {
+    pub fn check(&self) -> Result<(), Msg> {
+        let pos = |x: f64| x.is_finite() && x > 0.0;
+        if !(pos(self.step)
+            && pos(self.rtol)
+            && pos(self.atol)
+            && pos(self.duration)
+            && pos(self.speed)
+            && self.trail >= 0.0)
+            || self.duration > 1e6
+            || self.rtol < 1e-13
+        {
+            return Err(S::BadSimulation.into());
+        }
+        if self.starts.len() > MAX_STARTS {
+            return Err(Msg::with(S::TooManyStarts, [MAX_STARTS.to_string()]));
+        }
+        if self.starts.iter().flatten().any(|x| !x.is_finite()) {
+            return Err(S::BadSimulation.into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub expressions: Vec<Row>,
+    #[serde(default)]
+    pub parameters: Vec<Param>,
+    #[serde(default)]
+    pub view: View,
+    #[serde(default)]
+    pub simulations: Vec<Simulation>,
+}
+
+impl Document {
+    pub fn row(&self, id: &str) -> Result<&Row, Msg> {
+        self.expressions
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| Msg::with(S::NoSuchRow, [id.to_owned()]))
+    }
+
+    pub fn index(&self, id: &str) -> Result<usize, Msg> {
+        self.expressions
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| Msg::with(S::NoSuchRow, [id.to_owned()]))
+    }
+
+    pub fn param(&self, name: &str) -> Option<&Param> {
+        self.parameters.iter().find(|p| p.name == name)
+    }
+
+    pub fn value(&self, name: &str) -> Option<f64> {
+        self.param(name).map(|p| p.value)
+    }
+
+    fn fresh_id(&self) -> String {
+        let max = self
+            .expressions
+            .iter()
+            .filter_map(|r| r.id.strip_prefix('e')?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("e{}", max.saturating_add(1))
+    }
+
+    /// Color de la siguiente fila dibujable.
+    fn next_color(&self) -> String {
+        let n = self
+            .expressions
+            .iter()
+            .filter(|r| r.is_expression() && !r.input.trim().is_empty())
+            .count();
+        PALETTE[n % PALETTE.len()].into()
+    }
+
+    pub fn simulation(&self, system: &str) -> Simulation {
+        self.simulations
+            .iter()
+            .find(|s| s.system == system)
+            .cloned()
+            .unwrap_or_else(|| Simulation {
+                system: system.into(),
+                ..Default::default()
+            })
+    }
+
+    /// Sincroniza los parámetros con las filas `a = 1.5`.
+    fn sync_literals(&mut self) {
+        let ctx = scan(
+            self.expressions
+                .iter()
+                .filter(|r| r.is_expression())
+                .map(|r| r.input.as_str()),
+        );
+        let mut found: Vec<(String, f64)> = Vec::new();
+        for r in self.expressions.iter().filter(|r| r.is_expression()) {
+            if let Ok(RowAst::Eq(Expr::Var(n), rhs, _)) = parse_row(&r.input, &ctx) {
+                if let Some(x) = literal(&rhs) {
+                    found.push((n.to_string(), x));
+                }
+            }
+        }
+        // Una coordenada solo es parámetro si algún sistema la usa así.
+        let model = found
+            .iter()
+            .any(|(n, _)| crate::parser::RESERVED.contains(&n.as_str()) && n != "t")
+            .then(|| Model::build(self));
+        for (name, x) in found {
+            let coord = crate::parser::RESERVED.contains(&name.as_str()) && name != "t";
+            if coord && !model.as_ref().is_some_and(|m| m.is_param(&name)) {
+                continue;
+            }
+            let room = self.parameters.len() < MAX_PARAMS;
+            match self.parameters.iter_mut().find(|p| p.name == name) {
+                Some(p) => {
+                    p.value = x;
+                    p.min = p.min.min(x);
+                    p.max = p.max.max(x);
+                }
+                None if room => {
+                    let mut p = Param::new(&name);
+                    p.value = x;
+                    let reach = |x: f64| 10f64.powf(x.abs().max(1.0).log10().ceil()).max(10.0);
+                    if x.abs() > 10.0 {
+                        p.max = reach(x);
+                        p.min = -p.max;
+                    }
+                    self.parameters.push(p);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Reescribe la fila que define el parámetro, si existe.
+    fn write_literal(&mut self, name: &str, x: f64) {
+        for r in &mut self.expressions {
+            if !r.is_expression() {
+                continue;
+            }
+            let Some((head, rhs)) = r.input.split_once('=') else {
+                continue;
+            };
+            let same = matches!(
+                parse_row(head, &Default::default()),
+                Ok(RowAst::Expr(Expr::Var(n), _)) if *n == *name
+            );
+            let lit = matches!(
+                parse_row(rhs, &Default::default()),
+                Ok(RowAst::Expr(e, ref g)) if g.is_empty() && literal(&e).is_some()
+            );
+            if same && lit {
+                r.input = format!("{} = {}", head.trim(), fmt_real(x));
+            }
+        }
+    }
+
+    pub fn validate(&mut self) -> Result<(), Msg> {
+        if self.expressions.len() > MAX_ROWS {
+            return Err(Msg::with(S::TooManyRows, [MAX_ROWS.to_string()]));
+        }
+        if self.parameters.len() > MAX_PARAMS {
+            return Err(Msg::with(S::TooManyParams, [MAX_PARAMS.to_string()]));
+        }
+        let mut ids = std::collections::HashSet::new();
+        for r in &mut self.expressions {
+            if r.id.is_empty() || !ids.insert(r.id.clone()) {
+                return Err(Msg::with(S::DuplicateId, [r.id.clone()]));
+            }
+            if parse_color(&r.color).is_none() {
+                return Err(Msg::with(S::BadColor, [r.color.clone()]));
+            }
+            if r.input.chars().count() > MAX_INPUT {
+                return Err(S::TooLong.into());
+            }
+            r.style.sanitize();
+        }
+        // Una fila no puede pertenecer a una carpeta que no existe.
+        let folders: Vec<String> = self
+            .expressions
+            .iter()
+            .filter(|r| r.kind == RowType::Folder)
+            .map(|r| r.id.clone())
+            .collect();
+        for r in &mut self.expressions {
+            if r.folder.as_ref().is_some_and(|f| !folders.contains(f)) || r.kind == RowType::Folder
+            {
+                r.folder = None;
+            }
+        }
+        let mut names = std::collections::HashSet::new();
+        for p in &self.parameters {
+            check_param(p)?;
+            if !names.insert(p.name.clone()) {
+                return Err(Msg::with(S::Repeated, [p.name.clone()]));
+            }
+        }
+        self.view.check()?;
+        self.simulations.iter().try_for_each(Simulation::check)
+    }
+}
+
+fn check_param(p: &Param) -> Result<(), Msg> {
+    let ident = matches!(
+        parse_row(&p.name, &Default::default()),
+        Ok(RowAst::Expr(Expr::Var(n), _)) if *n == *p.name
+    );
+    if !ident {
+        return Err(Msg::with(S::BadParamName, [p.name.clone()]));
+    }
+    let ok = [p.value, p.min, p.max, p.step, p.speed]
+        .iter()
+        .all(|x| x.is_finite())
+        && p.min < p.max
+        && p.step >= 0.0
+        && p.speed > 0.0;
+    if ok {
+        Ok(())
+    } else {
+        Err(Msg::with(S::BadParamRange, [p.name.clone()]))
+    }
+}
+
+/// Cambio parcial de un parámetro.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParamPatch {
+    pub value: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    pub animation: Option<Animation>,
+    pub speed: Option<f64>,
+}
+
+/// Todo cambio del documento, venga de la interfaz o del servidor MCP.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    Add {
+        input: String,
+        kind: RowType,
+        index: Option<usize>,
+        folder: Option<String>,
+        color: Option<String>,
+    },
+    Edit {
+        id: String,
+        input: String,
+    },
+    SetVisible {
+        ids: Vec<String>,
+        visible: bool,
+    },
+    SetColor {
+        id: String,
+        color: String,
+    },
+    SetStyle {
+        id: String,
+        style: Style,
+    },
+    SetTextMode {
+        id: String,
+        on: bool,
+    },
+    SetCollapsed {
+        id: String,
+        on: bool,
+    },
+    Remove {
+        ids: Vec<String>,
+    },
+    Duplicate {
+        id: String,
+    },
+    /// Mueve la fila (o la carpeta con su contenido) delante de `before`.
+    Move {
+        id: String,
+        before: Option<String>,
+        folder: Option<String>,
+    },
+    AddParams(Vec<String>),
+    SetParam {
+        name: String,
+        patch: ParamPatch,
+    },
+    RemoveParam(String),
+    SetView(Box<View>),
+    SetSimulation(Box<Simulation>),
+    SetTitle(String),
+    Replace(Box<Document>),
+    Batch(Vec<Command>),
+}
+
+impl Command {
+    pub fn add(input: impl Into<String>) -> Command {
+        Command::Add {
+            input: input.into(),
+            kind: RowType::Expression,
+            index: None,
+            folder: None,
+            color: None,
+        }
+    }
+
+    /// Clave de los cambios que se agrupan en un solo paso de deshacer.
+    fn merge_key(&self) -> Option<String> {
+        match self {
+            Command::Edit { id, .. } => Some(format!("edit {id}")),
+            Command::SetParam { name, .. } => Some(format!("param {name}")),
+            Command::SetView(_) => Some("view".into()),
+            Command::SetStyle { id, .. } => Some(format!("style {id}")),
+            Command::SetColor { id, .. } => Some(format!("color {id}")),
+            Command::SetSimulation(s) => Some(format!("sim {}", s.system)),
+            _ => None,
+        }
+    }
+}
+
+/// Aplica un cambio; devuelve los identificadores de las filas creadas.
+fn apply(doc: &mut Document, c: Command) -> Result<Vec<String>, Msg> {
+    let mut created = Vec::new();
+    match c {
+        Command::Add {
+            input,
+            kind,
+            index,
+            folder,
+            color,
+        } => {
+            if doc.expressions.len() >= MAX_ROWS {
+                return Err(Msg::with(S::TooManyRows, [MAX_ROWS.to_string()]));
+            }
+            if input.chars().count() > MAX_INPUT {
+                return Err(S::TooLong.into());
+            }
+            if let Some(c) = &color {
+                parse_color(c).ok_or_else(|| Msg::with(S::BadColor, [c.clone()]))?;
+            }
+            let id = doc.fresh_id();
+            let row = Row {
+                id: id.clone(),
+                input,
+                visible: true,
+                color: color.unwrap_or_else(|| doc.next_color()),
+                style: Style::default(),
+                kind,
+                folder: folder.filter(|_| kind != RowType::Folder),
+                collapsed: false,
+                text_mode: false,
+            };
+            let at = index.unwrap_or(doc.expressions.len());
+            doc.expressions.insert(at.min(doc.expressions.len()), row);
+            doc.sync_literals();
+            created.push(id);
+        }
+        Command::Edit { id, input } => {
+            if input.chars().count() > MAX_INPUT {
+                return Err(S::TooLong.into());
+            }
+            let i = doc.index(&id)?;
+            doc.expressions[i].input = input;
+            if doc.expressions[i].is_expression() {
+                doc.sync_literals();
+            }
+        }
+        Command::SetVisible { ids, visible } => {
+            for id in ids {
+                let i = doc.index(&id)?;
+                doc.expressions[i].visible = visible;
+                if doc.expressions[i].kind == RowType::Folder {
+                    for r in &mut doc.expressions {
+                        if r.folder.as_deref() == Some(&id) {
+                            r.visible = visible;
+                        }
+                    }
+                }
+            }
+        }
+        Command::SetColor { id, color } => {
+            parse_color(&color).ok_or_else(|| Msg::with(S::BadColor, [color.clone()]))?;
+            let i = doc.index(&id)?;
+            doc.expressions[i].color = color;
+        }
+        Command::SetStyle { id, mut style } => {
+            style.sanitize();
+            let i = doc.index(&id)?;
+            doc.expressions[i].style = style;
+        }
+        Command::SetTextMode { id, on } => {
+            let i = doc.index(&id)?;
+            doc.expressions[i].text_mode = on;
+        }
+        Command::SetCollapsed { id, on } => {
+            let i = doc.index(&id)?;
+            doc.expressions[i].collapsed = on;
+        }
+        Command::Remove { ids } => {
+            for id in ids {
+                let i = doc.index(&id)?;
+                doc.expressions.remove(i);
+                // El contenido de una carpeta queda suelto.
+                for r in &mut doc.expressions {
+                    if r.folder.as_deref() == Some(&id) {
+                        r.folder = None;
+                    }
+                }
+            }
+            drop_orphans(doc);
+        }
+        Command::Duplicate { id } => {
+            let i = doc.index(&id)?;
+            if doc.expressions.len() >= MAX_ROWS {
+                return Err(Msg::with(S::TooManyRows, [MAX_ROWS.to_string()]));
+            }
+            let mut r = doc.expressions[i].clone();
+            r.id = doc.fresh_id();
+            r.color = doc.next_color();
+            created.push(r.id.clone());
+            doc.expressions.insert(i + 1, r);
+        }
+        Command::Move { id, before, folder } => {
+            let i = doc.index(&id)?;
+            let is_folder = doc.expressions[i].kind == RowType::Folder;
+            if before.as_deref() == Some(&id) {
+                return Ok(created);
+            }
+            let (moved, rest): (Vec<Row>, Vec<Row>) = std::mem::take(&mut doc.expressions)
+                .into_iter()
+                .partition(|r| r.id == id || (is_folder && r.folder.as_deref() == Some(&id)));
+            let mut moved = moved;
+            if !is_folder {
+                let ok = |f: &String| rest.iter().any(|r| r.id == *f && r.kind == RowType::Folder);
+                moved[0].folder = folder.filter(ok);
+            }
+            let at = before
+                .and_then(|b| rest.iter().position(|r| r.id == b))
+                .unwrap_or(rest.len());
+            doc.expressions = rest;
+            doc.expressions.splice(at..at, moved);
+        }
+        Command::AddParams(names) => {
+            for n in names {
+                if doc.param(&n).is_some() {
+                    continue;
+                }
+                if doc.parameters.len() >= MAX_PARAMS {
+                    return Err(Msg::with(S::TooManyParams, [MAX_PARAMS.to_string()]));
+                }
+                let p = Param::new(&n);
+                check_param(&p)?;
+                doc.parameters.push(p);
+            }
+        }
+        Command::SetParam { name, patch } => {
+            let i = doc
+                .parameters
+                .iter()
+                .position(|p| p.name == name)
+                .ok_or_else(|| Msg::with(S::NoSuchParam, [name.clone()]))?;
+            let mut p = doc.parameters[i].clone();
+            p.min = patch.min.unwrap_or(p.min);
+            p.max = patch.max.unwrap_or(p.max);
+            p.step = patch.step.unwrap_or(p.step);
+            p.animation = patch.animation.unwrap_or(p.animation);
+            p.speed = patch.speed.unwrap_or(p.speed);
+            if let Some(v) = patch.value {
+                p.value = v;
+                // Un valor escrito a mano amplía el intervalo si hace falta.
+                if v.is_finite() {
+                    if patch.min.is_none() {
+                        p.min = p.min.min(v);
+                    }
+                    if patch.max.is_none() {
+                        p.max = p.max.max(v);
+                    }
+                }
+            }
+            check_param(&p)?;
+            p.value = p.value.clamp(p.min, p.max);
+            let changed = p.value != doc.parameters[i].value;
+            let v = p.value;
+            doc.parameters[i] = p;
+            if changed {
+                doc.write_literal(&name, v);
+            }
+        }
+        Command::RemoveParam(name) => {
+            let n = doc.parameters.len();
+            doc.parameters.retain(|p| p.name != name);
+            if doc.parameters.len() == n {
+                return Err(Msg::with(S::NoSuchParam, [name]));
+            }
+        }
+        Command::SetView(v) => {
+            v.check()?;
+            doc.view = *v;
+        }
+        Command::SetSimulation(s) => {
+            s.check()?;
+            match doc.simulations.iter_mut().find(|x| x.system == s.system) {
+                Some(x) => *x = *s,
+                None => doc.simulations.push(*s),
+            }
+        }
+        Command::SetTitle(t) => doc.title = t.chars().take(200).collect(),
+        Command::Replace(mut d) => {
+            d.validate()?;
+            *doc = *d;
+        }
+        Command::Batch(list) => {
+            for c in list {
+                created.extend(apply(doc, c)?);
+            }
+        }
+    }
+    Ok(created)
+}
+
+/// Quita los parámetros que ya no usa ninguna fila.
+fn drop_orphans(doc: &mut Document) {
+    let m = Model::build(doc);
+    let used: std::collections::HashSet<String> = m
+        .rows
+        .iter()
+        .flat_map(|r| {
+            let own = r.name.iter().map(|n| n.to_string());
+            r.uses
+                .iter()
+                .map(|u| u.to_string())
+                .chain(own)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    // Una fila con error puede volver a necesitar el suyo.
+    if m.rows.iter().any(|r| r.error.is_some()) {
+        return;
+    }
+    doc.parameters.retain(|p| used.contains(&p.name));
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    doc: Arc<Document>,
+    label: String,
+}
+
+/// Pasos de deshacer que se conservan.
+const MAX_HISTORY: usize = 200;
+
+/// Documento abierto con su historial. Es la única fuente de verdad.
+#[derive(Clone, Debug, Default)]
+pub struct Session {
+    doc: Arc<Document>,
+    undo: Vec<Entry>,
+    redo: Vec<Entry>,
+    /// Clave del último cambio, mientras pueda agruparse con el siguiente.
+    merging: Option<String>,
+    revision: u64,
+    /// Revisión de la última vez que se guardó.
+    saved: Arc<Document>,
+}
+
+impl Session {
+    pub fn new(doc: Document) -> Session {
+        let doc = Arc::new(doc);
+        Session {
+            saved: doc.clone(),
+            doc,
+            ..Default::default()
+        }
+    }
+
+    pub fn doc(&self) -> &Arc<Document> {
+        &self.doc
+    }
+
+    /// Aumenta con cada cambio.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        // La navegación con el ratón no cuenta como cambio sin guardar.
+        let same = |a: &Document, b: &Document| {
+            a.title == b.title
+                && a.expressions == b.expressions
+                && a.parameters == b.parameters
+                && a.simulations == b.simulations
+                && a.view.bounds == b.view.bounds
+                && a.view.clip_planes == b.view.clip_planes
+                && a.view.mode == b.view.mode
+                && a.view.pins == b.view.pins
+        };
+        !Arc::ptr_eq(&self.doc, &self.saved) && !same(&self.doc, &self.saved)
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved = self.doc.clone();
+        self.seal();
+    }
+
+    /// Obliga a volver a guardar, como tras recuperar un cierre inesperado.
+    pub fn mark_unsaved(&mut self) {
+        self.saved = Arc::new(Document {
+            title: "\u{0}".into(),
+            ..Default::default()
+        });
+    }
+
+    /// El siguiente cambio empieza un paso de deshacer nuevo.
+    pub fn seal(&mut self) {
+        self.merging = None;
+    }
+
+    pub fn execute(&mut self, c: Command, label: impl Into<String>) -> Result<Vec<String>, Msg> {
+        let key = c.merge_key();
+        let mut next = (*self.doc).clone();
+        let created = apply(&mut next, c)?;
+        if next == *self.doc {
+            return Ok(created);
+        }
+        if key.is_none() || key != self.merging {
+            self.undo.push(Entry {
+                doc: self.doc.clone(),
+                label: label.into(),
+            });
+            if self.undo.len() > MAX_HISTORY {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+        self.merging = key;
+        self.doc = Arc::new(next);
+        self.revision += 1;
+        Ok(created)
+    }
+
+    /// Cambio que no forma parte del historial: navegar o animar.
+    pub fn transient(&mut self, f: impl FnOnce(&mut Document)) {
+        let d = Arc::make_mut(&mut self.doc);
+        f(d);
+        self.revision += 1;
+    }
+
+    /// Mueve parámetros durante una animación.
+    pub fn animate(&mut self, values: &[(String, f64)]) {
+        self.transient(|d| {
+            for (n, v) in values {
+                if let Some(p) = d.parameters.iter_mut().find(|p| p.name == *n) {
+                    p.value = *v;
+                    d.write_literal(n, *v);
+                }
+            }
+        });
+    }
+
+    pub fn undo(&mut self) -> Option<String> {
+        let e = self.undo.pop()?;
+        let now = std::mem::replace(&mut self.doc, e.doc);
+        self.redo.push(Entry {
+            doc: now,
+            label: e.label.clone(),
+        });
+        self.revision += 1;
+        self.seal();
+        Some(e.label)
+    }
+
+    pub fn redo(&mut self) -> Option<String> {
+        let e = self.redo.pop()?;
+        let now = std::mem::replace(&mut self.doc, e.doc);
+        self.undo.push(Entry {
+            doc: now,
+            label: e.label.clone(),
+        });
+        self.revision += 1;
+        self.seal();
+        Some(e.label)
+    }
+
+    pub fn can_undo(&self) -> Option<&str> {
+        self.undo.last().map(|e| e.label.as_str())
+    }
+    pub fn can_redo(&self) -> Option<&str> {
+        self.redo.last().map(|e| e.label.as_str())
+    }
+
+    /// Abre otro documento y olvida el historial.
+    pub fn open(&mut self, doc: Document) {
+        let revision = self.revision + 1;
+        *self = Session::new(doc);
+        self.revision = revision;
+    }
+
+    /// Crea los parámetros que falten en la fila; se une al cambio anterior.
+    pub fn define_missing(&mut self, id: Option<&str>) -> Vec<String> {
+        let m = Model::build(&self.doc);
+        let names: Vec<String> = match id {
+            Some(id) => m
+                .row(id)
+                .map(|r| r.missing.iter().map(|s| s.to_string()).collect())
+                .unwrap_or_default(),
+            None => m.missing().iter().map(|s| s.to_string()).collect(),
+        };
+        if names.is_empty() {
+            return names;
+        }
+        let mut next = (*self.doc).clone();
+        if apply(&mut next, Command::AddParams(names.clone())).is_err() {
+            return Vec::new();
+        }
+        if self.undo.is_empty() {
+            self.undo.push(Entry {
+                doc: self.doc.clone(),
+                label: String::new(),
+            });
+        }
+        self.redo.clear();
+        self.doc = Arc::new(next);
+        self.revision += 1;
+        names
+    }
+}

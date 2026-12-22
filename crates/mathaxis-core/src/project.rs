@@ -1,0 +1,109 @@
+//! Lectura y escritura de proyectos `.mathaxis`.
+
+use crate::{
+    document::Document,
+    strings::{Msg, S},
+};
+use serde::{Deserialize, Serialize};
+use std::{io::Write, path::Path};
+
+pub const SCHEMA: &str = "mathaxis.project";
+pub const SCHEMA_VERSION: u32 = 1;
+pub const EXTENSION: &str = "mathaxis";
+/// Tamaño máximo de un proyecto.
+const MAX_BYTES: u64 = 16 << 20;
+
+#[derive(Serialize)]
+struct Out<'a> {
+    schema: &'a str,
+    schema_version: u32,
+    app_version: &'a str,
+    #[serde(flatten)]
+    doc: &'a Document,
+}
+
+#[derive(Deserialize)]
+struct Head {
+    #[serde(default)]
+    schema: String,
+    #[serde(default)]
+    schema_version: u32,
+}
+
+pub fn to_json(doc: &Document) -> String {
+    let out = Out {
+        schema: SCHEMA,
+        schema_version: SCHEMA_VERSION,
+        app_version: env!("CARGO_PKG_VERSION"),
+        doc,
+    };
+    // Un documento validado solo contiene números finitos y cadenas.
+    serde_json::to_string_pretty(&out).unwrap_or_default()
+}
+
+pub fn from_json(s: &str) -> Result<Document, Msg> {
+    let bad = |e: serde_json::Error| Msg::with(S::BadProject, [e.to_string()]);
+    let head: Head = serde_json::from_str(s).map_err(bad)?;
+    if head.schema != SCHEMA {
+        return Err(S::NotAProject.into());
+    }
+    if head.schema_version > SCHEMA_VERSION {
+        return Err(Msg::with(
+            S::NewerProject,
+            [head.schema_version.to_string(), SCHEMA_VERSION.to_string()],
+        ));
+    }
+    let mut doc: Document = serde_json::from_str(s).map_err(bad)?;
+    doc.validate()?;
+    Ok(doc)
+}
+
+pub fn load(path: &Path) -> Result<Document, Msg> {
+    let io = |e: std::io::Error| Msg::with(S::CannotRead, [show(path), e.to_string()]);
+    let size = std::fs::metadata(path).map_err(io)?.len();
+    if size > MAX_BYTES {
+        return Err(S::ProjectTooBig.into());
+    }
+    let bytes = std::fs::read(path).map_err(io)?;
+    let text = String::from_utf8(bytes).map_err(|_| Msg::from(S::NotAProject))?;
+    let mut doc = from_json(text.trim_start_matches('\u{feff}'))?;
+    if doc.title.is_empty() {
+        if let Some(n) = path.file_stem() {
+            doc.title = n.to_string_lossy().into_owned();
+        }
+    }
+    Ok(doc)
+}
+
+pub fn save(path: &Path, doc: &Document) -> Result<(), Msg> {
+    write_atomic(path, to_json(doc).as_bytes())
+}
+
+fn show(p: &Path) -> String {
+    p.display().to_string()
+}
+
+/// Escribe en un archivo temporal contiguo y lo renombra al terminar.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Msg> {
+    let io = |e: std::io::Error| Msg::with(S::CannotWrite, [show(path), e.to_string()]);
+    let name = path
+        .file_name()
+        .ok_or_else(|| Msg::with(S::CannotWrite, [show(path), String::new()]))?;
+    let tmp = path.with_file_name(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        // El original sigue intacto; solo sobra el temporal.
+        let _ = std::fs::remove_file(&tmp);
+        io(e)
+    })
+}
