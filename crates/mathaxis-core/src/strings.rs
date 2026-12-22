@@ -192,6 +192,7 @@ strings! {
     BadBounds = "Cada límite inferior debe ser menor que el superior" | "Each lower bound must be less than the upper one",
     TooManyClips = "Como máximo {0} planos de corte" | "{0} clip planes at most",
     BadClip = "La normal de un plano de corte no puede ser nula" | "The normal of a clip plane cannot be zero",
+    BadStudy = "El barrido no es válido: revisa el intervalo y el número de valores" | "The sweep is not valid: check the range and the number of values",
     BadSimulation = "La configuración de la simulación no es válida" | "The simulation settings are not valid",
     TooManyStarts = "Como máximo {0} condiciones iniciales a la vez" | "{0} simultaneous initial conditions at most",
     BadProject = "El proyecto está dañado: {0}" | "The project is damaged: {0}",
@@ -249,6 +250,21 @@ strings! {
     VolumeFactor = "Factor de volumen (determinante)" | "Volume factor (determinant)",
     EigenDirection = "Dirección propia, λ ≈ {0}" | "Eigendirection, λ ≈ {0}",
     NoRealDirections = "Sin direcciones propias reales" | "No real eigendirections",
+
+    // --- Ejemplos ---
+    ExTangent = "Superficie y plano tangente" | "Surface and tangent plane",
+    ExSaddle = "Silla de montar con curvas de nivel" | "Saddle with contour lines",
+    ExTorus = "Toro paramétrico" | "Parametric torus",
+    ExHelix = "Hélice" | "Helix",
+    ExGyroid = "Esfera y giroide implícitos" | "Implicit sphere and gyroid",
+    ExCardioid = "Cardioide polar" | "Polar cardioid",
+    ExRevolution = "Sólido de revolución" | "Solid of revolution",
+    ExField = "Flujo en un campo vectorial" | "Flow in a vector field",
+    ExTransform = "Transformación lineal y autovectores" | "Linear map and eigenvectors",
+    ExLorenz = "Atractor de Lorenz" | "Lorenz attractor",
+    ExPendulum = "Péndulo doble" | "Double pendulum",
+    ExPredator = "Depredador-presa con retrato de fases" | "Predator-prey with phase portrait",
+    ExLogistic = "Bifurcación logística" | "Logistic bifurcation",
 }
 
 #[cfg(test)]

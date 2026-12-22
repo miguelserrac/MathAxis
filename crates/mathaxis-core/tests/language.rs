@@ -500,3 +500,10 @@ fn arbitrary_input_never_panics() {
         let _ = parse_row(&s.repeat(3000 / s.len()), &ParseCtx::default());
     }
 }
+
+#[test]
+fn maps_take_an_initial_value() {
+    let m = model(&["map: x -> r x (1 - x)", "x(0) = 0.2"]);
+    assert!(matches!(&m.rows[0].kind, Kind::Map { start: Some(_), .. }));
+    assert_eq!(m.rows[1].kind, Kind::Start(0));
+}

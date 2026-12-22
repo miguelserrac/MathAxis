@@ -1,0 +1,88 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Hélice",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "(a cos(s), a sin(s), b s), s = 0..6pi",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 4
+      }
+    },
+    {
+      "id": "e2",
+      "input": "P = (a cos(c), a sin(c), b c)",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "vector(P, (-a sin(c), a cos(c), b))",
+      "visible": true,
+      "color": "#7BC67E",
+      "style": {
+        "width": 3
+      }
+    },
+    {
+      "id": "e4",
+      "input": "El vector verde es la velocidad de la hélice en P.",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {},
+      "type": "note"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "a",
+      "value": 2,
+      "min": 0.5,
+      "max": 4,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "b",
+      "value": 0.25,
+      "min": 0.05,
+      "max": 1,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "c",
+      "value": 6,
+      "min": 0,
+      "max": 18.85,
+      "step": 0.01,
+      "animation": "loop",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "3d",
+    "bounds": {
+      "x": [
+        -4,
+        4
+      ],
+      "y": [
+        -4,
+        4
+      ],
+      "z": [
+        0,
+        6
+      ]
+    }
+  },
+  "simulations": []
+}

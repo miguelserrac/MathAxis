@@ -166,7 +166,11 @@ pub enum Kind {
     Map {
         var: Sym,
         rhs: Expr,
+        /// Valor inicial escrito como `x(0) = …`.
+        start: Option<Expr>,
     },
+    /// Valor inicial del mapa de la fila indicada.
+    Start(usize),
     /// Función sin dibujo propio.
     Func,
     Calc(Box<Calc>),
@@ -903,6 +907,7 @@ impl Classifier<'_> {
                 Ok(Kind::Map {
                     var: v.clone(),
                     rhs,
+                    start: None,
                 })
             }
             // Los sistemas se construyen aparte.
@@ -1498,6 +1503,7 @@ impl Kind {
             | Kind::Param(..)
             | Kind::Ode(_)
             | Kind::Init(_)
+            | Kind::Start(_)
             | Kind::Func => {}
             Kind::Value(e) => f(e),
             Kind::Matrix(m) => m.iter().flatten().for_each(f),
@@ -1526,7 +1532,10 @@ impl Kind {
             Kind::Point(v) | Kind::Field(v) => v.iter().for_each(f),
             Kind::Vector { origin, dir } => origin.iter().chain(dir).for_each(f),
             Kind::Plane { point, normal } => point.iter().chain(normal).for_each(f),
-            Kind::Map { rhs, .. } => f(rhs),
+            Kind::Map { rhs, start, .. } => {
+                f(rhs);
+                start.iter().for_each(f);
+            }
             Kind::Calc(c) => c.exprs(f),
         }
     }
@@ -1806,10 +1815,29 @@ impl Model {
             }
         }
         for (i, p) in parsed.iter().enumerate() {
-            if let Ok(RowAst::Init(v, ..)) = p {
-                match systems.iter().position(|s| s.vars.contains(v)) {
-                    Some(k) => rows[i].kind = Kind::Init(k),
-                    None => {
+            if let Ok(RowAst::Init(v, order, _, val)) = p {
+                let map = rows
+                    .iter()
+                    .position(|r| matches!(&r.kind, Kind::Map { var, .. } if var == v))
+                    .filter(|_| *order == 0);
+                match (systems.iter().position(|s| s.vars.contains(v)), map) {
+                    (Some(k), _) => rows[i].kind = Kind::Init(k),
+                    (None, Some(k)) => {
+                        c.r.spent = 0;
+                        match c.r.resolve(val, &[]) {
+                            Ok(e) => {
+                                if let Kind::Map { start, .. } = &mut rows[k].kind {
+                                    *start = Some(e);
+                                }
+                                rows[i].kind = Kind::Start(k);
+                            }
+                            Err(m) => {
+                                rows[i].kind = Kind::Error;
+                                rows[i].error = Some(whole(m, &doc.expressions[i].input));
+                            }
+                        }
+                    }
+                    (None, None) => {
                         rows[i].kind = Kind::Error;
                         rows[i].error = Some(whole(
                             Msg::with(S::NoEquationFor, [v.to_string()]),

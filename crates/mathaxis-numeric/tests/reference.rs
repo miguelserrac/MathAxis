@@ -204,7 +204,7 @@ fn reference_linear_algebra() {
 
     let j = vec![vec![1.0, 1.0], vec![0.0, 1.0]];
     let s = linalg::svd(&j).unwrap();
-    close(s.s[0], 1.618033988749895, 1e-15);
+    close(s.s[0], (1.0 + 5f64.sqrt()) / 2.0, 1e-15);
     close(s.s[1], 0.618033988749895, 1e-15);
     let e = linalg::eigen(&j).unwrap();
     assert!(!e.diagonalizable);
@@ -465,7 +465,7 @@ fn trajectories_are_bounded_in_memory() {
 fn logistic_map() {
     let d = doc(&["map: x -> r x (1 - x)", "r = 3.2"]);
     let m = Model::build(&d);
-    let Kind::Map { var, rhs } = &m.rows[0].kind else {
+    let Kind::Map { var, rhs, .. } = &m.rows[0].kind else {
         panic!("{:?}", m.rows[0])
     };
     let p = maps::compile_map(var, rhs).unwrap();

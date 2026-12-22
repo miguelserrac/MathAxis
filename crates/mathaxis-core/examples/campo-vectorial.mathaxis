@@ -1,0 +1,55 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Flujo en un campo vectorial",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "F(x,y,z) = (-y, x, 0.2 + k sin(x))",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "flow": true,
+        "density": 11,
+        "width": 2
+      }
+    },
+    {
+      "id": "e2",
+      "input": "jacobian(F)",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    }
+  ],
+  "parameters": [
+    {
+      "name": "k",
+      "value": 0.6,
+      "min": -2,
+      "max": 2,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "3d",
+    "bounds": {
+      "x": [
+        -3,
+        3
+      ],
+      "y": [
+        -3,
+        3
+      ],
+      "z": [
+        -3,
+        3
+      ]
+    }
+  },
+  "simulations": []
+}

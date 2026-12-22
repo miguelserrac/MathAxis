@@ -15,10 +15,7 @@ mathaxis-core.workspace = true
 mathaxis-geometry.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
-glam.workspace = true
 png.workspace = true
-
-[dev-dependencies]
 pollster.workspace = true
 
 [lints]

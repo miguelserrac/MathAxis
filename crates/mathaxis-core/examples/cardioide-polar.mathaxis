@@ -1,0 +1,71 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Cardioide polar",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "r = a (1 + cos(θ))",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 3
+      }
+    },
+    {
+      "id": "e2",
+      "input": "r = 2 cos(n θ)",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "integral(a^2 (1 + cos(θ))^2 / 2, θ, 0, 2pi)",
+      "visible": false,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e4",
+      "input": "La integral es el área encerrada por la cardioide.",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {},
+      "type": "note"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "a",
+      "value": 2,
+      "min": 0.5,
+      "max": 3,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "n",
+      "value": 5,
+      "min": 1,
+      "max": 9,
+      "step": 1,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "2d",
+    "coords": "polar",
+    "plane": {
+      "center": [
+        1,
+        0
+      ],
+      "width": 12
+    }
+  },
+  "simulations": []
+}

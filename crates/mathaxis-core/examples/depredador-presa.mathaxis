@@ -1,0 +1,103 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Depredador-presa con retrato de fases",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "x' = a x - b x y",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e2",
+      "input": "y' = d x y - c y",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "x(0) = 2",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e4",
+      "input": "y(0) = 1",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    }
+  ],
+  "parameters": [
+    {
+      "name": "a",
+      "value": 1.1,
+      "min": 0,
+      "max": 3,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "b",
+      "value": 0.4,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "c",
+      "value": 0.4,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "d",
+      "value": 0.1,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "2d",
+    "plane": {
+      "center": [
+        9,
+        4
+      ],
+      "width": 22,
+      "stretch": 0.75
+    }
+  },
+  "simulations": [
+    {
+      "system": "x,y",
+      "duration": 60,
+      "view": "phase",
+      "starts": [
+        [
+          6,
+          3
+        ],
+        [
+          10,
+          6
+        ]
+      ],
+      "speed": 2
+    }
+  ]
+}

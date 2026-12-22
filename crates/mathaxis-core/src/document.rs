@@ -70,6 +70,10 @@ pub struct Style {
     /// Partículas que recorren el campo.
     pub flow: bool,
     pub label: bool,
+    /// Avance de una transformación lineal, de la identidad (0) a la matriz (1).
+    pub progress: f32,
+    /// La transformación se muestra como los tres pasos de la SVD.
+    pub svd: bool,
 }
 
 impl Default for Style {
@@ -89,6 +93,8 @@ impl Default for Style {
             streamlines: false,
             flow: false,
             label: true,
+            progress: 1.0,
+            svd: false,
         }
     }
 }
@@ -108,11 +114,15 @@ impl Style {
         self.opacity = fix(self.opacity, 0.05, 1.0, d.opacity);
         self.contour_count = self.contour_count.clamp(1, 60);
         self.density = self.density.clamp(3, 40);
+        self.progress = fix(self.progress, 0.0, 1.0, 1.0);
     }
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
+}
+fn is_one(x: &f64) -> bool {
+    *x == 1.0
 }
 fn yes() -> bool {
     true
@@ -266,7 +276,7 @@ impl Default for Camera {
         Self {
             yaw: -52.0,
             pitch: 27.0,
-            distance: 3.6,
+            distance: 6.4,
             target: [0.0; 3],
             orthographic: false,
         }
@@ -313,6 +323,9 @@ pub struct Plane2 {
     pub center: [f64; 2],
     /// Unidades visibles a lo ancho.
     pub width: f64,
+    /// Escala vertical respecto a la horizontal (1 = la misma en los dos ejes).
+    #[serde(skip_serializing_if = "is_one")]
+    pub stretch: f64,
 }
 
 impl Default for Plane2 {
@@ -320,6 +333,7 @@ impl Default for Plane2 {
         Self {
             center: [0.0, 0.0],
             width: 16.0,
+            stretch: 1.0,
         }
     }
 }
@@ -402,14 +416,21 @@ pub const MAX_CLIPS: usize = 3;
 impl View {
     pub fn check(&self) -> Result<(), Msg> {
         let c = &self.camera;
-        let nums = [c.yaw, c.pitch, c.distance, self.plane.width]
-            .into_iter()
-            .chain(c.target)
-            .chain(self.plane.center);
+        let nums = [
+            c.yaw,
+            c.pitch,
+            c.distance,
+            self.plane.width,
+            self.plane.stretch,
+        ]
+        .into_iter()
+        .chain(c.target)
+        .chain(self.plane.center);
         if nums.into_iter().any(|x| !x.is_finite()) {
             return Err(S::BadView.into());
         }
-        if c.distance <= 0.0 || !(1e-12..=1e12).contains(&self.plane.width) {
+        let stretch = (1e-9..=1e9).contains(&self.plane.stretch);
+        if c.distance <= 0.0 || !stretch || !(1e-12..=1e12).contains(&self.plane.width) {
             return Err(S::BadView.into());
         }
         for r in self.bounds.axes() {
@@ -451,7 +472,64 @@ pub enum SimView {
     Trajectory,
     Phase,
     Series,
+    /// Diagrama de bifurcación con los datos de [`Study`].
+    Bifurcation,
+    /// Una trayectoria por cada valor del parámetro.
+    Sweep,
 }
+
+/// Qué se anota de cada solución en un diagrama de bifurcación.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SectionKind {
+    /// Máximos locales del estado observado.
+    #[default]
+    Maxima,
+    /// Valor observado cuando otro estado cruza un nivel subiendo.
+    Poincare,
+}
+
+/// Barrido de un parámetro.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Study {
+    pub param: String,
+    pub from: f64,
+    pub to: f64,
+    /// Valores del parámetro.
+    pub count: u32,
+    /// Estado que se representa.
+    pub observe: usize,
+    pub section: SectionKind,
+    /// Estado y nivel de la sección de Poincaré.
+    pub cross: usize,
+    pub level: f64,
+    /// Tiempo (o iteraciones) que se descarta.
+    pub transient: f64,
+    /// Puntos que se conservan por valor.
+    pub keep: u32,
+}
+
+impl Default for Study {
+    fn default() -> Self {
+        Self {
+            param: String::new(),
+            from: 0.0,
+            to: 1.0,
+            count: 600,
+            observe: 0,
+            section: SectionKind::Maxima,
+            cross: 0,
+            level: 0.0,
+            transient: 100.0,
+            keep: 100,
+        }
+    }
+}
+
+/// Límites de un barrido: acotan la memoria y el tiempo.
+pub const MAX_SWEEP: u32 = 4000;
+pub const MAX_KEEP: u32 = 1000;
 
 /// Dibujo mecánico que acompaña a una trayectoria.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +564,8 @@ pub struct Simulation {
     pub equilibria: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub mechanism: Mechanism,
+    #[serde(skip_serializing_if = "is_default")]
+    pub study: Study,
 }
 
 impl Default for Simulation {
@@ -506,6 +586,7 @@ impl Default for Simulation {
             direction_field: true,
             equilibria: true,
             mechanism: Mechanism::None,
+            study: Study::default(),
         }
     }
 }
@@ -526,6 +607,18 @@ impl Simulation {
             || self.rtol < 1e-13
         {
             return Err(S::BadSimulation.into());
+        }
+        let y = &self.study;
+        let fine = [y.from, y.to, y.level, y.transient]
+            .iter()
+            .all(|x| x.is_finite());
+        if !fine
+            || y.from == y.to
+            || !(0.0..=1e6).contains(&y.transient)
+            || !(2..=MAX_SWEEP).contains(&y.count)
+            || !(1..=MAX_KEEP).contains(&y.keep)
+        {
+            return Err(S::BadStudy.into());
         }
         if self.starts.len() > MAX_STARTS {
             return Err(Msg::with(S::TooManyStarts, [MAX_STARTS.to_string()]));

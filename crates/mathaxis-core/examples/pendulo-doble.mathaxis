@@ -1,0 +1,116 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Péndulo doble",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "θ'' = (-g (2 m_1 + m_2) sin(θ) - m_2 g sin(θ - 2 φ) - 2 sin(θ - φ) m_2 (φ'^2 L_2 + θ'^2 L_1 cos(θ - φ))) / (L_1 (2 m_1 + m_2 - m_2 cos(2 θ - 2 φ)))",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e2",
+      "input": "φ'' = (2 sin(θ - φ) (θ'^2 L_1 (m_1 + m_2) + g (m_1 + m_2) cos(θ) + φ'^2 L_2 m_2 cos(θ - φ))) / (L_2 (2 m_1 + m_2 - m_2 cos(2 θ - 2 φ)))",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "θ(0) = 2",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e4",
+      "input": "φ(0) = 2.5",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e5",
+      "input": "θ'(0) = 0",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e6",
+      "input": "φ'(0) = 0",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    }
+  ],
+  "parameters": [
+    {
+      "name": "g",
+      "value": 9.81,
+      "min": 0,
+      "max": 20,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "m_{1}",
+      "value": 1,
+      "min": 0.1,
+      "max": 5,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "m_{2}",
+      "value": 1,
+      "min": 0.1,
+      "max": 5,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "L_{1}",
+      "value": 1,
+      "min": 0.2,
+      "max": 2,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "L_{2}",
+      "value": 1,
+      "min": 0.2,
+      "max": 2,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "2d",
+    "plane": {
+      "center": [
+        0,
+        -0.3
+      ],
+      "width": 7
+    }
+  },
+  "simulations": [
+    {
+      "system": "θ,φ",
+      "duration": 40,
+      "speed": 1,
+      "trail": 2.5,
+      "mechanism": "double_pendulum"
+    }
+  ]
+}

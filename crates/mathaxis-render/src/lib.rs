@@ -1,1 +1,11 @@
-//! MathAxis.
+//! Dibujo de la escena 3D con wgpu y generación de WGSL.
+
+pub mod camera;
+pub mod capture;
+pub mod gpu;
+pub mod scene;
+pub mod wgsl;
+
+pub use camera::Eye;
+pub use gpu::{Quality, Renderer};
+pub use scene::{Item, Scene, Shader, Shape};

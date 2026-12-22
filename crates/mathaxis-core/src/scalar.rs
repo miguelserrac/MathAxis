@@ -549,7 +549,7 @@ mod tests {
         near(erf(1.0), 0.842_700_792_949_714_9);
         near(erf(2.5), 0.999_593_047_982_555);
         near(erf(-3.0), -0.999_977_909_503_001_4);
-        near(polygamma(0.0, 1.0), -0.577_215_664_901_532_9);
+        near(polygamma(0.0, 1.0), -std::f64::consts::EULER_GAMMA);
         near(polygamma(1.0, 1.0), PI * PI / 6.0);
         near(polygamma(2.0, 1.0), -2.404_113_806_319_188_6);
         near(polygamma(0.0, -0.5), 0.036_489_973_978_576_52);

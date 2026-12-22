@@ -1,0 +1,337 @@
+//! Escena del espacio: caja, ejes, rejilla y piezas convertidas en geometría.
+
+use crate::{
+    pieces::{Piece, Prim},
+    plane::tone_color,
+    theme::Tokens,
+};
+use egui::Color32;
+use mathaxis_core::document::{Coords, Style, View};
+use mathaxis_geometry::{
+    mesh::{dot, sub, Mesh},
+    ticks,
+};
+use mathaxis_render::{
+    scene::{self, dash_kind, kind, Cone, Seg},
+    Eye, Shape,
+};
+use std::sync::Arc;
+
+pub type P3 = [f64; 3];
+
+/// Texto que se dibuja encima de la imagen, en unidades del usuario.
+#[derive(Clone, Debug)]
+pub struct Tag {
+    pub at: P3,
+    pub text: String,
+    pub color: Color32,
+    /// Desplazamiento en puntos.
+    pub shift: [f32; 2],
+    pub axis: bool,
+}
+
+fn f32s(p: P3) -> [f32; 3] {
+    p.map(|x| x as f32)
+}
+
+fn rgba(c: Color32, a: f32) -> [u8; 4] {
+    [c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8]
+}
+
+/// Convierte las piezas de una fila. `norm` pasa a la caja normalizada.
+pub fn shapes(
+    list: &[Piece],
+    own: Color32,
+    style: &Style,
+    dark: bool,
+    norm: &dyn Fn(P3) -> P3,
+) -> (Vec<Shape>, Vec<Tag>) {
+    let (mut segs, mut cones, mut out, mut tags) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for k in list {
+        let base = tone_color(k.tone, own, dark);
+        let c = rgba(base, k.alpha);
+        let w = (style.width * k.width).max(0.8);
+        match &k.prim {
+            Prim::Line(l) => {
+                let q: Vec<[f32; 3]> = l.iter().map(|p| f32s(norm(*p))).collect();
+                let d = dash_kind(k.dash.unwrap_or(style.dash)) | kind::CLIP;
+                scene::polyline(&mut segs, &q, w, c, d);
+            }
+            Prim::Point(p) => segs.push(scene::point(
+                f32s(norm(*p)),
+                4.0 + 2.6 * w,
+                rgba(base, 1.0),
+                kind::BALL | kind::CLIP,
+            )),
+            Prim::Fill(v, t) => {
+                let m = Mesh {
+                    points: v.clone(),
+                    triangles: t.clone(),
+                };
+                // Una pizca por encima del plano de la rejilla.
+                out.push(scene::mesh_shape(&m, norm, c, 1));
+            }
+            Prim::Arrow(a, b) => arrow(&mut segs, &mut cones, norm(*a), norm(*b), w, c),
+            Prim::Dots(_) => {}
+            Prim::Label(p, s) => tags.push(Tag {
+                at: *p,
+                text: s.clone(),
+                color: base,
+                shift: [0.0, 0.0],
+                axis: false,
+            }),
+        }
+    }
+    if !cones.is_empty() {
+        out.push(Shape::Cones(Arc::new(cones)));
+    }
+    if !segs.is_empty() {
+        out.push(Shape::Lines(Arc::new(segs)));
+    }
+    (out, tags)
+}
+
+fn arrow(segs: &mut Vec<Seg>, cones: &mut Vec<Cone>, a: P3, b: P3, w: f32, c: [u8; 4]) {
+    let d = sub(b, a);
+    let len = dot(d, d).sqrt();
+    if !(len > 1e-9) {
+        return;
+    }
+    let head = (0.045 + 0.018 * f64::from(w)).min(len * 0.42);
+    let base = std::array::from_fn(|k| b[k] - d[k] / len * head);
+    segs.push(Seg {
+        a: f32s(a),
+        width: w,
+        b: f32s(base),
+        along: 0.0,
+        color: c,
+        kind: 0,
+    });
+    cones.push(Cone {
+        base: f32s(base),
+        radius: (head * 0.34) as f32,
+        tip: f32s(b),
+        color: c,
+    });
+}
+
+/// Paso de las marcas en cada eje.
+pub fn steps(eye: &Eye) -> P3 {
+    std::array::from_fn(|k| ticks::nice_step(eye.hi[k] - eye.lo[k], 6.0))
+}
+
+/// Caja, rejilla del suelo y paredes, ejes y sus etiquetas.
+pub fn frame(eye: &Eye, view: &View, t: &Tokens) -> (Vec<Seg>, Vec<Tag>) {
+    let (mut segs, mut tags) = (Vec::new(), Vec::new());
+    let (lo, hi) = (eye.lo, eye.hi);
+    let back = eye.back_faces();
+    let step = steps(eye);
+    let line = |segs: &mut Vec<Seg>, a: P3, b: P3, w: f32, c: [u8; 4]| {
+        segs.push(Seg {
+            a: f32s(eye.to_norm(a)),
+            width: w,
+            b: f32s(eye.to_norm(b)),
+            along: 0.0,
+            color: c,
+            kind: 0,
+        });
+    };
+    let grid = rgba(t.border, 1.0);
+    let edge = rgba(t.muted, 0.55);
+    let face = |k: usize| if back[k] == 1 { hi[k] } else { lo[k] };
+    if view.grid {
+        for k in 0..3 {
+            // Cara posterior perpendicular al eje k.
+            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            let polar = k == 2 && view.coords != Coords::Cartesian;
+            if polar {
+                polar_grid(&mut segs, eye, face(2), step[0], grid);
+                continue;
+            }
+            for (a, b) in [(u, v), (v, u)] {
+                for x in ticks::multiples(lo[a], hi[a], step[a]) {
+                    let mut p = [0.0; 3];
+                    p[k] = face(k);
+                    p[a] = x;
+                    let mut q = p;
+                    p[b] = lo[b];
+                    q[b] = hi[b];
+                    line(&mut segs, p, q, 1.0, grid);
+                }
+            }
+        }
+    }
+    if view.show_box {
+        for k in 0..3 {
+            let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+            for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                // Las aristas que quedan delante de todo se omiten.
+                if a != back[u] && b != back[v] {
+                    continue;
+                }
+                let mut p = [0.0; 3];
+                p[u] = [lo[u], hi[u]][a];
+                p[v] = [lo[v], hi[v]][b];
+                let mut q = p;
+                p[k] = lo[k];
+                q[k] = hi[k];
+                line(&mut segs, p, q, 1.1, edge);
+            }
+        }
+    }
+    if view.axes {
+        for k in 0..3 {
+            let inside = (0..3).all(|j| j == k || (lo[j] <= 0.0 && hi[j] >= 0.0));
+            if inside {
+                let mut p = [0.0; 3];
+                p[k] = lo[k];
+                let mut q = [0.0; 3];
+                q[k] = hi[k];
+                line(&mut segs, p, q, 1.5, rgba(t.text2, 0.9));
+            }
+        }
+    }
+    if view.axes || view.show_box {
+        let front = |k: usize| if back[k] == 1 { lo[k] } else { hi[k] };
+        // Dirección hacia fuera de la caja, en pantalla.
+        let mid = |p: P3| eye.project(p);
+        let center = mid(std::array::from_fn(|k| 0.5 * (lo[k] + hi[k])));
+        for k in 0..3 {
+            // x e y en la arista delantera del suelo visible; z en la vertical lateral.
+            let mut at = [front(0), front(1), face(2)];
+            if k == 2 {
+                let options = [[face(0), front(1)], [front(0), face(1)]];
+                let left = options
+                    .iter()
+                    .min_by(|a, b| {
+                        let x = |o: &[f64; 2]| {
+                            mid([o[0], o[1], 0.5 * (lo[2] + hi[2])]).map_or(0.0, |p| p[0])
+                        };
+                        x(a).total_cmp(&x(b))
+                    })
+                    .unwrap_or(&options[0]);
+                at = [left[0], left[1], 0.0];
+            }
+            // Se mira de canto: las marcas caerían unas sobre otras.
+            let (mut a, mut b) = (at, at);
+            a[k] = lo[k];
+            b[k] = hi[k];
+            let (Some(pa), Some(pb), Some(c)) = (mid(a), mid(b), center) else {
+                continue;
+            };
+            let d = [pb[0] - pa[0], pb[1] - pa[1]];
+            let len = d[0].hypot(d[1]);
+            if len < 60.0 {
+                continue;
+            }
+            let mut n = [-d[1] / len, d[0] / len];
+            let m = [0.5 * (pa[0] + pb[0]) - c[0], 0.5 * (pa[1] + pb[1]) - c[1]];
+            if n[0] * m[0] + n[1] * m[1] < 0.0 {
+                n = n.map(|x| -x);
+            }
+            let shift = |r: f64| [(n[0] * r) as f32, (n[1] * r) as f32];
+            let marks = ticks::multiples(lo[k], hi[k], step[k]);
+            // Si no caben todas, una de cada dos.
+            let skip = if len / (marks.len().max(1) as f64) < 26.0 {
+                2
+            } else {
+                1
+            };
+            for x in marks.into_iter().step_by(skip) {
+                let mut p = at;
+                p[k] = x;
+                tags.push(Tag {
+                    at: p,
+                    text: ticks::label(x, step[k]),
+                    color: t.text2,
+                    shift: shift(13.0),
+                    axis: false,
+                });
+            }
+            let mut p = at;
+            p[k] = 0.5 * (lo[k] + hi[k]);
+            tags.push(Tag {
+                at: p,
+                text: ["𝑥", "𝑦", "𝑧"][k].into(),
+                color: t.text,
+                shift: shift(34.0),
+                axis: true,
+            });
+        }
+    }
+    (segs, tags)
+}
+
+fn polar_grid(segs: &mut Vec<Seg>, eye: &Eye, z: f64, step: f64, c: [u8; 4]) {
+    let far = eye
+        .lo
+        .iter()
+        .take(2)
+        .zip(&eye.hi)
+        .map(|(a, b)| a.abs().max(b.abs()))
+        .fold(0.0, f64::hypot);
+    let mut path = |pts: Vec<P3>| {
+        let q: Vec<[f32; 3]> = pts.iter().map(|p| f32s(eye.to_norm(*p))).collect();
+        scene::polyline(segs, &q, 1.0, c, kind::CLIP);
+    };
+    for r in ticks::multiples(step, far, step) {
+        path(
+            (0..=96)
+                .map(|i| {
+                    let a = f64::from(i) * std::f64::consts::TAU / 96.0;
+                    [r * a.cos(), r * a.sin(), z]
+                })
+                .collect(),
+        );
+    }
+    for i in 0..12 {
+        let a = f64::from(i) * std::f64::consts::PI / 6.0;
+        path(vec![[0.0, 0.0, z], [far * a.cos(), far * a.sin(), z]]);
+    }
+}
+
+/// Contorno de un plano de corte dentro de la caja.
+pub fn clip_outline(eye: &Eye, n: P3, d: f64, c: Color32) -> Vec<Seg> {
+    let mut pts: Vec<P3> = Vec::new();
+    for k in 0..3 {
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let mut p = [0.0; 3];
+            p[u] = [eye.lo[u], eye.hi[u]][a];
+            p[v] = [eye.lo[v], eye.hi[v]][b];
+            p[k] = eye.lo[k];
+            let s0 = dot(n, p) - d;
+            p[k] = eye.hi[k];
+            let s1 = dot(n, p) - d;
+            if (s0 <= 0.0) != (s1 <= 0.0) {
+                p[k] = eye.lo[k] + (eye.hi[k] - eye.lo[k]) * s0 / (s0 - s1);
+                pts.push(p);
+            }
+        }
+    }
+    if pts.len() < 3 {
+        return Vec::new();
+    }
+    let q: Vec<P3> = pts.iter().map(|p| eye.to_norm(*p)).collect();
+    let m = q.iter().fold([0.0; 3], |a, p| {
+        std::array::from_fn(|k| a[k] + p[k] / q.len() as f64)
+    });
+    let nn = mathaxis_geometry::mesh::unit(std::array::from_fn(|k| {
+        n[k] * (eye.hi[k] - eye.lo[k]) / eye.half[k]
+    }));
+    let e1 = mathaxis_geometry::mesh::unit(sub(q[0], m));
+    let e2 = mathaxis_geometry::mesh::cross(nn, e1);
+    let mut order: Vec<(f64, P3)> = q
+        .iter()
+        .map(|p| {
+            let r = sub(*p, m);
+            (dot(r, e2).atan2(dot(r, e1)), *p)
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut l: Vec<[f32; 3]> = order.iter().map(|p| f32s(p.1)).collect();
+    l.push(l[0]);
+    let mut out = Vec::new();
+    scene::polyline(&mut out, &l, 1.4, rgba(c, 0.9), kind::DASHED);
+    out
+}

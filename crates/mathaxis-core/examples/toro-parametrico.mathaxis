@@ -1,0 +1,63 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Toro paramétrico",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "((R + a cos(v)) cos(u), (R + a cos(v)) sin(u), a sin(v)), u = 0..2pi, v = 0..2pi",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e2",
+      "input": "((R + a cos(3s)) cos(2s), (R + a cos(3s)) sin(2s), a sin(3s)), s = 0..2pi",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {
+        "width": 4
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "name": "R",
+      "value": 3,
+      "min": 1,
+      "max": 4,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "a",
+      "value": 1.2,
+      "min": 0.2,
+      "max": 2,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "3d",
+    "bounds": {
+      "x": [
+        -4.5,
+        4.5
+      ],
+      "y": [
+        -4.5,
+        4.5
+      ],
+      "z": [
+        -3,
+        3
+      ]
+    },
+    "equal": true
+  },
+  "simulations": []
+}

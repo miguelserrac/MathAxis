@@ -2460,7 +2460,6 @@ name = "mathaxis-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "glam",
  "mathaxis-core",
  "mathaxis-geometry",
  "png",

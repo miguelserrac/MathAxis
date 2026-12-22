@@ -1,0 +1,131 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Atractor de Lorenz",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "x' = σ (y - x)",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 1.6
+      }
+    },
+    {
+      "id": "e2",
+      "input": "y' = x (ρ - z) - y",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "z' = x y - β z",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e4",
+      "input": "x(0) = 1",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e5",
+      "input": "y(0) = 1",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e6",
+      "input": "z(0) = 1",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    }
+  ],
+  "parameters": [
+    {
+      "name": "σ",
+      "value": 10,
+      "min": 0,
+      "max": 20,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "ρ",
+      "value": 28,
+      "min": 0,
+      "max": 60,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "β",
+      "value": 2.6667,
+      "min": 0,
+      "max": 8,
+      "step": 0.0001,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "3d",
+    "bounds": {
+      "x": [
+        -22,
+        22
+      ],
+      "y": [
+        -28,
+        28
+      ],
+      "z": [
+        0,
+        50
+      ]
+    },
+    "camera": {
+      "yaw": -60,
+      "pitch": 18,
+      "distance": 6.4,
+      "target": [
+        0,
+        0,
+        0
+      ],
+      "orthographic": false
+    },
+    "plane": {
+      "center": [
+        25,
+        12
+      ],
+      "width": 56,
+      "stretch": 1.6
+    }
+  },
+  "simulations": [
+    {
+      "system": "x,y,z",
+      "duration": 50,
+      "starts": [
+        [
+          1,
+          1,
+          1.001
+        ]
+      ],
+      "speed": 2
+    }
+  ]
+}

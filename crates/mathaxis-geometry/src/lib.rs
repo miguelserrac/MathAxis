@@ -1,1 +1,13 @@
-//! MathAxis.
+//! Muestreo de curvas, mallado, curvas de nivel y exportación de mallas.
+//! No depende de la interfaz ni de la GPU.
+
+pub mod curve;
+pub mod field;
+pub mod implicit2;
+pub mod mesh;
+pub mod pick;
+pub mod surface;
+pub mod ticks;
+pub mod write;
+
+pub use mesh::Mesh;

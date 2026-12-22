@@ -3,6 +3,7 @@
 
 pub mod calculus;
 pub mod document;
+pub mod examples;
 pub mod expr;
 pub mod interval;
 pub mod lexer;
