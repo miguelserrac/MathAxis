@@ -1,0 +1,15 @@
+[package]
+name = "mathaxis-geometry"
+description = "MathAxis: muestreo, mallado, curvas de nivel y exportación STL/OBJ"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+mathaxis-core.workspace = true
+rayon.workspace = true

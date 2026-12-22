@@ -1,0 +1,49 @@
+[package]
+name = "mathaxis-app"
+description = "MathAxis: calculadora gráfica 2D/3D para Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "MathAxis"
+path = "src/main.rs"
+
+[dependencies]
+mathaxis-core.workspace = true
+mathaxis-numeric.workspace = true
+mathaxis-geometry.workspace = true
+mathaxis-render.workspace = true
+mathaxis-mcp.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui_plot.workspace = true
+wgpu.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+png.workspace = true
+rfd.workspace = true
+memory-stats.workspace = true
+ttf-parser.workspace = true
+pollster.workspace = true
+
+# Compilador de sombreadores enlazado en el ejecutable: arranque sin DLL externas.
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+wgpu = { workspace = true, features = ["static-dxc"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true

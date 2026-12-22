@@ -1,0 +1,22 @@
+[package]
+name = "mathaxis-render"
+description = "MathAxis: dibujo 2D y 3D con wgpu y generación de WGSL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+mathaxis-core.workspace = true
+mathaxis-geometry.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+pollster.workspace = true

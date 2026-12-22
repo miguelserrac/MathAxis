@@ -1,0 +1,16 @@
+[package]
+name = "mathaxis-numeric"
+description = "MathAxis: integrales, raíces, álgebra lineal y sistemas dinámicos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+mathaxis-core.workspace = true
+faer.workspace = true
+rayon.workspace = true

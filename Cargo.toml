@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+authors = ["Miguel Serra Cortés <miseco.usa@gmail.com>"]
+license = "MIT"
+repository = "https://github.com/miguelserrac/MathAxis"
+keywords = ["math", "graphing", "calculator", "gpu", "mcp"]
+categories = ["mathematics", "science", "visualization"]
+
+[workspace.dependencies]
+mathaxis-core = { path = "crates/mathaxis-core" }
+mathaxis-numeric = { path = "crates/mathaxis-numeric" }
+mathaxis-geometry = { path = "crates/mathaxis-geometry" }
+mathaxis-render = { path = "crates/mathaxis-render" }
+mathaxis-mcp = { path = "crates/mathaxis-mcp" }
+
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts", "links", "accesskit"] }
+egui = "0.38.1"
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui_plot = "0.39"
+egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
+wgpu = { version = "30", default-features = false, features = ["wgsl", "dx12", "vulkan", "std", "parking_lot"] }
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.34", features = ["bytemuck"] }
+
+faer = { version = "0.24", default-features = false, features = ["std", "linalg"] }
+rayon = "1.12"
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+schemars = "1"
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "schemars", "transport-streamable-http-server"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
+tokio-util = "0.7"
+ureq = { version = "3", default-features = false }
+base64 = "0.22"
+
+png = "0.18"
+rfd = "0.18"
+memory-stats = "1"
+ttf-parser = "0.25"
+tempfile = "3"
+pollster = "0.4"
+
+[profile.release]
+lto = "thin"
+strip = true
+codegen-units = 4
+panic = "unwind"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Las pruebas matemáticas ejercitan bucles numéricos intensivos.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.test]
+opt-level = 1
