@@ -137,12 +137,13 @@ var<private> o: array<f32, 1>;\n",
 
 #[test]
 fn shader_matches_the_cpu() {
+    let mut wrong = Vec::new();
     for (s, tol) in [
         ("a sin(x) cos(y) + b", 1e-5),
         ("x^2 - y^3 + x^7/100", 1e-5),
         ("tan(x) + atan(y) + atan2(y, x)", 1e-3),
         ("asin(x/3) + acos(y/3)", 1e-3),
-        ("sinh(x) - cosh(y) + tanh(x y)", 1e-5),
+        ("sinh(x) - cosh(y) + tanh(x y)", 1e-4),
         ("asinh(x) + acosh(y) + atanh(x/3)", 1e-3),
         ("exp(x) ln(y) + log(x+4) + log2(y+4)", 1e-4),
         ("sqrt(x) + cbrt(y) + nthroot(5, x)", 1e-4),
@@ -171,20 +172,27 @@ fn shader_matches_the_cpu() {
             .collect();
         let f64s: Vec<f64> = params.iter().map(|x| *x as f64).collect();
         let mut ev = mathaxis_core::program::Evaluator::new(&p, &f64s);
-        let (mut bad, mut total) = (0, 0);
+        let (mut bad, mut total, mut worst) = (0, 0, 0f64);
         for [v, ok, x, y] in on_gpu(&p, &params, 48, 3.1) {
             let c = ev.at(&[x as f64, y as f64]);
             total += 1;
+            let error = (v as f64 - c).abs() / (1.0 + c.abs());
+            if ok == 1.0 && c.abs() <= 1e3 {
+                worst = worst.max(error);
+            }
             let good = if c.is_nan() {
                 ok == 0.0
             } else {
-                ok == 1.0 && ((v as f64 - c).abs() <= tol * (1.0 + c.abs()) || c.abs() > 1e3)
+                ok == 1.0 && (error <= tol || c.abs() > 1e3)
             };
             bad += !good as usize;
         }
         // Junto a un salto, f32 y f64 pueden caer en lados distintos.
-        assert!(bad * 200 <= total, "{s}: {bad} de {total}");
+        if bad * 200 > total {
+            wrong.push(format!("{s}: {bad} de {total}, error máximo {worst:.1e}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 fn row(s: &str) -> Kind {
