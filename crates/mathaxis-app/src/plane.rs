@@ -387,7 +387,16 @@ pub fn pieces(p: &Painter, m: &Map, list: &[Piece], own: Color32, style: &Style,
                     c,
                 );
             }
-            Prim::Dots(v) => dots(p, m, v, c),
+            Prim::Dots(v) => dots(p, m, v.iter().map(|q| q.map(f64::from)), 1.3, c),
+            Prim::Cloud(v) if v.len() <= 200 => {
+                for q in v.iter() {
+                    p.circle_filled(m.to_screen([q[0], q[1]]), 0.7 + 0.6 * w, c);
+                }
+            }
+            Prim::Cloud(v) => {
+                let size = 0.7 + 0.8 * w;
+                dots(p, m, v.iter().map(|q| [q[0], q[1]]), size, c);
+            }
             Prim::Label(q, s) => {
                 let at = m.to_screen([q[0], q[1]]);
                 if m.rect.contains(at) {
@@ -399,7 +408,7 @@ pub fn pieces(p: &Painter, m: &Map, list: &[Piece], own: Color32, style: &Style,
 }
 
 /// Nube de puntos: como mucho uno por píxel, por muchos que haya.
-fn dots(p: &Painter, m: &Map, v: &[[f32; 2]], c: Color32) {
+fn dots(p: &Painter, m: &Map, v: impl Iterator<Item = [f64; 2]>, size: f32, c: Color32) {
     let k = p.pixels_per_point();
     let (w, h) = (
         (m.rect.width() * k) as usize + 1,
@@ -407,9 +416,9 @@ fn dots(p: &Painter, m: &Map, v: &[[f32; 2]], c: Color32) {
     );
     let mut seen = vec![false; w * h];
     let mut mesh = egui::Mesh::default();
-    let size = Vec2::splat(1.3f32.max(1.0 / k));
+    let size = Vec2::splat(size.max(1.0 / k));
     for q in v {
-        let at = m.to_screen([f64::from(q[0]), f64::from(q[1])]);
+        let at = m.to_screen(q);
         if !m.rect.contains(at) {
             continue;
         }

@@ -15,14 +15,22 @@ use crate::{
 use egui::{vec2, DragValue, Id, Margin, RichText, ScrollArea, TextEdit, Ui};
 use mathaxis_core::{
     document::{
-        Coords, Method, RowType, SectionKind, SimView, Simulation, SpaceMode, Style, ViewMode,
-        MAX_CLIPS, MAX_KEEP, MAX_SWEEP,
+        Coords, Crossing, Event, Method, RowType, SectionKind, SimView, Simulation, SpaceMode,
+        Style, ViewMode, MAX_CLIPS, MAX_EVENTS, MAX_KEEP, MAX_SECTION, MAX_SWEEP,
     },
     model::{Curve, Kind, SurfaceForm},
     num::fmt_sig,
     Calc, S,
 };
 use mathaxis_numeric::{answer::MarkKind, ode::Stop, phase::Stability};
+
+/// Integradores con su nombre, del más general al más específico.
+pub const METHODS: [(Method, S); 4] = [
+    (Method::Auto, S::MethodAuto),
+    (Method::Dopri5, S::MethodDopri),
+    (Method::Radau, S::MethodRadau),
+    (Method::Rk4, S::MethodRk4),
+];
 
 /// Valores que se escriben en el inspector.
 pub struct Forms {
@@ -388,14 +396,14 @@ impl App {
         }
     }
 
-    fn input(ui: &mut Ui, v: &mut String, w: f32) {
+    fn input(ui: &mut Ui, v: &mut String, w: f32) -> egui::Response {
         ui.add(
             TextEdit::singleline(v)
                 .font(theme::mono(11.5))
                 .align(egui::Align2::LEFT_CENTER)
                 .min_size(vec2(0.0, 22.0))
                 .desired_width(w),
-        );
+        )
     }
 
     /// Límites editables de una integral.
@@ -638,6 +646,7 @@ impl App {
             (SimView::Series, S::Series),
             (SimView::Sweep, S::Sweep),
             (SimView::Bifurcation, S::Bifurcation),
+            (SimView::Poincare, S::Poincare),
         ];
         let items: Vec<(SimView, String)> = views
             .iter()
@@ -676,6 +685,11 @@ impl App {
         }
         if matches!(s.view, SimView::Sweep | SimView::Bifurcation) {
             self.study_form(ui, i, &mut s, &states, map);
+        }
+        if s.view == SimView::Poincare {
+            self.section_form(ui, &key, &mut s);
+        } else if !map && s.view != SimView::Bifurcation {
+            self.events_form(ui, &key, &mut s);
         }
         if s != old {
             // Los límites del barrido se corrigen antes de comprobarlos.
@@ -720,9 +734,21 @@ impl App {
                         Stop::Undefined => Some(S::StopUndefined),
                         Stop::MinStep => Some(S::StopMinStep),
                         Stop::TooManySteps => Some(S::StopTooMany),
+                        Stop::Event(e) => {
+                            let at = fmt_sig(at, 6);
+                            let n = [(k + 1).to_string(), (e + 1).to_string()];
+                            out.push(self.tf(S::StopEvent, &[&n[0], &at, &n[1]]));
+                            None
+                        }
                     };
                     if let Some(s) = s {
                         out.push(self.tf(s, &[&(k + 1).to_string(), &fmt_sig(at, 4)]));
+                    }
+                    if self.doc.simulation(key).view == SimView::Poincare && x.is_empty() {
+                        out.push(self.tf(S::SectionNone, &[&(k + 1).to_string()]));
+                    }
+                    if let Some(t) = x.switched.filter(|_| k == 0) {
+                        out.push(self.tf(S::StiffSwitched, &[&fmt_sig(t, 3)]));
                     }
                     if x.stiff {
                         out.push(self.tf(S::StiffWarning, &[&(k + 1).to_string()]));
@@ -744,14 +770,11 @@ impl App {
     }
 
     pub fn integrator_form(&mut self, ui: &mut Ui, s: &mut Simulation) {
-        segmented(
-            ui,
-            &mut s.method,
-            &[
-                (Method::Dopri5, self.t(S::MethodDopri)),
-                (Method::Rk4, self.t(S::MethodRk4)),
-            ],
-        );
+        let items = METHODS.map(|(m, name)| (m, self.t(name).to_owned()));
+        field(ui, self.t(S::MethodLabel), |ui| {
+            let w = ui.available_width();
+            widgets::combo(ui, "method", &mut s.method, &items, w)
+        });
         if s.method == Method::Rk4 {
             field(ui, self.t(S::Step), |ui| {
                 ui.add_sized(
@@ -887,6 +910,104 @@ impl App {
                 DragValue::new(&mut y.keep).speed(1.0).range(1..=MAX_KEEP),
             )
         });
+    }
+
+    fn direction_form(&self, ui: &mut Ui, d: &mut Crossing) {
+        let items = [
+            (Crossing::Both, self.t(S::CrossBoth)),
+            (Crossing::Up, self.t(S::CrossUp)),
+            (Crossing::Down, self.t(S::CrossDown)),
+        ];
+        segmented(ui, d, &items);
+    }
+
+    fn section_form(&mut self, ui: &mut Ui, key: &str, s: &mut Simulation) {
+        self.section(ui, S::PoincareSection);
+        let p = &mut s.poincare;
+        field(ui, self.t(S::SectionAt), |ui| {
+            let w = ui.available_width();
+            Self::input(ui, &mut p.expr, w).on_hover_text(self.t(S::SectionHint));
+        });
+        self.direction_form(ui, &mut p.direction);
+        field(ui, self.t(S::DiscardTime), |ui| {
+            number(ui, &mut p.transient, 1.0, 0.0..=1e6)
+        });
+        field(ui, self.t(S::KeepPoints), |ui| {
+            ui.add_sized(
+                vec2(ui.available_width(), 22.0),
+                DragValue::new(&mut p.keep)
+                    .speed(10.0)
+                    .range(1..=MAX_SECTION),
+            )
+        });
+        if let Some(Ok(r)) = self.engine.solution(key).map(|r| &**r) {
+            let n: usize = r.tracks.iter().map(|t| t.len()).sum();
+            let text = self.tf(S::SectionCount, &[&n.to_string()]);
+            ui.label(RichText::new(text).size(11.5).color(Tokens::of(ui).text2));
+        }
+    }
+
+    /// Funciones cuyos ceros se marcan sobre la solución.
+    fn events_form(&mut self, ui: &mut Ui, key: &str, s: &mut Simulation) {
+        self.section(ui, S::Events);
+        let muted = Tokens::of(ui).text2;
+        let run = self.engine.solution(key).cloned();
+        let run = run.as_ref().and_then(|r| r.as_ref().as_ref().ok());
+        let mut drop_ = None;
+        for (k, e) in s.events.iter_mut().enumerate() {
+            ui.push_id(("event", k), |ui| {
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new((k + 1).to_string()).color(muted));
+                        let w = ui.available_width() - 26.0;
+                        Self::input(ui, &mut e.expr, w).on_hover_text(self.t(S::EventHint));
+                        if Btn::icon(Icon::Close)
+                            .height(20.0)
+                            .hint(self.t(S::Delete))
+                            .show(ui)
+                            .clicked()
+                        {
+                            drop_ = Some(k);
+                        }
+                    });
+                    self.direction_form(ui, &mut e.direction);
+                    ui.checkbox(&mut e.stop, self.t(S::EventStop));
+                    let Some(r) = run.filter(|_| !e.expr.trim().is_empty()) else {
+                        return;
+                    };
+                    let hits = || {
+                        r.tracks
+                            .iter()
+                            .flat_map(|t| &t.hits)
+                            .filter(move |h| h.event == k)
+                    };
+                    let n = hits().count();
+                    if n == 0 {
+                        ui.label(RichText::new(self.t(S::EventNone)).size(11.5).color(muted));
+                        return;
+                    }
+                    let mut list: Vec<String> = hits().take(6).map(|h| fmt_sig(h.t, 6)).collect();
+                    if n > list.len() {
+                        list.push("…".into());
+                    }
+                    widgets::kv(ui, &self.tf(S::EventCount, &[&n.to_string()]), "");
+                    let text = format!("t ≈ {}", list.join(", "));
+                    ui.label(RichText::new(text).font(theme::mono(11.0)));
+                });
+            });
+        }
+        if let Some(k) = drop_ {
+            s.events.remove(k);
+        }
+        if s.events.len() < MAX_EVENTS && list::wide(ui, Icon::Plus, self.t(S::AddEvent)) {
+            s.events.push(Event::default());
+        }
+        if let Some(r) = run.filter(|r| r.tracks.iter().any(|t| !t.hits.is_empty())) {
+            if list::wide(ui, Icon::Copy, self.t(S::EventTable)) {
+                ui.ctx().copy_text(r.events(key).to_tsv());
+            }
+        }
     }
 
     /// Condiciones iniciales añadidas además de las escritas en la lista.

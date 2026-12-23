@@ -9,6 +9,7 @@ pub mod maps;
 pub mod ode;
 pub mod phase;
 pub mod quad;
+pub mod radau;
 pub mod roots;
 pub mod system;
 

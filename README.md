@@ -113,13 +113,17 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 ### Sistemas dinámicos
 
-- RK4 de paso fijo y Dormand-Prince 5(4) adaptativo, con aviso de rigidez o
-  divergencia.
+- Integración automática: Dormand-Prince 5(4) adaptativo, que pasa a Radau IIA de
+  orden 5, implícito y con jacobiana exacta, si el sistema es rígido, y lo indica.
+  Los dos métodos y RK4 de paso fijo también se pueden elegir a mano.
+- Sucesos: cruces por cero de cualquier función de los estados, marcados sobre la
+  solución, que pueden detenerla.
+- Secciones de Poincaré con cualquier plano, superficie o instante periódico.
 - Retratos de fase con nulclinas y equilibrios clasificados según la
   linealización; un clic añade una trayectoria.
 - Series temporales, varias condiciones iniciales, barridos y bifurcaciones.
-- Lorenz, Rössler, Van der Pol, Lotka-Volterra, péndulos, dos cuerpos, SIR y mapa
-  logístico, listos para usar.
+- Lorenz, Rössler, Van der Pol, Lotka-Volterra, péndulos, Duffing, Robertson, dos
+  cuerpos, SIR y mapa logístico, listos para usar.
 
 ![Retrato de fases en el tema claro](docs/mathaxis-light.png)
 
@@ -137,8 +141,6 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
   dibujan cuando la causa se reconoce en la fórmula: potencias pares, valores
   absolutos, cuadrados perfectos aunque estén desarrollados y `sin u = ±1` o
   `cos u = ±1`. En otros casos hay que reescribir la ecuación.
-- No hay integrador implícito: los sistemas muy rígidos se avisan, pero pueden
-  necesitar tolerancias mayores o un intervalo más corto.
 - La GPU calcula en precisión simple. Con un zoom muy profundo en 3D las
   superficies pasan a calcularse en la CPU, con menos detalle, y el visor lo indica.
 

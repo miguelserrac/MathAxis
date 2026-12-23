@@ -43,6 +43,8 @@ pub enum Prim {
     Label(P3, String),
     /// Nube de puntos de un píxel.
     Dots(Arc<Vec<[f32; 2]>>),
+    /// Nube de puntos en el plano o en el espacio.
+    Cloud(Arc<Vec<P3>>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

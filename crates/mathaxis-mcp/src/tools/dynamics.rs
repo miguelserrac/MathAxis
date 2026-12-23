@@ -3,8 +3,8 @@
 use super::*;
 use mathaxis_core::{
     document::{
-        Document, Method, SectionKind, SimView, Simulation, ViewMode, MAX_KEEP, MAX_STARTS,
-        MAX_SWEEP,
+        Crossing, Document, Event, Method, Poincare, SectionKind, SimView, Simulation, ViewMode,
+        MAX_KEEP, MAX_STARTS, MAX_SWEEP,
     },
     Command,
 };
@@ -12,7 +12,8 @@ use mathaxis_numeric::{
     maps::Diagram,
     ode::{Stop, Track},
     phase::{self, Stability},
-    system::{run, Source},
+    system::{run, Cuts, Run, Source},
+    Control,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,8 +28,9 @@ pub fn tools() -> Vec<Tool> {
              return sampled results. Pass the equations, such as [\"x' = sigma (y - x)\", \
              \"y' = x (rho - z) - y\", \"z' = x y - beta z\", \"x(0) = 1\", \"y(0) = 1\", \
              \"z(0) = 1\"], \"x'' = -x\" or [\"map: x -> r x (1 - x)\", \"x(0) = 0.2\"], or use \
-             a system that is already in the scene. The solver is explicit: a warning says when \
-             the system looks stiff.",
+             a system that is already in the scene. The default solver switches by itself to an \
+             implicit one when the system is stiff. It can also locate events: zero crossings of \
+             any function of the states.",
             simulate,
         ),
         tool(
@@ -38,6 +40,15 @@ pub fn tools() -> Vec<Tool> {
             "Equilibria of a system with their eigenvalues and stability, and, for two states, \
              the phase portrait in the window: direction field, nullclines and trajectories.",
             portrait,
+        ),
+        tool(
+            "poincare_section",
+            "Poincaré section",
+            Effect::Edit,
+            "States where the solutions of a differential system cross a section, such as z = 27, \
+             x' = 0 or, for a force of angular frequency w, sin(w t / 2) = 0 in both directions, \
+             which samples once per period.",
+            section,
         ),
         tool(
             "bifurcation",
@@ -79,6 +90,52 @@ enum MethodArg {
     Dopri5,
     /// Classic fixed-step Runge-Kutta.
     Rk4,
+    /// Implicit Radau IIA of order 5, adaptive, for stiff systems.
+    Radau,
+    /// Dormand-Prince that switches to Radau when the system is stiff. The default.
+    Auto,
+}
+
+impl From<MethodArg> for Method {
+    fn from(m: MethodArg) -> Method {
+        match m {
+            MethodArg::Dopri5 => Method::Dopri5,
+            MethodArg::Rk4 => Method::Rk4,
+            MethodArg::Radau => Method::Radau,
+            MethodArg::Auto => Method::Auto,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum DirectionArg {
+    /// From negative to positive.
+    Up,
+    /// From positive to negative.
+    Down,
+    Both,
+}
+
+impl From<DirectionArg> for Crossing {
+    fn from(d: DirectionArg) -> Crossing {
+        match d {
+            DirectionArg::Up => Crossing::Up,
+            DirectionArg::Down => Crossing::Down,
+            DirectionArg::Both => Crossing::Both,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct EventArg {
+    /// Function of the states and t, or an equality, such as "y", "x = 2" or "x'^2 - y".
+    expression: String,
+    /// Both by default.
+    direction: Option<DirectionArg>,
+    /// Stop the solution at the first crossing.
+    #[serde(default)]
+    stop: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -104,6 +161,8 @@ struct SimulateArgs {
     /// More initial states, each with one number per state, to compare trajectories.
     #[serde(default)]
     initial_states: Vec<Vec<f64>>,
+    /// Zero crossings to locate and mark, 8 at most. Without it, those of the scene are kept.
+    events: Option<Vec<EventArg>>,
     #[serde(default)]
     drawing: Drawing,
     /// Samples returned per trajectory, 2 to 2000; 100 by default.
@@ -123,6 +182,32 @@ struct PortraitArgs {
     #[serde(default)]
     initial_states: Vec<Vec<f64>>,
     duration: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PoincareArgs {
+    #[serde(flatten)]
+    which: Which,
+    /// Function of the states and t that vanishes on the section, or an equality such as "z = 27".
+    section: String,
+    /// Sense of the crossing; up by default.
+    direction: Option<DirectionArg>,
+    /// Time discarded before recording; 50 by default.
+    transient: Option<f64>,
+    /// Points recorded for each trajectory; 1500 by default.
+    #[schemars(range(min = 1, max = 20000))]
+    keep: Option<u32>,
+    /// The two states to draw, in order; the first two by default.
+    axes: Option<[String; 2]>,
+    /// More initial states, each with one number per state.
+    #[serde(default)]
+    initial_states: Vec<Vec<f64>>,
+    method: Option<MethodArg>,
+    rtol: Option<f64>,
+    atol: Option<f64>,
+    /// Points returned per trajectory, 1 to 2000; 100 by default.
+    #[schemars(range(min = 1, max = 2000))]
+    max_points: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -395,7 +480,7 @@ fn shown(v: &mut Value, r: &Ready, show: bool) {
 
 fn track_json(t: &Track, max: usize) -> Value {
     let n = t.len();
-    let step = |i: usize| i * (n - 1) / (max.min(n) - 1).max(1);
+    let step = |i: usize| i * n.saturating_sub(1) / (max.min(n) - 1).max(1);
     let rows: Vec<Vec<f64>> = (0..max.min(n))
         .map(|i| {
             let j = step(i);
@@ -412,6 +497,7 @@ fn track_json(t: &Track, max: usize) -> Value {
             Stop::MinStep => "step_too_small",
             Stop::TooManySteps => "too_many_steps",
             Stop::Cancelled => "cancelled",
+            Stop::Event(_) => "event",
         },
         "steps": t.steps,
         "rejected_steps": t.rejected,
@@ -421,13 +507,108 @@ fn track_json(t: &Track, max: usize) -> Value {
         v["final_time"] = json!(t.t[n - 1]);
         v["final_state"] = json!(t.state(n - 1));
     }
+    if !t.hits.is_empty() {
+        v["events"] = t
+            .hits
+            .iter()
+            .take(max)
+            .map(|h| {
+                json!({
+                    "event": h.event,
+                    "t": h.t,
+                    "state": h.y,
+                    "direction": if h.up { "up" } else { "down" },
+                })
+            })
+            .collect();
+        v["event_count"] = json!(t.hits.len());
+    }
+    if let Some(at) = t.switched {
+        v["stiff_from"] = json!(at);
+        v["notes"] = json!([
+            "The system is stiff: the implicit Radau IIA solver took over at \
+                             stiff_from."
+        ]);
+    }
     if t.stiff {
         v["warning"] = json!(
             "The system looks stiff: the explicit solver needs very small steps. Results may be \
-             slow or inaccurate."
+             slow or inaccurate; use the method auto or radau."
         );
     }
     v
+}
+
+/// Resuelve el sistema preparado con sus sucesos y su sección.
+fn solve(r: &Ready, ctl: &Control) -> Result<Run, String> {
+    r.sim.check().map_err(fail)?;
+    let doc = r.session.doc().clone();
+    let m = Model::build(&doc);
+    let cuts = Cuts::of(&m, &r.source, &r.sim).map_err(fail)?;
+    let out = run(&r.source, &r.sim, &cuts, &|n| doc.value(n), ctl).map_err(fail)?;
+    if ctl.is_cancelled() {
+        return Err(calc::stopped());
+    }
+    Ok(out)
+}
+
+fn section(c: &Ctx, a: PoincareArgs) -> Res {
+    let max = a.max_points.unwrap_or(100);
+    if !(1..=2000).contains(&max) {
+        return Err("max_points must be between 1 and 2000.".into());
+    }
+    let base = c.hub.session.lock().doc().clone();
+    let mut r = prepare(&base, &a.which)?;
+    let states = r.source.states();
+    if r.source.is_map() || states.len() < 2 {
+        return Err(
+            "A Poincaré section needs a differential system with two or more states.".into(),
+        );
+    }
+    starts(&r, &a.initial_states)?;
+    if let Some([x, y]) = &a.axes {
+        r.sim.axes = vec![state(&r, x)?, state(&r, y)?];
+    }
+    if let Some(m) = a.method {
+        r.sim.method = m.into();
+    }
+    (r.sim.rtol, r.sim.atol) = (a.rtol.unwrap_or(r.sim.rtol), a.atol.unwrap_or(r.sim.atol));
+    r.sim.starts = a.initial_states;
+    r.sim.view = SimView::Poincare;
+    let old = Poincare::default();
+    r.sim.poincare = Poincare {
+        expr: a.section,
+        direction: a.direction.map_or(old.direction, Into::into),
+        transient: a.transient.unwrap_or(old.transient),
+        keep: a.keep.unwrap_or(old.keep),
+    };
+    let ctl = control(c, a.which.timeout_ms);
+    let out = solve(&r, &ctl)?;
+    let mut v = json!({ "system": describe(&r) });
+    let mut cols = vec!["t".to_owned()];
+    cols.extend(states.iter().cloned());
+    v["columns"] = json!(cols);
+    v["trajectories"] = out
+        .tracks
+        .iter()
+        .map(|t| {
+            let mut o = track_json(t, max);
+            o["points"] = json!(t.len());
+            o
+        })
+        .collect();
+    if out.tracks.iter().all(|t| t.is_empty()) {
+        v["notes"] = json!(["No trajectory crosses the section after the transient."]);
+    }
+    if a.which.show {
+        r.session
+            .execute(Command::SetSimulation(Box::new(r.sim.clone())), "")
+            .map_err(fail)?;
+        frame(c, &mut r, 2);
+        publish(c, &base, &mut r, "poincare_section")?;
+    }
+    shown(&mut v, &r, a.which.show);
+    Ok(Out::new(v, r.source.key()))
 }
 
 fn simulate(c: &Ctx, a: SimulateArgs) -> Res {
@@ -443,23 +624,25 @@ fn simulate(c: &Ctx, a: SimulateArgs) -> Res {
     }
     set!(duration, step, rtol, atol);
     if let Some(m) = a.method {
-        r.sim.method = match m {
-            MethodArg::Dopri5 => Method::Dopri5,
-            MethodArg::Rk4 => Method::Rk4,
-        };
+        r.sim.method = m.into();
+    }
+    if let Some(list) = a.events {
+        r.sim.events = list
+            .into_iter()
+            .map(|e| Event {
+                expr: e.expression,
+                direction: e.direction.map_or(Crossing::Both, Into::into),
+                stop: e.stop,
+            })
+            .collect();
     }
     r.sim.starts = a.initial_states;
     r.sim.view = match a.drawing {
         Drawing::Trajectory => SimView::Trajectory,
         Drawing::Series => SimView::Series,
     };
-    r.sim.check().map_err(fail)?;
     let ctl = control(c, a.which.timeout_ms);
-    let doc = r.session.doc().clone();
-    let out = run(&r.source, &r.sim, &|n| doc.value(n), &ctl).map_err(fail)?;
-    if ctl.is_cancelled() {
-        return Err(calc::stopped());
-    }
+    let out = solve(&r, &ctl)?;
     let mut v = json!({ "system": describe(&r) });
     let states = r.source.states();
     if r.source.is_map() {
@@ -671,13 +854,8 @@ fn bifurcation(c: &Ctx, a: BifurcationArgs) -> Res {
         ));
     }
     r.sim.view = SimView::Bifurcation;
-    r.sim.check().map_err(fail)?;
     let ctl = control(c, a.which.timeout_ms);
-    let doc = r.session.doc().clone();
-    let out = run(&r.source, &r.sim, &|n| doc.value(n), &ctl).map_err(fail)?;
-    if ctl.is_cancelled() {
-        return Err(calc::stopped());
-    }
+    let out = solve(&r, &ctl)?;
     let d = out.diagram.unwrap_or_default();
     let mut v = json!({
         "system": describe(&r),

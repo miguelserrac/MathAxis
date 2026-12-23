@@ -757,7 +757,7 @@ impl App {
         let src = self.engine.source(i)?;
         let key = src.key();
         let sim = self.doc.simulation(&key);
-        if matches!(sim.view, SimView::Bifurcation | SimView::Sweep) {
+        if !sim.view.moves() {
             return None;
         }
         let (from, to) = self.engine.span(&key)?;
@@ -813,7 +813,7 @@ impl App {
         let label = if src.is_map() {
             format!("n = {} / {}", time as i64, to as i64)
         } else {
-            format!("t = {time:.2} / {to:.0}")
+            format!("t = {time:.2} / {}", mathaxis_core::num::fmt_sig(to, 4))
         };
         let g = c
             .painter()

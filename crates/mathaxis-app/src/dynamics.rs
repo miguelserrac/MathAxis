@@ -1,6 +1,8 @@
 //! Resultados de un sistema dinámico y su dibujo.
 
-pub use mathaxis_numeric::system::{axes, run, MapSystem, Run, Source, MAX_TRACKS};
+pub use mathaxis_numeric::system::{
+    axes, run, suggest_section, Cuts, MapSystem, Run, Source, MAX_TRACKS,
+};
 
 use crate::pieces::{value, Piece, Prim, Tone, Values, P3};
 use mathaxis_core::{
@@ -15,10 +17,11 @@ use mathaxis_geometry::{
 };
 use mathaxis_numeric::{
     maps,
-    ode::{System, Track},
+    ode::{Hit, System, Track},
     phase::{self, Equilibria, Stability},
     Control,
 };
+use std::sync::Arc;
 
 /// Color de la trayectoria `i`: la primera lleva el de la fila.
 pub fn tone(i: usize) -> Tone {
@@ -30,7 +33,7 @@ pub fn tone(i: usize) -> Tone {
 }
 
 /// Posición de un punto del estado en los ejes elegidos.
-fn place(ax: &[usize], s: &[f64]) -> P3 {
+pub fn place(ax: &[usize], s: &[f64]) -> P3 {
     let mut p = [0.0; 3];
     for (p, k) in p.iter_mut().zip(ax) {
         *p = s[*k];
@@ -66,6 +69,35 @@ pub fn orbits(tracks: &[Track], sim: &Simulation, ax: &[usize], time: Option<f64
         }
     }
     out
+}
+
+/// Sucesos marcados sobre las trayectorias ya recorridas en el instante `time`.
+pub fn event_marks(
+    tracks: &[Track],
+    time: Option<f64>,
+    at: &dyn Fn(&Hit) -> Vec<P3>,
+) -> Option<Piece> {
+    let seen = |h: &&Hit| time.is_none_or(|t| h.t <= t);
+    let v: Vec<P3> = tracks
+        .iter()
+        .flat_map(|t| t.hits.iter().filter(seen).flat_map(at))
+        .filter(|p| p.iter().all(|x| x.is_finite()))
+        .collect();
+    let width = if v.len() > 200 { 2.0 } else { 3.6 };
+    (!v.is_empty()).then(|| {
+        Piece::new(Prim::Cloud(Arc::new(v)))
+            .tone(Tone::Palette(5))
+            .width(width)
+    })
+}
+
+/// Cortes con la sección de Poincaré, una nube por trayectoria.
+pub fn sections(tracks: &[Track], ax: &[usize]) -> Vec<Piece> {
+    let cloud = |(i, t): (usize, &Track)| {
+        let v = (0..t.len()).map(|k| place(ax, t.state(k))).collect();
+        Piece::new(Prim::Cloud(Arc::new(v))).tone(tone(i))
+    };
+    tracks.iter().enumerate().map(cloud).collect()
 }
 
 /// Series temporales: `t` en horizontal y cada estado en vertical.
@@ -168,7 +200,7 @@ pub fn portrait(
 ) -> Result<Portrait, Msg> {
     let sys = System::new(s)?;
     let val = value(v);
-    let b = maps::bind(&sys, &val);
+    let b = sys.bind(&val).f;
     let mut out = Portrait {
         autonomous: !s.rhs.iter().any(|e| e.has_var("t")),
         ..Default::default()

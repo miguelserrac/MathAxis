@@ -126,13 +126,14 @@ impl Engine {
                     Prim::Line(l) | Prim::Fill(l, _) => l.iter().map(|p| (p[0], p[1])).unzip(),
                     Prim::Point(a) | Prim::Label(a, _) => (vec![a[0]], vec![a[1]]),
                     Prim::Arrow(a, b) => (vec![a[0], b[0]], vec![a[1], b[1]]),
+                    Prim::Cloud(d) => d.iter().map(|p| (p[0], p[1])).unzip(),
                     Prim::Dots(d) => d.iter().map(|p| (f64::from(p[0]), f64::from(p[1]))).unzip(),
                 };
                 if open {
                     free = true;
                     heights.append(&mut y);
                 } else {
-                    let cut = if matches!(p.prim, Prim::Dots(_)) {
+                    let cut = if matches!(p.prim, Prim::Dots(_) | Prim::Cloud(_)) {
                         0.002
                     } else {
                         0.0
@@ -349,7 +350,10 @@ impl Engine {
         if let [Some(x), Some(y), Some(z)] = b {
             let r = [x, y, z];
             center = r.map(|r| 0.5 * (r[0] + r[1]));
+            // Lo plano salvo el redondeo, como una sección, no tiene grosor.
             let w = r.map(|r| 0.5 * (r[1] - r[0]));
+            let flat = 1e-7 * w.iter().fold(0.0f64, |a, b| a.max(*b));
+            let w = w.map(|x| if x > flat { x } else { 0.0 });
             let most = w.iter().fold(0.0f64, |a, b| a.max(*b));
             let least = w.iter().fold(f64::INFINITY, |a, b| a.min(*b));
             if system && !doc.view.equal && least > 0.0 && most > 10.0 * least {
@@ -521,6 +525,7 @@ fn gather(out: &mut Vec<[f64; 3]>, p: &Piece) {
         Prim::Line(l) | Prim::Fill(l, _) => out.extend_from_slice(l),
         Prim::Point(a) | Prim::Label(a, _) => out.push(*a),
         Prim::Arrow(a, c) => out.extend([*a, *c]),
+        Prim::Cloud(v) => out.extend_from_slice(v),
         Prim::Dots(_) => {}
     }
 }
@@ -535,6 +540,7 @@ fn grow(b: &mut [Option<[f64; 2]>; 3], p: &Piece) {
     };
     match &p.prim {
         Prim::Line(l) | Prim::Fill(l, _) => l.iter().for_each(add),
+        Prim::Cloud(l) => l.iter().for_each(add),
         Prim::Point(a) | Prim::Label(a, _) => add(a),
         Prim::Arrow(a, c) => {
             add(a);

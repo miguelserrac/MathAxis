@@ -2,7 +2,7 @@
 
 use crate::{
     control::Control,
-    ode::{drive, track, Step, System, Track},
+    ode::{drive, track, Finder, Flow, Probe, Step, Stop, Track},
 };
 use mathaxis_core::{
     document::Simulation,
@@ -159,7 +159,7 @@ pub enum Section {
 /// Valores del estado `observe` en la sección elegida a partir de `t0 + transient`.
 #[allow(clippy::too_many_arguments)]
 pub fn section(
-    b: &Bound,
+    b: &Flow,
     t0: f64,
     y0: &[f64],
     observe: usize,
@@ -204,14 +204,60 @@ pub fn section(
         }
         out.len() < keep
     });
-    use crate::ode::Stop;
     matches!(rep.stop, Stop::End | Stop::Cancelled).then_some(out)
+}
+
+/// Puntos en los que la solución cruza una sección de Poincaré, tras descartar
+/// `transient` unidades de tiempo. Se detiene con `keep` puntos o cuando pasa
+/// mucho tiempo sin cruzarla.
+#[allow(clippy::too_many_arguments)]
+pub fn poincare(
+    b: &Flow,
+    t0: f64,
+    y0: &[f64],
+    cut: &Probe,
+    transient: f64,
+    keep: usize,
+    cfg: &Simulation,
+    ctl: &Control,
+) -> Track {
+    let n = y0.len();
+    let mut out = Track {
+        n,
+        ..Default::default()
+    };
+    let start = t0 + transient;
+    let patience = 10.0 * cfg.duration.max(10.0);
+    let mut seen = start;
+    let mut finder = Finder::new(cut, n);
+    let mut found = Vec::new();
+    let rep = drive(b, t0, y0, start + 1e6, cfg, ctl, &mut |s| {
+        if s.t1 < start {
+            return true;
+        }
+        found.clear();
+        finder.find(s, &mut found);
+        for (t, _) in found.iter().filter(|h| h.0 >= start) {
+            if out.len() < keep {
+                out.push(*t, (0..n).map(|k| s.at(*t, k)));
+            }
+            seen = *t;
+        }
+        ctl.set_progress(out.len() as f64 / keep as f64);
+        out.len() < keep && s.t1 - seen < patience
+    });
+    out.stop = rep.stop;
+    out.stiff = rep.stiff;
+    out.switched = rep.switched;
+    out.steps = rep.steps;
+    out.rejected = rep.rejected;
+    out
 }
 
 /// Diagrama de bifurcación de un sistema de ecuaciones diferenciales.
 #[allow(clippy::too_many_arguments)]
 pub fn ode_bifurcation(
-    b: &Bound,
+    b: &Flow,
     param: &str,
     sweep: &Sweep,
     t0: f64,
@@ -224,7 +270,7 @@ pub fn ode_bifurcation(
     ctl: &Control,
 ) -> Diagram {
     collect(sweep, ctl, |p| {
-        let b = with_param(b, param, p);
+        let b = b.with_param(param, p);
         let mut v = section(&b, t0, y0, observe, kind, transient, keep, cfg, ctl)?;
         v.sort_by(f64::total_cmp);
         v.dedup_by(|a, b| (*a - *b).abs() <= 1e-7 * (1.0 + b.abs()));
@@ -234,7 +280,7 @@ pub fn ode_bifurcation(
 
 /// Una trayectoria por cada valor del parámetro.
 pub fn sweep(
-    b: &Bound,
+    b: &Flow,
     param: &str,
     sweep: &Sweep,
     t0: f64,
@@ -251,7 +297,7 @@ pub fn sweep(
             }
             let p = sweep.at(i);
             let inner = ctl.clone();
-            let t = track(&with_param(b, param, p), t0, y0, cfg, &inner);
+            let t = track(&b.with_param(param, p), t0, y0, cfg, &inner);
             let k = done.fetch_add(1, Ordering::Relaxed) + 1;
             ctl.set_progress(k as f64 / sweep.count as f64);
             Some((p, t))
@@ -262,9 +308,4 @@ pub fn sweep(
 /// Compila un mapa de una variable.
 pub fn compile_map(var: &str, rhs: &Expr) -> Result<Program, Msg> {
     Program::one(rhs, &[var])
-}
-
-/// Compila un sistema con sus parámetros.
-pub fn bind<'a>(s: &'a System, value: &dyn Fn(&str) -> Option<f64>) -> Bound<'a> {
-    s.prog.bind(value)
 }

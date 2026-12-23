@@ -1920,6 +1920,22 @@ impl Model {
         self.resolve(&e).map_err(|m| whole(m, input))
     }
 
+    /// Función escalar de variables propias, como los estados de un sistema;
+    /// una igualdad se convierte en la diferencia de sus miembros.
+    pub fn resolve_with(&self, input: &str, bound: &[Sym]) -> Result<Expr, SynError> {
+        let side = |text: &str| -> Result<Expr, SynError> {
+            let e = crate::parser::parse_expr(text, &self.ctx)?;
+            self.resolver()
+                .resolve(&e, bound)
+                .and_then(|e| scalar(&e).map(|()| e))
+                .map_err(|m| whole(m, text))
+        };
+        match input.split_once('=') {
+            Some((l, r)) => Ok(side(l)?.sub(side(r)?)),
+            None => side(input),
+        }
+    }
+
     pub fn resolve(&self, e: &Expr) -> Result<Expr, Msg> {
         self.resolver().resolve(e, &[])
     }

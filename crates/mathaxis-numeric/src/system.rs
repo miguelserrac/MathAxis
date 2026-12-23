@@ -2,18 +2,23 @@
 
 use crate::{
     maps::{self, Diagram, Section, Sweep},
-    ode::{self, System, Track},
+    ode::{self, Probe, System, Track},
     Control,
 };
 use mathaxis_core::{
-    document::{Mechanism, SectionKind, SimView, Simulation},
-    expr::{Expr, Sym},
+    calculus,
+    document::{Crossing, Mechanism, SectionKind, SimView, Simulation},
+    expr::{Expr, Func, Sym},
     model::OdeSystem,
-    program::eval_const,
-    strings::Msg,
+    num::{fmt_sig, Num},
+    program::{eval_const, Program},
+    simplify::simplify,
+    strings::{Msg, S},
     table::Table,
     Kind, Model,
 };
+use rayon::prelude::*;
+use std::cell::RefCell;
 
 /// Mapa discreto de una variable con su valor inicial.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,6 +68,66 @@ impl Source {
     }
 }
 
+/// Función cuyos ceros se buscan durante la integración, ya resuelta.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cut {
+    pub f: Expr,
+    pub direction: Crossing,
+    pub stop: bool,
+}
+
+/// Sucesos y sección de Poincaré de una simulación.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cuts {
+    pub events: Vec<Cut>,
+    pub section: Option<Cut>,
+}
+
+impl Cuts {
+    /// Interpreta los textos de la simulación con las definiciones del modelo.
+    pub fn of(m: &Model, src: &Source, sim: &Simulation) -> Result<Cuts, Msg> {
+        let Source::Ode(sys) = src else {
+            return Ok(Cuts::default());
+        };
+        let mut bound = sys.states.clone();
+        bound.push(mathaxis_core::expr::sym("t"));
+        let read = |text: &str| -> Result<Expr, Msg> {
+            let e = m.resolve_with(text, &bound).map_err(|e| e.msg)?;
+            match e
+                .vars()
+                .iter()
+                .find(|v| !bound.contains(v) && !m.is_param(v))
+            {
+                Some(v) => Err(Msg::with(S::UndefinedSymbol, [v.to_string()])),
+                None => Ok(e),
+            }
+        };
+        let events = sim
+            .events
+            .iter()
+            .filter(|e| !e.expr.trim().is_empty())
+            .map(|e| {
+                Ok(Cut {
+                    f: read(&e.expr)?,
+                    direction: e.direction,
+                    stop: e.stop,
+                })
+            })
+            .collect::<Result<_, Msg>>()?;
+        let p = &sim.poincare;
+        let section = match sim.view {
+            SimView::Poincare if p.expr.trim().is_empty() => return Err(S::NoSection.into()),
+            SimView::Poincare => Some(Cut {
+                f: read(&p.expr)?,
+                direction: p.direction,
+                stop: false,
+            }),
+            _ => None,
+        };
+        Ok(Cuts { events, section })
+    }
+}
+
 /// Lo que se calcula de una vez; el retrato de fases depende de la ventana y
 /// va aparte.
 #[derive(Clone, Debug, Default)]
@@ -92,11 +157,49 @@ pub fn axes(sim: &Simulation, states: usize, n: usize) -> Vec<usize> {
     (0..states).take(n).collect()
 }
 
+/// Sección propuesta para un sistema: una vez por periodo si hay una fuerza
+/// periódica; si no, el valor medio del último estado.
+pub fn suggest_section(s: &OdeSystem, tracks: &[Track]) -> (String, Crossing) {
+    for e in &s.rhs {
+        let phase = RefCell::new(None);
+        e.any(&|x| {
+            let Expr::Fn(Func::Sin | Func::Cos, a) = x else {
+                return false;
+            };
+            let steady = a[0].has_var("t")
+                && !s.states.iter().any(|v| a[0].has_var(v))
+                && calculus::diff(&a[0], "t", 1).is_ok_and(|d| !d.has_var("t"));
+            if steady {
+                *phase.borrow_mut() = Some(a[0].clone());
+            }
+            steady
+        });
+        if let Some(p) = phase.into_inner() {
+            let half = Expr::Mul(vec![Expr::Num(Num::ratio(1, 2)), p]);
+            let text = mathaxis_core::print::to_text(&simplify(&half).into_expr(), false);
+            return (format!("sin({text})"), Crossing::Both);
+        }
+    }
+    let k = s.states.len() - 1;
+    let range = tracks
+        .iter()
+        .flat_map(|t| t.series(k))
+        .filter(|x| x.is_finite())
+        .fold((f64::MAX, f64::MIN), |r, x| (r.0.min(x), r.1.max(x)));
+    let mid = if range.0 < range.1 && k >= 2 {
+        fmt_sig((range.0 + range.1) / 2.0, 2)
+    } else {
+        "0".into()
+    };
+    (format!("{} = {mid}", s.states[k]), Crossing::Up)
+}
+
 /// Resuelve un sistema con su configuración.
 pub fn run(
     src: &Source,
     sim: &Simulation,
-    val: &dyn Fn(&str) -> Option<f64>,
+    cuts: &Cuts,
+    val: &(dyn Fn(&str) -> Option<f64> + Sync),
     ctl: &Control,
 ) -> Result<Run, Msg> {
     let y = &sim.study;
@@ -136,7 +239,23 @@ pub fn run(
         }
         Source::Ode(s) => {
             let sys = System::new(s)?;
-            let b = maps::bind(&sys, val);
+            let mut coords: Vec<&str> = s.states.iter().map(|v| &**v).collect();
+            coords.push("t");
+            let compile = |c: &Cut| Program::one(&c.f, &coords);
+            let probe = |p, c: &Cut| Probe {
+                g: Program::bind(p, val),
+                direction: c.direction,
+                stop: c.stop,
+            };
+            let progs = cuts
+                .events
+                .iter()
+                .map(compile)
+                .collect::<Result<Vec<_>, _>>()?;
+            let events = progs.iter().zip(&cuts.events);
+            let b = sys
+                .bind(val)
+                .watch(events.map(|(p, c)| probe(p, c)).collect());
             let (t0, y0) = ode::initial(s, val)?;
             if swept && sim.view == SimView::Bifurcation {
                 let kind = match y.section {
@@ -175,6 +294,19 @@ pub fn run(
             }
             let starts = std::iter::once(y0.clone())
                 .chain(sim.starts.iter().filter(|s| s.len() == sys.n).cloned());
+            if let Some(c) = &cuts.section {
+                let g = compile(c)?;
+                let cut = probe(&g, c);
+                let p = &sim.poincare;
+                let starts: Vec<_> = starts.collect();
+                out.tracks = starts
+                    .par_iter()
+                    .map(|s| {
+                        maps::poincare(&b, t0, s, &cut, p.transient, p.keep as usize, sim, ctl)
+                    })
+                    .collect();
+                return Ok(out);
+            }
             for s in starts {
                 out.tracks.push(ode::track(&b, t0, &s, sim, ctl));
             }
@@ -184,6 +316,20 @@ pub fn run(
 }
 
 impl Run {
+    /// Sucesos de todas las trayectorias, en columnas.
+    pub fn events(&self, key: &str) -> Table {
+        let mut t = Table::new(key, &["run", "event", "t"]);
+        t.columns.extend(self.states.iter().cloned());
+        for (k, track) in self.tracks.iter().enumerate() {
+            for h in &track.hits {
+                let mut row = vec![(k + 1) as f64, (h.event + 1) as f64, h.t];
+                row.extend(&h.y);
+                t.rows.push(row);
+            }
+        }
+        t
+    }
+
     /// Datos calculados, en columnas.
     pub fn table(&self, key: &str, sim: &Simulation) -> Table {
         let r = self;

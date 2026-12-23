@@ -75,6 +75,14 @@ pub fn shapes(
             }
             Prim::Arrow(a, b) => arrow(&mut segs, &mut cones, norm(*a), norm(*b), w, c),
             Prim::Dots(_) => {}
+            Prim::Cloud(v) => segs.extend(v.iter().map(|p| {
+                scene::point(
+                    f32s(norm(*p)),
+                    1.4 + 1.6 * w,
+                    rgba(base, 1.0),
+                    kind::BALL | kind::CLIP,
+                )
+            })),
             Prim::Label(p, s) => tags.push(Tag {
                 at: *p,
                 text: s.clone(),

@@ -135,7 +135,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 30);
+    assert_eq!(tools.len(), 31);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -213,6 +213,10 @@ fn scene_changes_are_single_undo_steps() {
         (
             "simulate_ode",
             json!({ "equations": ["x' = -x", "x(0) = 1"] }),
+        ),
+        (
+            "poincare_section",
+            json!({ "equations": ["u'' = -u + cos(2t) - u'"], "section": "sin(t)", "keep": 9 }),
         ),
         (
             "add_expression",
@@ -376,6 +380,46 @@ fn dynamics() {
     for (k, x) in [-9.378570, -8.357034, 29.362325].into_iter().enumerate() {
         close(&end[k], x, 1e-5);
     }
+    // Rígido: el automático pasa a Radau y lo dice.
+    let stiff = json!(["y' = -1000000 (y - cos(t))", "y(0) = 0"]);
+    let v = r.ok(
+        "simulate_ode",
+        json!({ "equations": stiff, "duration": 3, "show": false }),
+    );
+    let t = &v["trajectories"][0];
+    assert_eq!(t["stop"], "completed");
+    assert!(t["stiff_from"].as_f64().is_some_and(|x| x < 1.0), "{t}");
+    close(&t["final_state"][0], 3f64.cos(), 1e-6);
+    // Un proyectil que se detiene al llegar al suelo.
+    let fall = json!(["y'' = -9.8", "y(0) = 20", "y'(0) = 0"]);
+    let v = r.ok(
+        "simulate_ode",
+        json!({ "equations": fall, "show": false, "method": "radau",
+                "events": [{ "expression": "y = 0", "direction": "down", "stop": true }] }),
+    );
+    let t = &v["trajectories"][0];
+    assert_eq!(t["stop"], "event");
+    close(&t["final_time"], (40.0f64 / 9.8).sqrt(), 1e-7);
+    assert_eq!(t["events"][0]["direction"], "down");
+    let bad = json!({ "equations": fall, "show": false, "events": [{ "expression": "q" }] });
+    assert!(r.bad("simulate_ode", bad).contains("q"));
+    let v = r.ok(
+        "poincare_section",
+        json!({ "equations": eq, "parameters": set, "section": "z = 27", "keep": 200,
+                "max_points": 20, "show": false }),
+    );
+    let t = &v["trajectories"][0];
+    assert_eq!(
+        (&t["points"], t["rows"].as_array().unwrap().len()),
+        (&json!(200), 20)
+    );
+    close(&t["rows"][3][3], 27.0, 1e-6);
+    let bad = json!({ "equations": eq, "parameters": set, "section": "z +" });
+    r.bad("poincare_section", bad);
+    let map = json!({ "equations": ["map: x -> x/2"], "section": "x" });
+    assert!(r.bad("poincare_section", map).contains("differential"));
+    assert_eq!(doc, *r.hub.session.lock().doc());
+
     let osc = json!(["x' = y", "y' = -x - c y"]);
     let v = r.ok(
         "phase_portrait",
@@ -560,7 +604,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 30);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 31);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -616,7 +660,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 30);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 31);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();

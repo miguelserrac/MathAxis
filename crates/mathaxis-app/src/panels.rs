@@ -7,7 +7,7 @@ use crate::{
     list::item,
     theme::{self, Tokens, ALERT},
     tools::Tool,
-    widgets::{elide, field, segmented, Btn, Kind},
+    widgets::{elide, field, Btn, Kind},
 };
 use egui::{
     pos2, vec2, Align, Align2, CentralPanel, Color32, CornerRadius, DragValue, FontId, Frame, Id,
@@ -124,7 +124,11 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
             ),
             (
                 S::GroupStudy,
-                vec![view(SimView::Sweep), view(SimView::Bifurcation)],
+                vec![
+                    view(SimView::Sweep),
+                    view(SimView::Bifurcation),
+                    view(SimView::Poincare),
+                ],
             ),
         ],
         RibbonTab::Export => vec![
@@ -767,16 +771,16 @@ impl App {
                 ui.set_width(270.0);
                 match s {
                     Slot::Method => {
-                        segmented(
-                            ui,
-                            &mut sim.method,
-                            &[
-                                (Method::Dopri5, self.t(S::MethodDopri)),
-                                (Method::Rk4, self.t(S::MethodRk4)),
-                            ],
-                        );
+                        for (m, name) in crate::inspector::METHODS {
+                            let b = Btn::new(self.t(name)).active(sim.method == m);
+                            if b.full().show(ui).clicked() {
+                                sim.method = m;
+                            }
+                        }
                         let about = match sim.method {
+                            Method::Auto => S::AboutAuto,
                             Method::Dopri5 => S::AboutDopri,
+                            Method::Radau => S::AboutRadau,
                             Method::Rk4 => S::AboutRk4,
                         };
                         ui.label(RichText::new(self.t(about)).size(11.0).color(t_muted(ui)));

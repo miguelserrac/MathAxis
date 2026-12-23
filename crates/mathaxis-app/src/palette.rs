@@ -14,7 +14,7 @@ use egui::{
     TextEdit,
 };
 use mathaxis_core::{
-    document::{Coords, SimView, SpaceMode, ViewMode},
+    document::{Coords, Method, SimView, SpaceMode, ViewMode},
     examples, presets, S,
 };
 
@@ -166,6 +166,11 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::SimView(SimView::Series),
             Cmd::SimView(SimView::Sweep),
             Cmd::SimView(SimView::Bifurcation),
+            Cmd::SimView(SimView::Poincare),
+            Cmd::Method(Method::Auto),
+            Cmd::Method(Method::Dopri5),
+            Cmd::Method(Method::Radau),
+            Cmd::Method(Method::Rk4),
         ],
     );
     add(S::Export, exports());

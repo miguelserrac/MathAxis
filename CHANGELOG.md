@@ -20,11 +20,22 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Caja opcional con **Ajustar la caja al contenido** y aviso de lo que recorta.
 - Las imágenes se pueden ajustar al contenido, y las mallas de superficies
   infinitas piden la región, visible en el visor.
+- Integrador implícito **Radau IIA** de orden 5, adaptativo y con jacobiana
+  simbólica, para sistemas rígidos. El modo **Automático** pasa a él cuando hace
+  falta y lo indica.
+- **Sucesos**: cruces por cero de funciones de los estados, que se marcan y pueden
+  detener la solución.
+- **Secciones de Poincaré** en 2D y 3D.
+- Sistemas preparados: Duffing, Robertson y Van der Pol rígido.
+- MCP: `poincare_section`; `events` y los métodos `radau` y `auto` en
+  `simulate_ode`.
 - MCP: `set_space_mode` y `fit_view`; `target` en `set_camera`, `fit` en
   `capture_view`, `region` en `export_mesh` y `domain` en el estilo.
 
 ### Cambiado
 
+- El método de integración predeterminado es el automático. En los sistemas que no
+  son rígidos da los mismos resultados que Dormand-Prince.
 - Los proyectos usan `schema_version: 2`. Los de la versión 1 se convierten al
   abrirlos: con los límites de fábrica pasan a espacio abierto y con límites
   propios conservan su caja.

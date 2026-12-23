@@ -755,11 +755,16 @@ impl App {
             },
             Cmd::SimView(v) => match self.system() {
                 None => Some(S::WhySystem),
-                Some((_, Source::Map(_))) if matches!(v, SimView::Phase | SimView::Sweep) => {
+                Some((_, Source::Map(_)))
+                    if matches!(v, SimView::Phase | SimView::Sweep | SimView::Poincare) =>
+                {
                     Some(S::WhyOde)
                 }
                 Some((_, Source::Ode(s))) if *v == SimView::Phase && s.states.len() != 2 => {
                     Some(S::WhyTwoStates)
+                }
+                Some((_, Source::Ode(s))) if *v == SimView::Poincare && s.states.len() < 2 => {
+                    Some(S::WhySection)
                 }
                 Some((i, _))
                     if matches!(v, SimView::Bifurcation | SimView::Sweep)
@@ -1124,7 +1129,7 @@ impl App {
         let Some((_, s)) = self.system() else { return };
         let key = s.key();
         let sim = self.doc.simulation(&key);
-        if matches!(sim.view, SimView::Bifurcation | SimView::Sweep) {
+        if !sim.view.moves() {
             self.sim_view(SimView::Trajectory);
         }
         let (from, to) = self.engine.span(&key).unwrap_or((0.0, sim.duration));
@@ -1146,8 +1151,23 @@ impl App {
         let params = self.engine.params_of(i);
         let doc = self.doc.clone();
         let map = src.is_map();
+        let section = match &src {
+            Source::Ode(o) if v == SimView::Poincare => {
+                let r = self.engine.solution(&src.key());
+                let r = r.and_then(|r| r.as_ref().as_ref().ok());
+                let old = doc.simulation(&src.key()).view != SimView::Poincare;
+                Some(crate::dynamics::suggest_section(
+                    o,
+                    r.filter(|_| old).map_or(&[][..], |r| &r.tracks[..]),
+                ))
+            }
+            _ => None,
+        };
         self.simulate(&src.key(), |s| {
             s.view = v;
+            if let Some(x) = section.filter(|_| s.poincare.expr.trim().is_empty()) {
+                (s.poincare.expr, s.poincare.direction) = x;
+            }
             if !matches!(v, SimView::Bifurcation | SimView::Sweep) {
                 return;
             }
@@ -1168,7 +1188,7 @@ impl App {
                 s.study.count = if map { 1000 } else { 240 };
             }
         });
-        if v == SimView::Bifurcation {
+        if matches!(v, SimView::Bifurcation | SimView::Poincare) {
             self.settings.inspector = true;
             self.tab = InspectorTab::Analysis;
         }

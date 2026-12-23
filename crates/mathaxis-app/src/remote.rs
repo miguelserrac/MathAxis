@@ -146,7 +146,8 @@ impl Host for Remote {
             .into());
         };
         let sim = doc.simulation(&src.key());
-        let run = system::run(src, &sim, &value(&v), ctl).map_err(en)?;
+        let cuts = system::Cuts::of(&m, src, &sim).map_err(en)?;
+        let run = system::run(src, &sim, &cuts, &value(&v), ctl).map_err(en)?;
         Ok(run.table(&src.key(), &sim))
     }
 }

@@ -2,8 +2,8 @@
 
 use crate::{
     document::{
-        Bounds, Command, Mechanism, ParamPatch, Plane2, SimView, Simulation, SpaceMode, Study,
-        ViewMode,
+        Bounds, Command, Crossing, Mechanism, ParamPatch, Plane2, Poincare, SimView, Simulation,
+        SpaceMode, Study, ViewMode,
     },
     strings::S,
     Document,
@@ -21,6 +21,8 @@ pub struct Preset {
     view: SimView,
     axes: &'static [usize],
     mechanism: Mechanism,
+    /// Sección de Poincaré.
+    section: Option<(&'static str, Crossing)>,
     mode: ViewMode,
     bounds: Option<[[f64; 2]; 3]>,
     /// Centro, ancho y escala vertical del plano.
@@ -38,6 +40,7 @@ const BASE: Preset = Preset {
     view: SimView::Phase,
     axes: &[],
     mechanism: Mechanism::None,
+    section: None,
     mode: ViewMode::D2,
     bounds: None,
     plane: ([0.0, 0.0], 10.0, 1.0),
@@ -141,6 +144,57 @@ pub const ALL: &[Preset] = &[
         speed: 4.0,
         view: SimView::Series,
         plane: ([60.0, 0.0], 130.0, 0.25),
+        ..BASE
+    },
+    Preset {
+        id: "duffing",
+        name: S::SysDuffing,
+        rows: &[
+            "x'' = x - x^3 - δ x' + F cos(ω t)",
+            "x(0) = 1",
+            "x'(0) = 0",
+        ],
+        params: &[
+            ("δ", 0.3, 0.0, 1.0),
+            ("F", 0.5, 0.0, 1.0),
+            ("ω", 1.2, 0.1, 3.0),
+        ],
+        duration: 200.0,
+        speed: 4.0,
+        view: SimView::Poincare,
+        // Una vez por periodo de la fuerza.
+        section: Some(("sin(ω t / 2)", Crossing::Both)),
+        plane: ([0.0, 0.1], 4.4, 0.8),
+        ..BASE
+    },
+    Preset {
+        id: "robertson",
+        name: S::SysRobertson,
+        rows: &[
+            "x' = -0.04 x + 10^4 y z",
+            "y' = 0.04 x - 10^4 y z - 3*10^7 y^2",
+            "z' = 3*10^7 y^2",
+            "x(0) = 1",
+            "y(0) = 0",
+            "z(0) = 0",
+        ],
+        system: "x,y,z",
+        duration: 40.0,
+        speed: 4.0,
+        view: SimView::Series,
+        plane: ([20.0, 0.5], 46.0, 0.045),
+        ..BASE
+    },
+    Preset {
+        id: "relaxation",
+        name: S::SysRelaxation,
+        rows: &["x' = μ (x - x^3/3 - y)", "y' = x/μ", "x(0) = 2", "y(0) = 0"],
+        params: &[("μ", 100.0, 1.0, 1000.0)],
+        system: "x,y",
+        duration: 400.0,
+        speed: 20.0,
+        view: SimView::Series,
+        plane: ([200.0, 0.0], 440.0, 0.018),
         ..BASE
     },
     Preset {
@@ -270,6 +324,15 @@ impl Preset {
         } else {
             Study::default()
         };
+        let poincare = match self.section {
+            Some((expr, direction)) => Poincare {
+                expr: expr.into(),
+                direction,
+                transient: 100.0,
+                keep: 4000,
+            },
+            None => Poincare::default(),
+        };
         list.push(Command::SetSimulation(Box::new(Simulation {
             system: self.system.into(),
             duration: self.duration,
@@ -278,6 +341,7 @@ impl Preset {
             axes: self.axes.to_vec(),
             mechanism: self.mechanism,
             study,
+            poincare,
             ..Default::default()
         })));
         let mut v = doc.view.clone();

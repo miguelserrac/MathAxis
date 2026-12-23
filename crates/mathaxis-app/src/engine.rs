@@ -2,7 +2,7 @@
 //! Lo pesado va en segundo plano; lo usan la ventana, las capturas y el MCP.
 
 use crate::{
-    dynamics::{self, Portrait, Run, Source},
+    dynamics::{self, Cuts, Portrait, Run, Source},
     pieces::{self, value, Piece, Prim, Tone, Values, Window},
     plane::{hex, visible, Map},
     space::{self, Tag},
@@ -362,15 +362,23 @@ impl Engine {
     /// Solución de un sistema con su configuración.
     pub fn run(&mut self, i: usize, sim: &Simulation) -> Option<Arc<Res<Run>>> {
         let src = self.source(i)?;
+        let cuts = Cuts::of(&self.model, &src, sim);
         let k = key(|k| {
             k.add(self.row_key(i));
+            // Los sucesos pueden usar parámetros que no están en el sistema.
+            k.debug(&cuts);
+            if let Ok(c) = &cuts {
+                for v in c.events.iter().chain(&c.section).flat_map(|c| c.f.vars()) {
+                    k.debug(&self.values.get(&*v));
+                }
+            }
             // La velocidad, la estela y los ejes no cambian la solución.
             let s = Simulation {
                 speed: 1.0,
                 trail: 0.0,
                 axes: Vec::new(),
                 view: match sim.view {
-                    v @ (SimView::Bifurcation | SimView::Sweep) => v,
+                    v @ (SimView::Bifurcation | SimView::Sweep | SimView::Poincare) => v,
                     _ => SimView::Trajectory,
                 },
                 nullclines: false,
@@ -388,7 +396,7 @@ impl Engine {
         let (sim, v) = (sim.clone(), self.values.clone());
         self.runs
             .get(&src.key(), k, &mut self.patience, move |ctl| {
-                dynamics::run(&src, &sim, &value(&v), ctl)
+                dynamics::run(&src, &sim, &cuts.clone()?, &value(&v), ctl)
             })
     }
 
@@ -616,7 +624,13 @@ impl Engine {
                 out.push(Piece::new(Prim::Dots(Arc::new(d.points.clone()))).alpha(0.75));
             }
             SimView::Sweep => out.extend(sweep_pieces(&r.sweep, &sim, &ax)),
-            SimView::Series => out.extend(dynamics::series(&r.tracks, time)),
+            SimView::Series => {
+                out.extend(dynamics::series(&r.tracks, time));
+                out.extend(dynamics::event_marks(&r.tracks, time, &|h| {
+                    h.y.iter().map(|y| [h.t, *y, 0.0]).collect()
+                }));
+            }
+            SimView::Poincare => out.extend(dynamics::sections(&r.tracks, &ax)),
             SimView::Trajectory if sim.mechanism != Mechanism::None => {
                 let track = r.tracks.first()?;
                 let t = time.unwrap_or(0.0);
@@ -633,8 +647,18 @@ impl Engine {
                     &self.values,
                 ));
             }
-            _ if states == 1 => out.extend(dynamics::series(&r.tracks, time)),
-            _ => out.extend(dynamics::orbits(&r.tracks, &sim, &ax, time)),
+            _ if states == 1 => {
+                out.extend(dynamics::series(&r.tracks, time));
+                out.extend(dynamics::event_marks(&r.tracks, time, &|h| {
+                    vec![[h.t, h.y[0], 0.0]]
+                }));
+            }
+            _ => {
+                out.extend(dynamics::orbits(&r.tracks, &sim, &ax, time));
+                out.extend(dynamics::event_marks(&r.tracks, time, &|h| {
+                    vec![dynamics::place(&ax, &h.y)]
+                }));
+            }
         }
         Some(out)
     }
@@ -951,8 +975,14 @@ impl Engine {
         }
         let p = Arc::new(if sim.view == SimView::Sweep {
             sweep_pieces(&r.sweep, &sim, &ax)
+        } else if sim.view == SimView::Poincare {
+            dynamics::sections(&r.tracks, &ax)
         } else {
-            dynamics::orbits(&r.tracks, &sim, &ax, time)
+            let mut v = dynamics::orbits(&r.tracks, &sim, &ax, time);
+            v.extend(dynamics::event_marks(&r.tracks, time, &|h| {
+                vec![dynamics::place(&ax, &h.y)]
+            }));
+            v
         });
         self.orbits.insert(id, (k, p.clone()));
         Some((k, p))

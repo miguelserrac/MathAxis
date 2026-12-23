@@ -504,11 +504,74 @@ impl View {
 #[serde(rename_all = "lowercase")]
 pub enum Method {
     /// Dormand-Prince 5(4) adaptativo.
-    #[default]
     Dopri5,
     /// Runge-Kutta clásico de paso fijo.
     Rk4,
+    /// Radau IIA de orden 5, implícito, para sistemas rígidos.
+    Radau,
+    /// Dormand-Prince que pasa a Radau si el sistema resulta ser rígido.
+    #[default]
+    Auto,
 }
+
+/// Sentido en el que una función cruza el cero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Crossing {
+    #[default]
+    Up,
+    Down,
+    Both,
+}
+
+/// Cruce por cero que se busca mientras se integra.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Event {
+    /// Función de los estados y de `t`, o una igualdad.
+    pub expr: String,
+    pub direction: Crossing,
+    /// Detiene la solución en el primer cruce.
+    pub stop: bool,
+}
+
+impl Default for Event {
+    fn default() -> Self {
+        Self {
+            expr: String::new(),
+            direction: Crossing::Both,
+            stop: false,
+        }
+    }
+}
+
+/// Sección de Poincaré: estados en los que la solución cruza una superficie.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Poincare {
+    pub expr: String,
+    pub direction: Crossing,
+    /// Tiempo que se descarta.
+    pub transient: f64,
+    /// Puntos por trayectoria.
+    pub keep: u32,
+}
+
+impl Default for Poincare {
+    fn default() -> Self {
+        Self {
+            expr: String::new(),
+            direction: Crossing::Up,
+            transient: 50.0,
+            keep: 1500,
+        }
+    }
+}
+
+pub const MAX_EVENTS: usize = 8;
+/// Puntos de una sección de Poincaré por trayectoria.
+pub const MAX_SECTION: u32 = 20_000;
+const MAX_EVENT_TEXT: usize = 500;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -521,6 +584,18 @@ pub enum SimView {
     Bifurcation,
     /// Una trayectoria por cada valor del parámetro.
     Sweep,
+    /// Cortes con la sección de [`Poincare`].
+    Poincare,
+}
+
+impl SimView {
+    /// Hay una solución que se puede recorrer en el tiempo.
+    pub fn moves(self) -> bool {
+        !matches!(
+            self,
+            SimView::Bifurcation | SimView::Sweep | SimView::Poincare
+        )
+    }
 }
 
 /// Qué se anota de cada solución en un diagrama de bifurcación.
@@ -611,13 +686,17 @@ pub struct Simulation {
     pub mechanism: Mechanism,
     #[serde(skip_serializing_if = "is_default")]
     pub study: Study,
+    #[serde(skip_serializing_if = "is_default")]
+    pub events: Vec<Event>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub poincare: Poincare,
 }
 
 impl Default for Simulation {
     fn default() -> Self {
         Self {
             system: String::new(),
-            method: Method::Dopri5,
+            method: Method::Auto,
             step: 0.01,
             rtol: 1e-8,
             atol: 1e-10,
@@ -632,6 +711,8 @@ impl Default for Simulation {
             equilibria: true,
             mechanism: Mechanism::None,
             study: Study::default(),
+            events: Vec::new(),
+            poincare: Poincare::default(),
         }
     }
 }
@@ -664,6 +745,17 @@ impl Simulation {
             || !(1..=MAX_KEEP).contains(&y.keep)
         {
             return Err(S::BadStudy.into());
+        }
+        let p = &self.poincare;
+        if !(0.0..=1e6).contains(&p.transient) || !(1..=MAX_SECTION).contains(&p.keep) {
+            return Err(Msg::with(S::BadSection, [MAX_SECTION.to_string()]));
+        }
+        if self.events.len() > MAX_EVENTS {
+            return Err(Msg::with(S::TooManyEvents, [MAX_EVENTS.to_string()]));
+        }
+        let texts = self.events.iter().map(|e| &e.expr).chain([&p.expr]);
+        if texts.into_iter().any(|t| t.len() > MAX_EVENT_TEXT) {
+            return Err(S::TooLong.into());
         }
         if self.starts.len() > MAX_STARTS {
             return Err(Msg::with(S::TooManyStarts, [MAX_STARTS.to_string()]));

@@ -1,7 +1,9 @@
 //! Valores de referencia comprobados y propiedades del cálculo numérico.
 
 use mathaxis_core::{
-    document::{Command, Document, Method, Session, Simulation},
+    document::{
+        Command, Crossing, Document, Event, Method, Poincare, Session, SimView, Simulation,
+    },
     expr::Expr,
     model::{Kind, Model},
     strings::Lang,
@@ -14,6 +16,7 @@ use mathaxis_numeric::{
     ode::{self, Stop, System},
     phase::{equilibria, Stability},
     quad::{integrate, Quad, Status},
+    system::{self, Cuts, Source},
     Control,
 };
 use std::f64::consts::PI;
@@ -358,7 +361,7 @@ const LORENZ: [&str; 9] = [
 #[test]
 fn reference_lorenz() {
     let (d, m, s) = system(&LORENZ);
-    let b = s.prog.bind(&|n| d.value(n));
+    let b = s.bind(&|n| d.value(n));
     let (t0, y0) = ode::initial(&m.systems[0], &|n| d.value(n)).unwrap();
     assert_eq!(y0, [1.0, 1.0, 1.0]);
     for (method, step, tol) in [(Method::Dopri5, 0.01, 2e-6), (Method::Rk4, 1e-4, 1e-6)] {
@@ -382,7 +385,7 @@ fn reference_lorenz() {
 #[test]
 fn harmonic_oscillator_returns_and_keeps_energy() {
     let (d, m, s) = system(&["x'' = -x", "x(0) = 1", "x'(0) = 0"]);
-    let b = s.prog.bind(&|n| d.value(n));
+    let b = s.bind(&|n| d.value(n));
     let (t0, y0) = ode::initial(&m.systems[0], &|n| d.value(n)).unwrap();
     let cfg = Simulation {
         duration: 2.0 * PI,
@@ -403,7 +406,7 @@ fn harmonic_oscillator_returns_and_keeps_energy() {
 #[test]
 fn integrators_have_their_order() {
     let (d, _, s) = system(&["y' = y cos(t)", "y(0) = 1"]);
-    let b = s.prog.bind(&|n| d.value(n));
+    let b = s.bind(&|n| d.value(n));
     let end = |step: f64| {
         let cfg = Simulation {
             method: Method::Rk4,
@@ -422,8 +425,9 @@ fn integrators_have_their_order() {
 fn difficult_systems_are_reported() {
     let go = |rows: &[&str], y0: &[f64], duration: f64| {
         let (d, _, s) = system(rows);
-        let b = s.prog.bind(&|n| d.value(n));
+        let b = s.bind(&|n| d.value(n));
         let cfg = Simulation {
+            method: Method::Dopri5,
             duration,
             rtol: 1e-6,
             atol: 1e-8,
@@ -447,7 +451,7 @@ fn difficult_systems_are_reported() {
 #[test]
 fn trajectories_are_bounded_in_memory() {
     let (d, _, s) = system(&LORENZ);
-    let b = s.prog.bind(&|n| d.value(n));
+    let b = s.bind(&|n| d.value(n));
     let cfg = Simulation {
         method: Method::Rk4,
         step: 0.001,
@@ -496,7 +500,7 @@ fn logistic_map() {
 fn ode_sections() {
     // Van der Pol: todas las órbitas tienen la misma amplitud máxima, ≈ 2.
     let (d, _, s) = system(&["x' = y", "y' = μ(1 - x^2) y - x", "μ = 1"]);
-    let b = s.prog.bind(&|n| d.value(n));
+    let b = s.bind(&|n| d.value(n));
     let cfg = Simulation {
         duration: 100.0,
         ..Default::default()
@@ -590,4 +594,247 @@ fn exact_and_approximate_results_are_told_apart() {
     assert!(t(&["sqrt(2)"]).starts_with("= sqrt(2)\n≈ 1.4142135623"));
     assert_eq!(t(&["ln(-1)"]), "No está definido");
     assert_eq!(t(&["diff(x^3, x)"]), "= 3x^2");
+}
+
+fn solve(rows: &[&str], cfg: Simulation) -> system::Run {
+    let d = doc(rows);
+    let m = Model::build(&d);
+    for r in &m.rows {
+        assert!(r.error.is_none(), "{:?}", r.error);
+    }
+    let src = Source::of(&m, 0).unwrap();
+    let cuts = Cuts::of(&m, &src, &cfg).unwrap();
+    system::run(&src, &cfg, &cuts, &|n| d.value(n), &Control::default()).unwrap()
+}
+
+const ROBERTSON: [&str; 6] = [
+    "x' = -0.04 x + 1e4 y z",
+    "y' = 0.04 x - 1e4 y z - 3e7 y^2",
+    "z' = 3e7 y^2",
+    "x(0) = 1",
+    "y(0) = 0",
+    "z(0) = 0",
+];
+
+#[test]
+fn stiff_reference_robertson() {
+    for method in [Method::Radau, Method::Auto] {
+        let cfg = Simulation {
+            method,
+            duration: 40.0,
+            rtol: 1e-9,
+            atol: 1e-13,
+            ..Default::default()
+        };
+        let r = solve(&ROBERTSON, cfg);
+        let t = &r.tracks[0];
+        assert_eq!(t.stop, Stop::End);
+        assert_eq!(t.switched.is_some(), method == Method::Auto);
+        let y = t.state(t.len() - 1);
+        close(y[0], 0.7158270687, 2e-10);
+        close(y[1], 9.18553e-6, 1e-10);
+        close(y[2], 0.2841637457, 2e-10);
+        close(y.iter().sum::<f64>(), 1.0, 1e-12);
+        assert!(t.steps < 6000, "{method:?}: {} pasos", t.steps);
+    }
+}
+
+#[test]
+fn stiff_reference_van_der_pol() {
+    let rows = [
+        "x' = y",
+        "y' = μ (1 - x^2) y - x",
+        "x(0) = 2",
+        "y(0) = 0",
+        "μ = 1000",
+    ];
+    for method in [Method::Radau, Method::Auto] {
+        let cfg = |duration| Simulation {
+            method,
+            duration,
+            rtol: 1e-8,
+            atol: 1e-10,
+            ..Default::default()
+        };
+        let r = solve(&rows, cfg(500.0));
+        let t = &r.tracks[0];
+        let y = t.state(t.len() - 1);
+        close(y[0], 1.596769, 5e-7);
+        close(y[1], -1.03039e-3, 5e-9);
+        // Un ciclo completo pasa por los dos saltos rápidos.
+        let r = solve(&rows, cfg(3000.0));
+        let t = &r.tracks[0];
+        assert_eq!(t.stop, Stop::End);
+        assert!(t.steps < 5000, "{} pasos", t.steps);
+        let x = t.series(0);
+        assert!(x.iter().any(|v| *v < -1.9) && x.iter().all(|v| v.abs() < 2.1));
+    }
+}
+
+#[test]
+fn implicit_method_has_order_five_and_follows_soft_systems() {
+    // Con la tolerancia, el error baja y la salida densa sigue a la solución.
+    let mut last = 1.0;
+    for rtol in [1e-4, 1e-7, 1e-10] {
+        let cfg = Simulation {
+            method: Method::Radau,
+            duration: 10.0,
+            rtol,
+            atol: rtol,
+            ..Default::default()
+        };
+        let r = solve(&["x'' = -x", "x(0) = 1", "x'(0) = 0"], cfg);
+        let t = &r.tracks[0];
+        let worst = (0..t.len())
+            .map(|i| (t.state(i)[0] - t.t[i].cos()).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            worst < last * 0.1 && worst < 300.0 * rtol,
+            "{rtol}: {worst}"
+        );
+        last = worst;
+    }
+}
+
+#[test]
+fn automatic_method_only_switches_when_needed() {
+    let cfg = Simulation {
+        duration: 20.0,
+        ..Default::default()
+    };
+    assert_eq!(cfg.method, Method::Auto);
+    let explicit = Simulation {
+        method: Method::Dopri5,
+        ..cfg.clone()
+    };
+    let (a, b) = (solve(&LORENZ, cfg), solve(&LORENZ, explicit));
+    assert_eq!(a.tracks, b.tracks);
+    assert_eq!(a.tracks[0].switched, None);
+    // Sin derivada simbólica o con un segundo miembro indefinido no hay fallos.
+    let cfg = Simulation {
+        method: Method::Radau,
+        duration: 5.0,
+        ..Default::default()
+    };
+    let r = solve(&["y' = -1/(2y)", "y(0) = 1"], cfg.clone());
+    assert_ne!(r.tracks[0].stop, Stop::End);
+    let r = solve(&["y' = -50 floor(y) - y", "y(0) = 0.5"], cfg.clone());
+    assert_eq!(r.tracks[0].stop, Stop::End);
+    let r = solve(&["y' = y^2", "y(0) = 1"], cfg);
+    let t = &r.tracks[0];
+    assert!(matches!(t.stop, Stop::Diverged | Stop::MinStep));
+    close(*t.t.last().unwrap(), 1.0, 1e-6);
+}
+
+fn event(expr: &str, direction: Crossing, stop: bool) -> Event {
+    Event {
+        expr: expr.into(),
+        direction,
+        stop,
+    }
+}
+
+#[test]
+fn events_are_located() {
+    for method in [Method::Dopri5, Method::Radau, Method::Rk4] {
+        let cfg = Simulation {
+            method,
+            step: 0.01,
+            duration: 10.0,
+            rtol: 1e-10,
+            atol: 1e-12,
+            events: vec![
+                event("x", Crossing::Both, false),
+                event("x' = a", Crossing::Down, false),
+                event("tan(t)", Crossing::Both, false),
+            ],
+            ..Default::default()
+        };
+        let r = solve(&["x'' = -x", "x(0) = 1", "x'(0) = 0", "a = 0"], cfg);
+        let hits = &r.tracks[0].hits;
+        let at = |k| -> Vec<f64> { hits.iter().filter(|h| h.event == k).map(|h| h.t).collect() };
+        // cos t se anula en π/2 + kπ; −sin t baja por cero en 2πk, sin contar el inicio.
+        let x = at(0);
+        assert_eq!(x.len(), 3, "{method:?} {x:?}");
+        for (k, t) in x.iter().enumerate() {
+            close(*t, PI * (k as f64 + 0.5), 1e-7);
+        }
+        let v = at(1);
+        assert_eq!(v.len(), 1, "{v:?}");
+        close(v[0], 2.0 * PI, 1e-7);
+        // Los polos de la tangente no son ceros.
+        assert_eq!(at(2).len(), 3, "{:?}", at(2));
+        assert!(hits.windows(2).all(|w| w[0].t <= w[1].t));
+    }
+}
+
+#[test]
+fn a_terminal_event_stops_the_solution() {
+    // Caída libre desde 20 m: llega al suelo en √(2h/g).
+    let cfg = Simulation {
+        duration: 50.0,
+        events: vec![event("y", Crossing::Down, true)],
+        ..Default::default()
+    };
+    let r = solve(&["y'' = -9.8", "y(0) = 20", "y'(0) = 0"], cfg);
+    let t = &r.tracks[0];
+    assert_eq!(t.stop, Stop::Event(0));
+    let end = (40.0f64 / 9.8).sqrt();
+    close(*t.t.last().unwrap(), end, 1e-9);
+    close(t.state(t.len() - 1)[0], 0.0, 1e-9);
+    close(t.state(t.len() - 1)[1], -9.8 * end, 1e-8);
+    assert!(t.t.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(r.events("y").rows.len(), 1);
+}
+
+#[test]
+fn poincare_sections() {
+    let cut = |expr: &str, direction, keep, duration| Simulation {
+        view: SimView::Poincare,
+        duration,
+        poincare: Poincare {
+            expr: expr.into(),
+            direction,
+            transient: 40.0,
+            keep,
+        },
+        ..Default::default()
+    };
+    // Todos los cortes de Lorenz están en el plano y suben.
+    let r = solve(&LORENZ, cut("z = 27", Crossing::Up, 300, 40.0));
+    let t = &r.tracks[0];
+    assert_eq!((t.len(), t.stop), (300, Stop::End));
+    for i in 0..t.len() {
+        let y = t.state(i);
+        close(y[2], 27.0, 1e-6);
+        assert!(y[0] * y[1] - 8.0 / 3.0 * y[2] > 0.0);
+        assert!(t.t[i] >= 40.0);
+    }
+    // Un oscilador forzado y amortiguado repite el mismo punto en cada periodo.
+    let forced = ["x'' = -x - 0.5 x' + cos(2 t)", "x(0) = 1", "x'(0) = 0"];
+    let r = solve(&forced, cut("sin(t)", Crossing::Both, 50, 40.0));
+    let t = &r.tracks[0];
+    assert_eq!(t.len(), 50);
+    for i in 0..t.len() {
+        close(t.state(i)[0], -0.3, 1e-4);
+        close(t.state(i)[1], 0.2, 1e-4);
+    }
+    // Si no la cruza nunca, termina y no se inventa puntos.
+    let r = solve(&forced, cut("x = 100", Crossing::Up, 50, 5.0));
+    assert!(r.tracks[0].is_empty());
+}
+
+#[test]
+fn bad_sections_are_explained() {
+    let d = doc(&LORENZ);
+    let m = Model::build(&d);
+    let src = Source::of(&m, 0).unwrap();
+    for bad in ["q - 1", "x +", "[x, y]", ""] {
+        let mut cfg = Simulation {
+            view: SimView::Poincare,
+            ..Default::default()
+        };
+        cfg.poincare.expr = bad.into();
+        assert!(Cuts::of(&m, &src, &cfg).is_err(), "{bad}");
+    }
 }
