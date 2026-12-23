@@ -2,7 +2,7 @@
 
 use crate::{
     calculus,
-    document::{Document, ViewMode},
+    document::{Document, Mechanism, SimView, ViewMode},
     expr::{sym, Branch, CmpOp, Cond, Const, Expr, Func, OpKind, Sym},
     lexer::{lex, SynError, Tok},
     matrix::{self, Mat},
@@ -1960,12 +1960,34 @@ impl Model {
     pub fn drawable(&self) -> impl Iterator<Item = &RowModel> {
         self.rows
             .iter()
-            .filter(|r| r.error.is_none() && r.missing.is_empty() && r.kind.dim().is_some())
+            .filter(|r| r.error.is_none() && r.missing.is_empty() && self.dim(r).is_some())
+    }
+
+    /// Dimensión de lo que dibuja una fila, también si es parte de un sistema.
+    fn dim(&self, r: &RowModel) -> Option<usize> {
+        match &r.kind {
+            Kind::Ode(i) => Some(self.systems.get(*i)?.states.len().clamp(2, 3)),
+            Kind::Map { .. } => Some(2),
+            k => k.dim(),
+        }
+    }
+
+    /// El estudio elegido para un sistema se dibuja en el plano: series, fases,
+    /// mecanismos y trayectorias con solo dos ejes.
+    fn studied_flat(&self, doc: &Document, r: &RowModel) -> bool {
+        let Kind::Ode(i) = &r.kind else { return false };
+        self.systems.get(*i).is_some_and(|s| {
+            let s = doc.simulation(&s.key());
+            !matches!(s.view, SimView::Trajectory | SimView::Sweep)
+                || s.mechanism != Mechanism::None
+                || s.axes.len() == 2
+        })
     }
 
     /// Vista que corresponde al primer objeto dibujado.
-    pub fn natural_mode(&self) -> ViewMode {
-        if self.drawable().next().and_then(|r| r.kind.dim()) == Some(3) {
+    pub fn natural_mode(&self, doc: &Document) -> ViewMode {
+        let solid = |r: &RowModel| self.dim(r) == Some(3) && !self.studied_flat(doc, r);
+        if self.drawable().next().is_some_and(solid) {
             ViewMode::D3
         } else {
             ViewMode::D2

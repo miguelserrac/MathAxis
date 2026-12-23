@@ -728,6 +728,9 @@ impl App {
         }
         if let Some(f) = &self.focus {
             self.selected = Some(f.clone());
+            // Si esta fila conservara el foco, en el próximo fotograma escribirían
+            // las dos.
+            ui.memory_mut(|m| m.surrender_focus(field_id(&row.id)));
             ui.ctx().request_repaint();
         }
     }

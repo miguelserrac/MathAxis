@@ -12,18 +12,6 @@ use mathaxis_app::{
 };
 use mathaxis_core::{document::RowType, project};
 
-/// Proyecto nuevo con estas filas y la primera seleccionada.
-fn start(w: &mut Window, rows: &[&str]) {
-    w.app().hub.session.lock().mark_saved();
-    w.exec(Cmd::New);
-    let ids = w.app().insert(
-        rows.iter().map(|r| (*r).to_owned()).collect(),
-        mathaxis_core::S::Paste,
-    );
-    w.app().selected = ids.first().cloned();
-    w.settle();
-}
-
 /// Comprueba que ninguna fila da error y que todas las de cálculo responden.
 fn healthy(w: &mut Window, what: &str) {
     let a = w.app();
@@ -68,7 +56,7 @@ fn every_tool_works_on_its_kind_of_row() {
     let mut seen = 0;
     for (rows, tools) in cases {
         for t in *tools {
-            start(&mut w, rows);
+            common::start(&mut w, rows);
             let before = w.app().doc.expressions.len();
             assert_eq!(w.app().why(&Cmd::Tool(*t)), None, "{t:?} en {}", rows[0]);
             w.exec(Cmd::Tool(*t));
@@ -86,7 +74,7 @@ fn every_tool_works_on_its_kind_of_row() {
     }
     assert!(seen >= 26);
     // Sin una fila adecuada la herramienta explica por qué no se puede usar.
-    start(&mut w, &["y = x^2"]);
+    common::start(&mut w, &["y = x^2"]);
     for t in [Det, Eig, TangentPlane, Jacobian] {
         assert!(w.app().why(&Cmd::Tool(t)).is_some(), "{t:?}");
     }
@@ -97,7 +85,7 @@ fn projects_are_saved_opened_and_protected() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Mi superficie.mathaxis");
     let mut w = Window::open([1280.0, 720.0]);
-    start(&mut w, &["z = a x y", "nota"]);
+    common::start(&mut w, &["z = a x y", "nota"]);
     assert!(w.app().is_dirty());
     w.choose(&file, |w| w.exec(Cmd::Save));
     assert!(!w.app().is_dirty());
@@ -214,7 +202,7 @@ fn everything_is_exported() {
 #[test]
 fn notes_folders_and_clipboard() {
     let mut w = Window::open([1280.0, 720.0]);
-    start(&mut w, &["y = x^2"]);
+    common::start(&mut w, &["y = x^2"]);
     w.exec(Cmd::Copy);
     w.exec(Cmd::Duplicate);
     assert_eq!(w.app().doc.expressions.len(), 2);

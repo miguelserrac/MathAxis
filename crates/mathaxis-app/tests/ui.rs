@@ -93,6 +93,92 @@ fn typing_creates_rows_and_parameters() {
 }
 
 #[test]
+fn panels_keep_their_size() {
+    let mut w = Window::open([1280.0, 720.0]);
+    w.exec(Cmd::Example("silla-de-montar"));
+    let size = w.app().viewer.size;
+    for tab in [
+        InspectorTab::Analysis,
+        InspectorTab::Style,
+        InspectorTab::View,
+    ] {
+        w.app().tab = tab;
+        for _ in 0..30 {
+            w.0.step();
+        }
+        assert_eq!(w.app().viewer.size, size);
+    }
+}
+
+/// La búsqueda recibe todo lo que se teclea detrás de `Ctrl+K`.
+#[test]
+fn the_palette_misses_no_letter() {
+    let mut w = Window::open([1280.0, 720.0]);
+    let mut v = vec![egui::Event::Key {
+        key: Key::K,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND | Modifiers::CTRL,
+    }];
+    v.extend("lorenz".chars().map(|c| egui::Event::Text(c.to_string())));
+    w.frames(v);
+    assert_eq!(w.app().palette.query, "lorenz");
+}
+
+#[test]
+fn changing_the_study_reframes() {
+    let mut w = Window::open([1280.0, 720.0]);
+    common::start(&mut w, &["x'=y", "y'=-sin(x)-k y"]);
+    w.app().selected = Some(w.app().doc.expressions[0].id.clone());
+    w.app().ribbon = RibbonTab::Dynamics;
+    w.settle();
+    for name in ["Series", "Fases", "Series", "Trayectoria"] {
+        w.0.get_by_role_and_label(egui::accesskit::Role::Button, name)
+            .click();
+        w.0.step();
+        w.0.step();
+        w.settle();
+        let p = w.app().doc.view.plane;
+        assert_eq!(p.width > 30.0, name == "Series", "{name}: {p:?}");
+    }
+}
+
+/// Todo llega en el mismo fotograma, como al teclear deprisa o con un equipo lento.
+#[test]
+fn a_fast_typist_fills_each_row() {
+    let mut w = Window::open([1280.0, 720.0]);
+    w.exec(Cmd::New);
+    let l = ["x'=y", "y'=z-x", "z'=-z"];
+    let burst = |rows: &[&str]| {
+        let mut v = Vec::new();
+        for row in rows {
+            v.extend(row.chars().map(|c| egui::Event::Text(c.to_string())));
+            v.extend([true, false].map(|pressed| egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }));
+        }
+        v
+    };
+    w.frames(burst(&l[..2]));
+    assert_eq!(w.app().doc.view.mode, ViewMode::D2);
+    w.frames(burst(&l[2..]));
+    let a = w.app();
+    let rows: Vec<String> = a
+        .doc
+        .expressions
+        .iter()
+        .map(|r| r.input.replace(' ', ""))
+        .collect();
+    assert_eq!(rows, ["x'=y", "y'=z-x", "z'=-z", ""]);
+    assert_eq!(a.doc.view.mode, ViewMode::D3);
+}
+
+#[test]
 fn panels_menus_and_dialogs() {
     let mut w = Window::open([1280.0, 720.0]);
     w.exec(Cmd::Example("plano-tangente"));
@@ -165,6 +251,9 @@ fn dynamics_views() {
         w.exec(Cmd::New);
         w.exec(Cmd::Preset(p.id));
         w.shot(&format!("sistema-{}", p.id));
+        let solid = ["lorenz", "rossler"].contains(&p.id);
+        let mode = w.app().doc.view.mode;
+        assert_eq!(mode == ViewMode::D3, solid, "{}: {mode:?}", p.id);
         w.app().viewer.fit = true;
         w.settle();
         let a = w.app();

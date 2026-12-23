@@ -88,6 +88,19 @@ impl Window {
         self.settle();
     }
 
+    /// Fotogramas con la entrada tal como la reparte la ventana real.
+    pub fn frames(&mut self, events: Vec<egui::Event>) {
+        let ctx = self.0.ctx.clone();
+        self.0.input_mut().events.extend(events);
+        for _ in 0..12 {
+            let mut i = std::mem::take(self.0.input_mut());
+            eframe::App::raw_input_hook(self.app(), &ctx, &mut i);
+            *self.0.input_mut() = i;
+            self.0.step();
+        }
+        self.settle();
+    }
+
     pub fn shot(&mut self, name: &str) {
         let Some(dir) = std::env::var_os("MATHAXIS_CAPTURAS") else {
             return;
@@ -101,4 +114,16 @@ impl Window {
         e.set_color(png::ColorType::Rgba);
         e.write_header().unwrap().write_image_data(&i).unwrap();
     }
+}
+
+/// Proyecto nuevo con estas filas y la primera seleccionada.
+pub fn start(w: &mut Window, rows: &[&str]) {
+    w.app().hub.session.lock().mark_saved();
+    w.exec(Cmd::New);
+    let ids = w.app().insert(
+        rows.iter().map(|r| (*r).to_owned()).collect(),
+        mathaxis_core::S::Paste,
+    );
+    w.app().selected = ids.first().cloned();
+    w.settle();
 }

@@ -147,7 +147,8 @@ pub struct App {
     /// Momento del último cambio de texto, para agrupar los de deshacer.
     pub typed: Option<Instant>,
     /// Filas dibujables del fotograma anterior.
-    drawables: usize,
+    /// Número de objetos, el primero y la vista que le corresponde.
+    drawables: (usize, Option<String>, ViewMode),
     quitting: bool,
     /// Título que ya tiene la ventana.
     shown_title: String,
@@ -231,7 +232,7 @@ impl App {
             recovery: None,
             inject: Vec::new(),
             typed: None,
-            drawables: 0,
+            drawables: Default::default(),
             quitting: false,
             shown_title: String::new(),
             health: Health::watch(&gpu.device, &ctx),
@@ -1183,7 +1184,8 @@ impl App {
 
     /// Hay un campo de texto o una fórmula con el cursor.
     pub fn is_typing(&self) -> bool {
-        self.editing.is_some() || self.ctx.text_edit_focused()
+        // Al pasar de una fila a otra hay un fotograma sin foco.
+        self.editing.is_some() || self.focus.is_some() || self.ctx.text_edit_focused()
     }
 
     fn shortcuts(&mut self) {
@@ -1241,15 +1243,21 @@ impl App {
         }
     }
 
-    fn count_drawables(&self) -> usize {
-        self.engine.model.drawable().count()
+    fn count_drawables(&self) -> (usize, Option<String>, ViewMode) {
+        let m = &self.engine.model;
+        let first = m.drawable().next().map(|r| r.id.clone());
+        (m.drawable().count(), first, m.natural_mode(&self.doc))
     }
 
-    /// Al dibujar el primer objeto se pasa a la vista que le corresponde.
+    /// Al dibujar el primer objeto se pasa a la vista que le corresponde. Si es
+    /// un sistema y gana una tercera ecuación, la vista también lo sigue.
     fn follow_dimension(&mut self) {
         let n = self.count_drawables();
-        if self.drawables == 0 && n > 0 && self.doc.view.mode != ViewMode::Split {
-            let mode = self.engine.model.natural_mode();
+        let old = &self.drawables;
+        let first = old.0 == 0 && n.0 > 0;
+        let grown = n.1.is_some() && n.1 == old.1 && self.doc.view.mode == old.2;
+        if (first || grown) && self.doc.view.mode != ViewMode::Split {
+            let mode = n.2;
             if self.doc.view.mode != mode {
                 self.navigate(|v| v.mode = mode);
                 self.refresh();
@@ -1442,7 +1450,20 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
-        input.events.append(&mut self.inject);
+        input.events.splice(0..0, self.inject.drain(..));
+        // `Intro` cambia de campo y `Ctrl+K` abre la búsqueda: lo que se teclea
+        // detrás es para el campo nuevo, aunque llegue en el mismo fotograma.
+        let moves = |e: &egui::Event| {
+            matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                if *key == egui::Key::Enter
+                    || *key == egui::Key::K && modifiers.command)
+        };
+        if let Some(i) = input.events.iter().position(moves) {
+            self.inject = input.events.split_off(i + 1);
+            if !self.inject.is_empty() {
+                self.ctx.request_repaint();
+            }
+        }
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {

@@ -22,7 +22,7 @@ use mathaxis_core::{
 pub struct PaletteState {
     pub open: bool,
     fresh: bool,
-    query: String,
+    pub query: String,
     index: usize,
 }
 

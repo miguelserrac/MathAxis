@@ -377,7 +377,7 @@ fn add(c: &Ctx, a: AddArgs) -> Res {
         s.amend(|d| {
             // El primer objeto decide si se ve en el plano o en el espacio.
             if empty && m.drawable().next().is_some() && d.view.mode != ViewMode::Split {
-                d.view.mode = m.natural_mode();
+                d.view.mode = m.natural_mode(d);
             }
             if let Some(b) = &blank {
                 d.expressions.retain(|r| r.id != *b);

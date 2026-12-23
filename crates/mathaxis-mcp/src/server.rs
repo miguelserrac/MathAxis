@@ -350,11 +350,20 @@ fn authorize(token: &str, h: &HeaderMap) -> Result<(), StatusCode> {
     Ok(())
 }
 
+/// Rechazo sin leer el cuerpo. La conexión se cierra después y hay que decirlo:
+/// si no, el cliente la reutiliza y pierde la petición siguiente.
+fn refuse(code: StatusCode) -> Response {
+    let mut r = code.into_response();
+    r.headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    r
+}
+
 /// Autoriza cada petición y atiende las cancelaciones, que sin sesiones no
 /// llegarían al cálculo que deben detener.
 async fn gate(State(s): State<Arc<Shared>>, req: Request, next: Next) -> Response {
     if let Err(code) = authorize(&s.token, req.headers()) {
-        let mut r = code.into_response();
+        let mut r = refuse(code);
         if code == StatusCode::UNAUTHORIZED {
             r.headers_mut()
                 .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
@@ -363,7 +372,7 @@ async fn gate(State(s): State<Arc<Shared>>, req: Request, next: Next) -> Respons
     }
     let (parts, body) = req.into_parts();
     let Ok(body) = to_bytes(body, MAX_BODY).await else {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE);
     };
     const CANCEL: &[u8] = b"notifications/cancelled";
     if body.len() < 4096 && body.windows(CANCEL.len()).any(|w| w == CANCEL) {

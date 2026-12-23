@@ -23,7 +23,10 @@ use mathaxis_core::{
 };
 use mathaxis_numeric::answer::{Mark, MarkKind};
 use mathaxis_render::{Eye, Quality};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Default)]
 pub struct Viewer {
@@ -499,6 +502,12 @@ impl App {
     fn apply_fit(&mut self, ui: &Ui) {
         if !self.viewer.fit {
             self.viewer.waiting = None;
+            return;
+        }
+        // La orden que pide encuadrar cambia el documento, y este fotograma se ha
+        // dibujado todavía con el anterior.
+        if !Arc::ptr_eq(&self.doc, self.hub.session.lock().doc()) {
+            ui.ctx().request_repaint();
             return;
         }
         // Se espera a los cálculos en curso, pero no para siempre.

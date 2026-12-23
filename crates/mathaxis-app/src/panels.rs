@@ -149,6 +149,16 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
     }
 }
 
+/// Contenido que no cambia el tamaño de su panel. egui recuerda lo que ocupó lo
+/// de dentro: un control unos píxeles más ancho lo ensancharía en cada fotograma.
+fn pinned(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let r = ui.max_rect();
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    c.set_clip_rect(r.intersect(ui.clip_rect()));
+    add(&mut c);
+    ui.allocate_rect(r, Sense::hover());
+}
+
 impl App {
     pub fn panels(&mut self, ui: &mut Ui) {
         let t = Tokens::of(ui);
@@ -182,7 +192,7 @@ impl App {
             .size_range(260.0..=(room * 0.5).max(280.0))
             .resizable(true)
             .frame(frame(0, 0))
-            .show_collapsible(ui, &mut open, |ui| self.rows_panel(ui));
+            .show_collapsible(ui, &mut open, |ui| pinned(ui, |ui| self.rows_panel(ui)));
         self.settings.rows = open;
         let mut open = self.settings.inspector;
         Panel::right("inspector")
@@ -190,7 +200,9 @@ impl App {
             .size_range(250.0..=(room * 0.4).max(270.0))
             .resizable(true)
             .frame(frame(0, 0))
-            .show_collapsible(ui, &mut open, |ui| self.inspector_panel(ui));
+            .show_collapsible(ui, &mut open, |ui| {
+                pinned(ui, |ui| self.inspector_panel(ui))
+            });
         self.settings.inspector = open;
         let mut open = self.settings.bottom;
         Panel::bottom("bottom")
@@ -198,7 +210,7 @@ impl App {
             .size_range(120.0..=(ui.available_height() * 0.7).max(140.0))
             .resizable(true)
             .frame(frame(0, 0))
-            .show_collapsible(ui, &mut open, |ui| self.bottom_panel(ui));
+            .show_collapsible(ui, &mut open, |ui| pinned(ui, |ui| self.bottom_panel(ui)));
         self.settings.bottom = open;
         CentralPanel::no_frame()
             .frame(Frame::new().fill(t.canvas))
