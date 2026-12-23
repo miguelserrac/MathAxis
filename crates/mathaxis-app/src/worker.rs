@@ -5,8 +5,8 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
-        mpsc::{channel, Receiver, TryRecvError},
-        Arc,
+        mpsc::{channel, Receiver, Sender, TryRecvError},
+        Arc, Mutex, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -17,6 +17,36 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 /// Lo que se deja terminar a un cálculo ya anticuado. Al arrastrar un slider la
 /// clave cambia en cada fotograma: sin este margen nunca acabaría ninguno.
 const GRACE: Duration = Duration::from_millis(300);
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Encola un trabajo en los hilos de cálculo. No son los de rayon: allí, un
+/// trabajo que espera a sus partes empieza otros encima y la pila crece sin fin.
+fn spawn(job: Job) {
+    static QUEUE: OnceLock<Sender<Job>> = OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        let rx = Arc::new(Mutex::new(rx));
+        let n = std::thread::available_parallelism().map_or(2, |n| n.get());
+        for _ in 0..n.clamp(2, 8) {
+            let rx = rx.clone();
+            let run = move || loop {
+                let job = rx.lock().unwrap_or_else(PoisonError::into_inner).recv();
+                match job {
+                    Ok(job) => job(),
+                    Err(_) => break,
+                }
+            };
+            // Sin hilos nuevos quedan los que ya haya.
+            let _ = std::thread::Builder::new()
+                .name("cálculo".into())
+                .stack_size(8 << 20)
+                .spawn(run);
+        }
+        tx
+    });
+    let _ = queue.send(job);
+}
 
 struct Running<T> {
     key: u64,
@@ -102,7 +132,7 @@ impl<T: Send + 'static> Jobs<T> {
         }
         let (tx, rx) = channel();
         let (c, notify) = (ctl.clone(), self.notify.clone());
-        rayon::spawn(move || {
+        spawn(Box::new(move || {
             // Un fallo en un cálculo no debe cerrar la aplicación.
             let run = std::panic::AssertUnwindSafe(|| f(&c));
             if let Ok(v) = std::panic::catch_unwind(run) {
@@ -110,7 +140,7 @@ impl<T: Send + 'static> Jobs<T> {
                 let _ = tx.send(v);
             }
             notify();
-        });
+        }));
         let t = Instant::now();
         let got = rx.recv_timeout(*patience);
         *patience = patience.saturating_sub(t.elapsed());
@@ -232,6 +262,37 @@ mod tests {
     fn a_value_that_never_stops_still_gives_results() {
         let mut j = jobs();
         assert!((1..200).any(|k| ask(&mut j, k).is_some_and(|v| v > 0)));
+    }
+
+    /// Cientos de trabajos con partes en paralelo no se apilan unos en otros.
+    #[test]
+    fn many_parallel_jobs_do_not_pile_up() {
+        use rayon::prelude::*;
+        let mut j = jobs();
+        let mut patience = Duration::ZERO;
+        for i in 0..400 {
+            j.get(&i.to_string(), 1, &mut patience, |_| {
+                // Cada nivel de más ocuparía otros 64 KB.
+                let weight = std::hint::black_box([1u8; 1 << 16]);
+                let s: u64 = (0..200u64).into_par_iter().map(|x| x & 1).sum();
+                s + u64::from(weight[7])
+            });
+        }
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            patience = Duration::ZERO;
+            let done = (0..400)
+                .filter(|i| {
+                    let v = j.get(&i.to_string(), 1, &mut patience, |_| 0);
+                    v.is_some_and(|v| *v == 101)
+                })
+                .count();
+            if done == 400 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("los trabajos no terminan");
     }
 
     #[test]

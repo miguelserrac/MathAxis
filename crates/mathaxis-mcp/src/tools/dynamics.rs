@@ -368,7 +368,7 @@ fn frame(c: &Ctx, r: &mut Ready, dims: usize) {
             };
         }
     });
-    if let Some(v) = c.host.fit(r.session.doc()) {
+    if let Some(v) = c.host.fit(r.session.doc(), None) {
         r.session.transient(|d| d.view = v);
     }
 }

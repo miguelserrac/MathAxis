@@ -5,7 +5,7 @@ use crate::{
     app::App,
     capture::Shot,
     dynamics::Source,
-    engine::{Hit, Play},
+    engine::{eye_of, Hit, Play},
     icons::Icon,
     pieces::Window,
     plane::{self, Map},
@@ -18,12 +18,13 @@ use egui::{
     Sense, Stroke, StrokeKind, TextureId, Ui,
 };
 use mathaxis_core::{
-    document::{Mechanism, Pin, SimView, ViewMode, MAX_STARTS},
+    document::{Document, Mechanism, Pin, SimView, SpaceMode, View, ViewMode, MAX_STARTS},
     S,
 };
 use mathaxis_numeric::answer::{Mark, MarkKind};
-use mathaxis_render::{Eye, Quality};
+use mathaxis_render::{camera::OPEN_DISTANCE, Eye, Quality};
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -47,7 +48,14 @@ pub struct Viewer {
     pub size: [f32; 2],
     /// Ventana de cálculo del plano, para los paneles que la necesitan.
     pub window: Option<Window>,
-    window3: Option<Window>,
+    /// Fila que se encuadra; todo si no hay ninguna.
+    pub only: Option<String>,
+    /// Punto del espacio bajo el cursor: el zoom va hacia él.
+    under: Option<[f64; 3]>,
+    /// Contenido de cada fila la última vez que se movió la vista.
+    known: Option<HashMap<String, u64>>,
+    /// Aviso que el usuario ha cerrado.
+    quiet: u64,
     /// Punto bajo el cursor.
     readout: String,
 }
@@ -59,15 +67,18 @@ impl Viewer {
         self.morph = None;
         self.turn = None;
         self.fit = false;
+        self.only = None;
+        self.known = None;
         self.last = None;
     }
 
-    pub fn shot(&self, scale: f32, dark: bool, transparent: bool) -> Shot {
+    pub fn shot(&self, scale: f32, dark: bool, transparent: bool, fit: bool) -> Shot {
         Shot {
             size: self.size.map(|x| x.round().max(64.0) as u32),
             scale,
             dark,
             transparent,
+            fit,
         }
     }
 
@@ -102,7 +113,6 @@ impl App {
         if let Some(r) = solid {
             self.space_view(ui, r, &t);
         } else {
-            self.viewer.window3 = None;
             self.release_texture();
         }
         self.apply_fit(ui);
@@ -366,16 +376,12 @@ impl App {
             t,
             true,
             &mut self.viewer.last,
+            // El reproductor llega hasta aquí en un visor estrecho.
+            if rect.width() < 640.0 { 44.0 } else { 0.0 },
             &mut register,
         );
-        let b = doc.view.bounds.axes();
         let k = f64::from(ui.pixels_per_point());
-        let px = 0.5 * eye.pixel_at([0.0; 3]).max(0.0015);
-        self.viewer.window3 = Some(Window {
-            range: b,
-            px: std::array::from_fn(|a| px * (b[a][1] - b[a][0]) / (2.0 * eye.half[a])),
-            solid: true,
-        });
+        self.notice(ui, rect, &doc, &eye, t);
         let Some(c) = r.hover_pos().filter(|_| !r.dragged()) else {
             return;
         };
@@ -386,6 +392,19 @@ impl App {
             ]
         };
         let hit = self.engine.trace_space(&doc, &eye, at(c), 11.0 * k);
+        // Sin nada debajo, el punto que está a la distancia de lo que se mira.
+        self.viewer.under = Some(hit.map_or_else(
+            || {
+                let r = eye.ray(at(c));
+                let depth = |p| {
+                    let q = eye.to_norm(p);
+                    (0..3).map(|k| q[k] * eye.forward[k]).sum::<f64>()
+                };
+                let (a, b) = (depth(r.at(0.0)), depth(r.at(1.0)));
+                r.at(a / (a - b))
+            },
+            |h| h.at,
+        ));
         if let Some(h) = &hit {
             self.show_hit(ui, rect, &eye, h, k, t);
         }
@@ -439,8 +458,13 @@ impl App {
             self.viewer.turn = None;
             self.navigate(|v| {
                 if pan {
-                    let eye = Eye::new(&v.camera, &v.bounds, v.equal, size);
-                    let px = eye.pixel_at(v.camera.target);
+                    let eye = eye_of(v, size);
+                    // Sin caja, las unidades siguen al zoom.
+                    let px = if eye.open {
+                        eye.pixel_at([0.0; 3]) * v.camera.distance / OPEN_DISTANCE
+                    } else {
+                        eye.pixel_at(v.camera.target)
+                    };
                     for k in 0..3 {
                         v.camera.target[k] +=
                             px * (f64::from(d.y) * eye.up[k] - f64::from(d.x) * eye.right[k]);
@@ -459,7 +483,8 @@ impl App {
         let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
         let k = f64::from(pinch) * (f64::from(scroll) / 260.0).exp();
         if k != 1.0 && k.is_finite() {
-            self.navigate(|v| v.camera.distance = (v.camera.distance / k).clamp(0.4, 60.0));
+            let under = self.viewer.under;
+            self.navigate(|v| zoom(v, k, under));
             self.refresh();
             self.viewer.touch();
         }
@@ -478,7 +503,7 @@ impl App {
 
     fn viewer_menu(&mut self, ui: &mut Ui) {
         ui.set_width(220.0);
-        for c in [Cmd::Fit, Cmd::CopyImage, Cmd::Image] {
+        for c in [Cmd::Fit, Cmd::FitRow, Cmd::CopyImage, Cmd::Image] {
             self.menu_item(ui, c);
         }
         if !self.doc.view.pins.is_empty()
@@ -500,6 +525,66 @@ impl App {
 
     // --- Encuadre ----------------------------------------------------------
 
+    /// Ofrece encuadrar lo que queda fuera, sin mover la vista por su cuenta.
+    fn notice(&mut self, ui: &mut Ui, rect: Rect, doc: &Document, eye: &Eye, t: &Tokens) {
+        let deep = crate::engine::is_deep(eye);
+        if self.viewer.fit {
+            return;
+        }
+        // Se pregunta en todos los fotogramas: lo que se deja de pedir se cancela.
+        let over = self.engine.overflow(doc);
+        if self.engine.busy() > 0 {
+            return;
+        }
+        let keys: HashMap<String, u64> = (0..doc.expressions.len())
+            .map(|i| (doc.expressions[i].id.clone(), self.engine.content(i)))
+            .collect();
+        let moving = self.viewer.moving.is_some_and(|m| m > Instant::now());
+        let known = self.viewer.known.get_or_insert_with(|| keys.clone());
+        if moving {
+            // Quien mueve la vista decide lo que quiere ver.
+            known.clone_from(&keys);
+        }
+        let known = known.clone();
+        let (text, button, cmd, about) = if eye.open {
+            let list = self.engine.hidden(doc, eye);
+            let lost: Vec<usize> = list
+                .into_iter()
+                .filter(|(i, all)| {
+                    let id = &doc.expressions[*i].id;
+                    *all || known.get(id) != keys.get(id)
+                })
+                .map(|x| x.0)
+                .collect();
+            if lost.is_empty() {
+                if deep {
+                    chip(ui, rect, self.t(S::DeepZoom), None, t);
+                }
+                return;
+            }
+            let about = crate::worker::key(|k| {
+                k.debug(&lost);
+            });
+            (S::OutOfView, S::Fit, Cmd::Fit, about)
+        } else {
+            let Some(b) = over else {
+                return;
+            };
+            let about = crate::worker::key(|k| {
+                k.debug(&b);
+            });
+            (S::OutOfBox, S::Enlarge, Cmd::Enlarge, about)
+        };
+        if self.viewer.quiet == about {
+            return;
+        }
+        match chip(ui, rect, self.t(text), Some(self.t(button)), t) {
+            Some(true) => self.exec(cmd),
+            Some(false) => self.viewer.quiet = about,
+            None => {}
+        }
+    }
+
     fn apply_fit(&mut self, ui: &Ui) {
         if !self.viewer.fit {
             self.viewer.waiting = None;
@@ -520,12 +605,17 @@ impl App {
         self.viewer.fit = false;
         self.viewer.waiting = None;
         let doc = self.doc.clone();
-        let (flat, _) = stage::split(ui.max_rect(), doc.view.mode);
-        let plane = flat
-            .zip(self.viewer.window)
-            .map(|(r, w)| ([f64::from(r.width()), f64::from(r.height())], w));
+        let (flat, solid) = stage::split(ui.max_rect(), doc.view.mode);
+        let size = |r: Rect| [f64::from(r.width()), f64::from(r.height())];
+        let plane = flat.zip(self.viewer.window).map(|(r, w)| (size(r), w));
         let old = doc.view.bounds;
-        if let Some(v) = self.engine.fit(&doc, plane, self.viewer.window3) {
+        let only = self.viewer.only.take().and_then(|id| doc.index(&id).ok());
+        let rows = only.map(|i| self.engine.companions(i));
+        self.viewer.known = None;
+        if let Some(v) = self
+            .engine
+            .fit(&doc, plane, solid.map(size), rows.as_deref())
+        {
             if v.bounds == old {
                 self.navigate(|x| *x = v);
             } else {
@@ -830,6 +920,73 @@ impl App {
                 }
             });
     }
+}
+
+/// Acerca o aleja la vista. Sin caja, lo que hay bajo el cursor no se mueve.
+fn zoom(v: &mut View, k: f64, under: Option<[f64; 3]>) {
+    if v.space == SpaceMode::Box {
+        v.camera.distance = (v.camera.distance / k).clamp(0.4, 60.0);
+        return;
+    }
+    let eye = eye_of(v, [1.0, 1.0]);
+    // Más allá, ni los números de doble precisión distinguen dos puntos.
+    let fine = (0..3).any(|j| eye.unit[j] < 1e-11 * eye.center[j].abs());
+    let next = v.camera.distance / k;
+    if !(1e-9..=1e9).contains(&next) || (k > 1.0 && fine) {
+        return;
+    }
+    if let Some(p) = under {
+        for j in 0..3 {
+            // Unidades del usuario por unidad del punto al que se mira.
+            let base = eye.unit[j] * OPEN_DISTANCE / v.camera.distance;
+            v.camera.target[j] += (p[j] - eye.center[j]) / base * (1.0 - 1.0 / k);
+        }
+    }
+    v.camera.distance = next;
+}
+
+/// Aviso sobre el dibujo con un botón. Devuelve `true` si se pulsa y `false` si
+/// se cierra.
+fn chip(ui: &mut Ui, view: Rect, text: &str, button: Option<&str>, t: &Tokens) -> Option<bool> {
+    let font = egui::FontId::proportional(12.0);
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font.clone(), t.text);
+    let b = button.map(|b| {
+        ui.painter()
+            .layout_no_wrap(b.to_owned(), font, t.text)
+            .size()
+            .x
+            + 22.0
+    });
+    let w = g.size().x + 20.0 + b.map_or(0.0, |b| b + 34.0);
+    // Bajo los controles si el visor es estrecho.
+    let y = if view.width() > w + 440.0 { 24.0 } else { 88.0 };
+    let r = Rect::from_center_size(pos2(view.center().x, view.top() + y), vec2(w, 30.0));
+    ui.painter().rect(
+        r,
+        CornerRadius::same(7),
+        t.panel,
+        Stroke::new(1.0, t.border),
+        StrokeKind::Inside,
+    );
+    let at = pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0);
+    ui.painter().galley(at, g, t.text);
+    let button = button?;
+    let mut c = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("chip")
+            .max_rect(r.shrink2(vec2(5.0, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    c.spacing_mut().item_spacing.x = 3.0;
+    let close = Btn::icon(Icon::Close).height(20.0).show(&mut c).clicked();
+    let go = Btn::new(button)
+        .kind(widgets::Kind::Primary)
+        .height(22.0)
+        .show(&mut c)
+        .clicked();
+    (go || close).then_some(go)
 }
 
 /// Etiqueta junto a un punto, siempre dentro de la vista.

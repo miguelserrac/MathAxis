@@ -22,7 +22,7 @@ impl Host for Plain {
     fn capture(&self, _: &Document, s: &Shot) -> Result<(Vec<u8>, [u32; 2]), String> {
         Ok((b"png".to_vec(), s.size))
     }
-    fn fit(&self, _: &Document) -> Option<View> {
+    fn fit(&self, _: &Document, _: Option<&[usize]>) -> Option<View> {
         None
     }
     fn mesh(
@@ -37,6 +37,7 @@ impl Host for Plain {
             triangles: 1,
             size: [1.0; 3],
             watertight: false,
+            region: None,
         })
     }
     fn table(&self, _: &Document, _: &TableRequest, _: &Control) -> Result<Table, String> {
@@ -134,7 +135,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 28);
+    assert_eq!(tools.len(), 30);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -559,7 +560,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 28);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 30);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -615,7 +616,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 28);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 30);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();

@@ -1,7 +1,7 @@
 //! Encuadre automático: la zona que ocupa lo que se dibuja.
 
 use super::*;
-use mathaxis_core::document::{Bounds, Plane2, View};
+use mathaxis_core::document::{Bounds, Plane2};
 
 /// Intervalo que cubre una lista de valores sin los más extremos.
 fn robust(v: &mut Vec<f64>, cut: f64) -> Option<[f64; 2]> {
@@ -31,12 +31,21 @@ fn pad(r: [f64; 2], by: f64, least: f64) -> [f64; 2] {
 }
 
 impl Engine {
-    /// Vista del plano que muestra todos los objetos visibles.
-    pub fn fit_plane(&mut self, doc: &Document, size: [f64; 2], w: &Window) -> Option<Plane2> {
+    /// Vista del plano que muestra todos los objetos visibles, o solo los de `only`.
+    pub fn fit_plane(
+        &mut self,
+        doc: &Document,
+        size: [f64; 2],
+        w: &Window,
+        only: Option<&[usize]>,
+    ) -> Option<Plane2> {
         let mut box2 = [None, None];
         let mut heights: Vec<f64> = Vec::new();
         let mut free = false;
-        let system = self.leaders(doc).first().copied();
+        let mut system = self.leaders(doc).first().copied();
+        if let Some(o) = only {
+            system = system.filter(|i| o.contains(i));
+        }
         // El retrato de fases llena siempre la vista: cuentan solo sus soluciones.
         if let Some((sim, ax)) = system.and_then(|i| {
             let s = self.source(i)?;
@@ -74,7 +83,10 @@ impl Engine {
                 }
             }
         }
-        let list = self.plane(doc, w);
+        let mut list = self.plane(doc, w);
+        if let Some(o) = only {
+            list.retain(|(i, _)| o.contains(i));
+        }
         for (i, pieces) in &list {
             if let Some((_, r)) = fixed.filter(|f| f.0 == *i) {
                 box2 = [join(box2[0], Some(r[0])), join(box2[1], Some(r[1]))];
@@ -83,7 +95,11 @@ impl Engine {
             match self.model.rows[*i].kind {
                 // Las curvas de nivel llenan el plano: se muestra la caja.
                 Kind::Surface(_) => {
-                    let b = doc.view.bounds;
+                    // Sin caja, la zona de siempre alrededor del origen.
+                    let b = match doc.view.space {
+                        SpaceMode::Open => Bounds::default(),
+                        SpaceMode::Box => doc.view.bounds,
+                    };
                     box2[0] = join(box2[0], Some(b.x));
                     box2[1] = join(box2[1], Some(b.y));
                     continue;
@@ -180,76 +196,262 @@ impl Engine {
         })
     }
 
-    /// Caja que contiene los objetos del espacio.
-    pub fn fit_space(&mut self, doc: &Document, w: &Window) -> Option<Bounds> {
-        let old = doc.view.bounds;
-        let mut b: [Option<[f64; 2]>; 3] = [None; 3];
-        let mut keep = [false; 3];
+    /// Puntos de un objeto finito del espacio; vacío si es infinito o si aún se
+    /// está calculando.
+    pub fn cloud(&mut self, doc: &Document, i: usize) -> Vec<[f64; 3]> {
+        if let Some(b) = self.body(doc, i) {
+            return b
+                .as_ref()
+                .as_ref()
+                .map(|b| b.cloud.clone())
+                .unwrap_or_default();
+        }
+        let row = &doc.expressions[i];
+        let kind = &self.model.rows[i].kind;
+        if !pieces::is_finite(kind, &row.style) {
+            return Vec::new();
+        }
+        // La cámara solo decide el detalle: sirve la última geometría dibujada.
+        let id = format!("{}|3", row.id);
+        let list = match self.flats.peek(&id) {
+            Some(p) => p.clone(),
+            None => {
+                let eye = eye_of(&doc.view, [900.0, 700.0]);
+                let zone = self.zone(doc, i, &eye, 4);
+                let w = self.window(doc, i, &eye, &zone);
+                match self.pieces(doc, i, &w) {
+                    Some(p) => p,
+                    None => return Vec::new(),
+                }
+            }
+        };
+        let mut out = Vec::new();
+        for p in list.as_ref().as_ref().map(Vec::as_slice).unwrap_or(&[]) {
+            gather(&mut out, p);
+        }
+        zone::thin(&out)
+    }
+
+    /// Objetos finitos visibles con sus puntos: filas y trayectorias.
+    pub fn clouds(&mut self, doc: &Document) -> Vec<(usize, Vec<[f64; 3]>)> {
+        let mut out = Vec::new();
         for i in self.leaders(doc) {
-            for p in self.system_space(doc, i).unwrap_or_default() {
-                grow(&mut b, &p);
+            if let Some((_, l)) = self.system_space(doc, i) {
+                let mut p = Vec::new();
+                for x in l.iter() {
+                    gather(&mut p, x);
+                }
+                out.push((i, zone::thin(&p)));
             }
         }
-        let v = self.values.clone();
         for i in 0..self.model.rows.len() {
-            if !self.drawable(doc, i) {
+            if self.drawable(doc, i) {
+                let c = self.cloud(doc, i);
+                if !c.is_empty() {
+                    out.push((i, c));
+                }
+            }
+        }
+        out
+    }
+
+    /// Vista del espacio en la que cabe todo, o solo las filas de `only`. Con
+    /// caja se ajustan sus límites; sin ella, solo la cámara.
+    pub fn fit_space(
+        &mut self,
+        doc: &Document,
+        size: [f64; 2],
+        only: Option<&[usize]>,
+    ) -> Option<View> {
+        let open = doc.view.space == SpaceMode::Open;
+        let old = doc.view.bounds;
+        let wanted = |i: usize| only.is_none_or(|o| o.contains(&i));
+        let mut points: Vec<[f64; 3]> = Vec::new();
+        let mut system = false;
+        let leaders = self.leaders(doc);
+        for (i, c) in self.clouds(doc) {
+            if wanted(i) {
+                system |= leaders.contains(&i);
+                points.extend(c);
+            }
+        }
+        // Lo infinito llena la vista: solo cuenta por dónde anda su altura.
+        let v = self.values.clone();
+        let cube = |c: [f64; 3], h: f64| c.map(|c| [c - h, c + h]);
+        let frame = if open {
+            cube([0.0; 3], 5.0)
+        } else {
+            old.axes()
+        };
+        let mut endless = false;
+        let mut heights: Option<[f64; 2]> = None;
+        let mut keep = [false; 3];
+        for i in 0..self.model.rows.len() {
+            if !self.drawable(doc, i) || !wanted(i) {
                 continue;
             }
-            match Self::solid_kind(&self.model.rows[i].kind) {
+            let kind = self.model.rows[i].kind.clone();
+            let own = doc.expressions[i].style.domain.clone();
+            let finite = match self.body(doc, i) {
+                Some(b) => b.as_ref().as_ref().is_ok_and(|b| b.range.is_some()),
+                None => pieces::is_finite(&kind, &doc.expressions[i].style),
+            };
+            if finite {
+                continue;
+            }
+            endless = true;
+            match Self::solid_kind(&kind) {
                 Some(Kind::Surface(s)) if s.form == SurfaceForm::Z => {
                     keep = [true, true, keep[2]];
-                    b[2] = join(b[2], height_range(&s, &old, &v));
-                    continue;
+                    // Sin caja manda la parte cercana al centro.
+                    let k = if open { 0.6 } else { 1.0 };
+                    let r = frame.map(|r| r.map(|x| k * x));
+                    let r = if open { r } else { frame };
+                    heights = join(heights, height_range(&s, &r, &own, &v));
                 }
-                Some(k @ Kind::Surface(_)) => {
-                    if let Ok(m) = mesh_of(&k, &old, &v, 40, false, &Control::default()) {
-                        if !m.points.is_empty() {
-                            let e = m.extent();
-                            for k in 0..3 {
-                                b[k] = join(b[k], Some(e[k]));
-                            }
-                        }
-                    }
-                    continue;
-                }
-                Some(Kind::Implicit { .. }) => {
-                    keep = [true; 3];
-                    continue;
-                }
-                _ => {}
-            }
-            if matches!(self.model.rows[i].kind, Kind::Field(_)) {
-                keep = [true; 3];
-                continue;
-            }
-            if let Some(p) = self.pieces(doc, i, w) {
-                if let Ok(l) = &*p {
-                    for p in l {
-                        grow(&mut b, p);
-                    }
-                }
+                _ => keep = [true; 3],
             }
         }
-        if b.iter().all(Option::is_none) && !keep.contains(&true) {
+        if points.is_empty() && !endless {
             return None;
         }
-        let mut out = old;
-        let axes = old.axes();
-        let widest = b
-            .iter()
-            .flatten()
-            .map(|r| r[1] - r[0])
-            .fold(0.0, f64::max)
-            .max(1e-6);
-        for k in 0..3 {
-            let r = match (b[k], keep[k]) {
-                (Some(r), false) => nice(pad(r, 0.06, widest)),
-                (Some(r), true) => [r[0].min(axes[k][0]), r[1].max(axes[k][1])],
-                (None, _) => axes[k],
-            };
-            out.set(k, r);
+        let mut b: [Option<[f64; 2]>; 3] = [None; 3];
+        for p in &points {
+            for k in 0..3 {
+                b[k] = join(b[k], Some([p[k], p[k]]));
+            }
         }
+        let mut out = doc.view.clone();
+        let home = mathaxis_core::document::Camera::default();
+        if !open {
+            b[2] = join(b[2], heights);
+            let widest = b
+                .iter()
+                .flatten()
+                .map(|r| r[1] - r[0])
+                .fold(0.0, f64::max)
+                .max(1e-6);
+            for k in 0..3 {
+                let r = match (b[k], keep[k]) {
+                    (Some(r), false) => nice(pad(r, 0.06, widest)),
+                    (Some(r), true) => [r[0].min(frame[k][0]), r[1].max(frame[k][1])],
+                    (None, _) => frame[k],
+                };
+                out.bounds.set(k, r);
+            }
+            out.camera.distance = home.distance;
+            out.camera.target = home.target;
+            return Some(out);
+        }
+        // Escala común de los tres ejes, salvo magnitudes que no se comparan.
+        let mut half = [5.0; 3];
+        let mut center = [0.0; 3];
+        if let [Some(x), Some(y), Some(z)] = b {
+            let r = [x, y, z];
+            center = r.map(|r| 0.5 * (r[0] + r[1]));
+            let w = r.map(|r| 0.5 * (r[1] - r[0]));
+            let most = w.iter().fold(0.0f64, |a, b| a.max(*b));
+            let least = w.iter().fold(f64::INFINITY, |a, b| a.min(*b));
+            if system && !doc.view.equal && least > 0.0 && most > 10.0 * least {
+                half = w;
+            } else if most > 0.0 && !endless {
+                half = [most; 3];
+            }
+        }
+        if endless {
+            // El origen a la vista mientras lo finito quepa a su alrededor.
+            let near = b.iter().flatten().all(|r| r[0] > -6.0 && r[1] < 6.0);
+            let level = heights.map(|h| 0.5 * (h[0] + h[1]));
+            if near {
+                center = [0.0; 3];
+                if let (Some(z), Some(h)) = (level, heights) {
+                    // Casi plana o casi vertical: el eje z, a su propia escala.
+                    let w = 0.5 * (h[1] - h[0]);
+                    if w > 25.0 && !doc.view.equal {
+                        half[2] = w;
+                    }
+                    if z.abs() > 0.3 * half[2] {
+                        center[2] = z;
+                    }
+                }
+            }
+        }
+        out.bounds = if half == [5.0; 3] || half[0] == half[1] && half[1] == half[2] {
+            Bounds::default()
+        } else {
+            let r: [[f64; 2]; 3] =
+                std::array::from_fn(|k| [center[k] - half[k], center[k] + half[k]]);
+            Bounds {
+                x: r[0],
+                y: r[1],
+                z: r[2],
+            }
+        };
+        // Distancia con la que todos los puntos quedan dentro, con margen.
+        let base = out.bounds.axes().map(|r| 0.5 * (r[1] - r[0]));
+        let mid = out.bounds.axes().map(|r| 0.5 * (r[0] + r[1]));
+        out.camera.target = std::array::from_fn(|k| (center[k] - mid[k]) / base[k]);
+        let mut look = out.clone();
+        look.camera.distance = home.distance;
+        let eye = eye_of(&look, size);
+        let v: Vec<[f64; 3]> = points
+            .iter()
+            .map(|p| std::array::from_fn(|k| (p[k] - center[k]) / base[k]))
+            .collect();
+        let mut zoom = eye.frame(&v);
+        if endless {
+            zoom = zoom.max(1.0);
+        } else if zoom <= 0.0 {
+            // Un solo punto: la escala de siempre.
+            zoom = 1.0;
+        }
+        out.camera.distance = home.distance * zoom;
         Some(out)
+    }
+
+    /// Filas finitas que no se ven enteras: `true` si no se ve nada de ellas.
+    pub fn hidden(&mut self, doc: &Document, eye: &Eye) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        for (i, c) in self.clouds(doc) {
+            let seen = c
+                .iter()
+                .filter(|p| {
+                    eye.project(**p).is_some_and(|q| {
+                        q[0] >= 0.0 && q[1] >= 0.0 && q[0] <= eye.size[0] && q[1] <= eye.size[1]
+                    })
+                })
+                .count();
+            if seen < c.len() {
+                out.push((i, seen == 0));
+            }
+        }
+        out
+    }
+
+    /// Límites que harían caber en la caja lo que ahora recorta.
+    pub fn overflow(&mut self, doc: &Document) -> Option<Bounds> {
+        if doc.view.space != SpaceMode::Box {
+            return None;
+        }
+        let old = doc.view.bounds.axes();
+        let mut b = old;
+        for (_, c) in self.clouds(doc) {
+            for p in c {
+                for k in 0..3 {
+                    b[k] = [b[k][0].min(p[k]), b[k][1].max(p[k])];
+                }
+            }
+        }
+        let mut out = doc.view.bounds;
+        let mut any = false;
+        for k in 0..3 {
+            let e = 0.004 * (old[k][1] - old[k][0]);
+            if b[k][0] < old[k][0] - e || b[k][1] > old[k][1] + e {
+                out.set(k, nice(pad(b[k], 0.04, 1.0)));
+                any = true;
+            }
+        }
+        any.then_some(out)
     }
 
     /// Zona que ocupa una curva implícita. Si no está acotada, la ventana actual:
@@ -284,27 +486,42 @@ impl Engine {
     }
 
     /// Vista en la que cabe todo; `None` si no hay nada que encuadrar.
+    /// `space` es el tamaño de la vista del espacio, si se ve.
     pub fn fit(
         &mut self,
         doc: &Document,
         plane: Option<([f64; 2], Window)>,
-        space: Option<Window>,
+        space: Option<[f64; 2]>,
+        only: Option<&[usize]>,
     ) -> Option<View> {
         let mut v = doc.view.clone();
+        for i in self.leaders(doc) {
+            if let Some(s) = self.source(i) {
+                let sim = doc.simulation(&s.key());
+                self.run(i, &sim);
+            }
+        }
         if let Some((size, w)) = plane {
-            if let Some(p) = self.fit_plane(doc, size, &w) {
+            if let Some(p) = self.fit_plane(doc, size, &w, only) {
                 v.plane = p;
             }
         }
-        if let Some(w) = space {
-            if let Some(b) = self.fit_space(doc, &w) {
-                v.bounds = b;
+        if let Some(size) = space {
+            if let Some(s) = self.fit_space(doc, size, only) {
+                v.bounds = s.bounds;
+                v.camera = s.camera;
             }
-            let d = mathaxis_core::document::Camera::default();
-            v.camera.distance = d.distance;
-            v.camera.target = d.target;
         }
         v.check().is_ok().then_some(v)
+    }
+}
+
+fn gather(out: &mut Vec<[f64; 3]>, p: &Piece) {
+    match &p.prim {
+        Prim::Line(l) | Prim::Fill(l, _) => out.extend_from_slice(l),
+        Prim::Point(a) | Prim::Label(a, _) => out.push(*a),
+        Prim::Arrow(a, c) => out.extend([*a, *c]),
+        Prim::Dots(_) => {}
     }
 }
 
@@ -328,7 +545,7 @@ fn grow(b: &mut [Option<[f64; 2]>; 3], p: &Piece) {
 }
 
 /// Extremos redondeados hacia fuera a dos cifras.
-fn nice([a, b]: [f64; 2]) -> [f64; 2] {
+pub fn nice([a, b]: [f64; 2]) -> [f64; 2] {
     let s = ticks::nice_step(b - a, 20.0);
     [(a / s).floor() * s, (b / s).ceil() * s]
 }

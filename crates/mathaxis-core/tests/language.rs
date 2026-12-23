@@ -347,10 +347,10 @@ fn projects_survive_a_round_trip() {
     assert_eq!(project::from_json(&json).unwrap(), **s.doc());
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["schema"], "mathaxis.project");
-    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["schema_version"], 2);
     assert_eq!(v["view"]["mode"], "3d");
 
-    let newer = json.replace("\"schema_version\": 1", "\"schema_version\": 9");
+    let newer = json.replace("\"schema_version\": 2", "\"schema_version\": 9");
     assert_ne!(newer, json);
     assert_eq!(project::from_json(&newer).unwrap_err().id, S::NewerProject);
     assert_eq!(project::from_json("{}").unwrap_err().id, S::NotAProject);

@@ -12,6 +12,8 @@ pub struct Shot {
     /// `None` usa el tema de la ventana.
     pub dark: Option<bool>,
     pub transparent: bool,
+    /// Encuadra todo lo visible antes de dibujar, sin cambiar la vista.
+    pub fit: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub struct MeshRequest {
     pub solid: MeshSolid,
     /// Grosor de la lámina o de la base, en milímetros.
     pub thickness: f64,
+    /// Parte que se exporta de una superficie infinita.
+    pub region: Option<[[f64; 2]; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +52,8 @@ pub struct MeshFile {
     /// Dimensiones en milímetros.
     pub size: [f64; 3],
     pub watertight: bool,
+    /// Región a la que se ha limitado una superficie infinita.
+    pub region: Option<[[f64; 2]; 3]>,
 }
 
 /// Datos de una fila o de un sistema.
@@ -64,8 +70,8 @@ pub struct TableRequest {
 pub trait Host: Send + Sync + 'static {
     /// Dibuja el visor del documento y devuelve un PNG con su tamaño.
     fn capture(&self, doc: &Document, shot: &Shot) -> Result<(Vec<u8>, [u32; 2]), String>;
-    /// Vista que encuadra todo lo visible.
-    fn fit(&self, doc: &Document) -> Option<View>;
+    /// Vista que encuadra todo lo visible, o solo las filas `rows`.
+    fn fit(&self, doc: &Document, rows: Option<&[usize]>) -> Option<View>;
     fn mesh(
         &self,
         doc: &Document,

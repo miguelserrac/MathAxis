@@ -165,8 +165,9 @@ fn a_client_studies_systems() {
     w.settle();
     let a = w.app();
     assert_eq!(a.doc.view.mode, ViewMode::D3);
-    // La caja contiene el atractor completo.
-    assert!(a.doc.view.bounds.z[1] > 40.0, "{:?}", a.doc.view.bounds);
+    // Se mira al centro del atractor, que va de z = 1 a z = 48.
+    let eye = mathaxis_app::engine::eye_of(&a.doc.view, [800.0, 600.0]);
+    assert!((15.0..35.0).contains(&eye.center[2]), "{:?}", eye.center);
     assert!(a.engine.play["x,y,z"].time > 0.0);
     w.shot("mcp-lorenz");
     let dir = tempfile::tempdir().unwrap();
@@ -240,4 +241,57 @@ fn a_taken_port_is_explained() {
     assert!(taken);
     w.exec(mathaxis_app::actions::Cmd::Mcp);
     w.shot("mcp-ocupado");
+}
+
+#[test]
+fn a_client_frames_the_space() {
+    let mut w = Window::open([1280.0, 800.0]);
+    w.exec(mathaxis_app::actions::Cmd::New);
+    let c = Client::new(&mut w);
+    let ids = c.call(
+        "add_expression",
+        json!({ "inputs": ["x^2+y^2+z^2=400", "(x-100)^2+y^2+z^2=1", "z=x*y"] }),
+    );
+    let id = |k: usize| ids["added"][k]["id"].as_str().unwrap().to_owned();
+    c.call(
+        "set_visibility",
+        json!({ "ids": [id(2)], "visible": false }),
+    );
+    let v = c.call("fit_view", json!({}));
+    let target = v["view"]["camera"]["target"][0].as_f64().unwrap();
+    assert!(target > 1.0, "{v}");
+    let v = c.call("fit_view", json!({ "ids": [id(1)] }));
+    assert!(
+        v["view"]["camera"]["target"][0].as_f64().unwrap() > 15.0,
+        "{v}"
+    );
+    let v = c.call("set_space_mode", json!({ "mode": "box", "fit": true }));
+    assert_eq!(v["view"]["space"], "box");
+    assert!(
+        v["view"]["bounds"]["x"][1].as_f64().unwrap() >= 101.0,
+        "{v}"
+    );
+    c.call("set_space_mode", json!({ "mode": "open" }));
+    c.call(
+        "set_camera",
+        json!({ "target": [1, 2, 3], "distance": 0.01 }),
+    );
+    w.settle();
+    let eye = mathaxis_app::engine::eye_of(&w.app().doc.view, [800.0, 600.0]);
+    assert!(
+        (eye.center[2] - 3.0).abs() < 1e-9 && eye.unit[0] < 1.0,
+        "{:?}",
+        eye.center
+    );
+    c.call(
+        "update_expression",
+        json!({ "id": id(2), "style": { "domain": { "x": [-1, 1], "y": [-2, 2] } } }),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("m.obj");
+    let v = c.call("export_mesh", json!({ "id": id(2), "path": p }));
+    assert!(v.get("region").is_none(), "{v}");
+    w.settle();
+    let s = &w.app().doc.expressions[2].style;
+    assert_eq!(s.domain["y"], [-2.0, 2.0]);
 }

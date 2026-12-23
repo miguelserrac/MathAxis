@@ -1,0 +1,55 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Sólido de revolución",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "f(x) = sqrt(x)",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "width": 3
+      }
+    },
+    {
+      "id": "e2",
+      "input": "revolve(f, 0, 4, x)",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "fill": "translucent",
+        "opacity": 0.7
+      }
+    },
+    {
+      "id": "e3",
+      "input": "Volumen exacto: 8π ≈ 25.1327.",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {},
+      "type": "note"
+    }
+  ],
+  "parameters": [],
+  "view": {
+    "mode": "3d",
+    "bounds": {
+      "x": [
+        -0.5,
+        4.5
+      ],
+      "y": [
+        -2.5,
+        2.5
+      ],
+      "z": [
+        -2.5,
+        2.5
+      ]
+    },
+    "equal": true
+  },
+  "simulations": []
+}

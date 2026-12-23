@@ -8,6 +8,9 @@ struct Item {
     levels: vec4f,
     // Relleno (0 sólido, 1 malla, 2 translúcido), color por altura, pasos, paso z de la malla.
     flags: vec4f,
+    // Volumen normalizado que se dibuja; w = 1 si se desvanece.
+    vol_lo: vec4f,
+    vol_hi: vec4f,
     params: array<vec4f, 16>,
 }
 @group(1) @binding(0) var<uniform> item: Item;

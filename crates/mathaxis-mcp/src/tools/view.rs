@@ -3,7 +3,7 @@
 use super::*;
 use crate::host::Shot;
 use mathaxis_core::{
-    document::{ClipPlane, Coords, Document, View, ViewMode, MAX_CLIPS},
+    document::{Camera, ClipPlane, Coords, Document, SpaceMode, View, ViewMode, MAX_CLIPS},
     Command,
 };
 use serde_json::json;
@@ -24,6 +24,23 @@ pub fn tools() -> Vec<Tool> {
             Effect::Edit,
             "Orient the 3D camera with a preset or with angles in degrees.",
             set_camera,
+        ),
+        tool(
+            "set_space_mode",
+            "Set space mode",
+            Effect::Edit,
+            "Choose what delimits the 3D view. In open space nothing is cut: finite objects are \
+             always drawn whole and endless ones follow the camera. A box cuts everything at its \
+             limits.",
+            set_space_mode,
+        ),
+        tool(
+            "fit_view",
+            "Fit view",
+            Effect::Edit,
+            "Frame every visible object, or only the given rows, using their true extent. In a \
+             box it adjusts the limits to the content.",
+            fit_view,
         ),
         tool(
             "set_clip_plane",
@@ -67,7 +84,7 @@ enum CoordsArg {
 #[serde(deny_unknown_fields)]
 struct ViewArgs {
     mode: Option<ModeArg>,
-    /// Limits of the 3D box as [min, max].
+    /// Limits of the 3D box as [min, max]. In open space they set the region the camera frames.
     x: Option<[f64; 2]>,
     y: Option<[f64; 2]>,
     z: Option<[f64; 2]>,
@@ -108,6 +125,11 @@ fn set_view(c: &Ctx, a: ViewArgs) -> Res {
     for (k, r) in [a.x, a.y, a.z].into_iter().enumerate() {
         if let Some(r) = r {
             v.bounds.set(k, r);
+            // Sin caja no hay nada que limitar: se mira a esa zona.
+            if v.space == SpaceMode::Open {
+                let d = Camera::default();
+                (v.camera.target, v.camera.distance) = (d.target, d.distance);
+            }
         }
     }
     macro_rules! set {
@@ -127,7 +149,7 @@ fn set_view(c: &Ctx, a: ViewArgs) -> Res {
     if a.fit {
         let mut d = (*doc).clone();
         d.view = v.clone();
-        if let Some(f) = c.host.fit(&d) {
+        if let Some(f) = c.host.fit(&d, None) {
             v = f;
         }
     }
@@ -138,6 +160,74 @@ fn set_view(c: &Ctx, a: ViewArgs) -> Res {
         ViewMode::Split => "2D + 3D",
     };
     Ok(Out::new(json!({ "view": doc.view }), detail))
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SpaceArg {
+    /// Nothing is cut.
+    Open,
+    /// The limits of the box cut everything.
+    Box,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SpaceArgs {
+    mode: SpaceArg,
+    /// Adjust the limits of the box, or the camera in open space, to the visible objects.
+    #[serde(default)]
+    fit: bool,
+}
+
+fn set_space_mode(c: &Ctx, a: SpaceArgs) -> Res {
+    let doc = c.hub.session.lock().doc().clone();
+    let mut d = (*doc).clone();
+    d.view.space = match a.mode {
+        SpaceArg::Open => SpaceMode::Open,
+        SpaceArg::Box => SpaceMode::Box,
+    };
+    if d.view.mode == ViewMode::D2 {
+        d.view.mode = ViewMode::D3;
+    }
+    if a.fit {
+        if let Some(v) = c.host.fit(&d, None) {
+            d.view = v;
+        }
+    }
+    let doc = store(c, d.view, "set_space_mode")?;
+    let detail = match doc.view.space {
+        SpaceMode::Open => "open",
+        SpaceMode::Box => "box",
+    };
+    Ok(Out::new(json!({ "view": doc.view }), detail))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FitArgs {
+    /// Rows to frame. Every visible object by default.
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+fn fit_view(c: &Ctx, a: FitArgs) -> Res {
+    let doc = c.hub.session.lock().doc().clone();
+    let rows: Vec<usize> = a
+        .ids
+        .iter()
+        .map(|id| doc.index(id).map_err(fail))
+        .collect::<Result<_, _>>()?;
+    let only = (!rows.is_empty()).then_some(&rows[..]);
+    let v = c
+        .host
+        .fit(&doc, only)
+        .ok_or("There is nothing visible to frame.")?;
+    let doc = store(c, v, "fit_view")?;
+    Ok(Out::new(
+        json!({ "view": doc.view }),
+        format!("{}", rows.len()),
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -165,8 +255,10 @@ struct CameraArgs {
     /// Elevation in degrees, -90 to 90; overrides the preset.
     #[schemars(range(min = -90, max = 90))]
     pitch: Option<f64>,
-    /// Distance relative to the box; the default view uses 6.4.
+    /// Distance relative to the box; the default view uses 6.4. In open space it is the zoom.
     distance: Option<f64>,
+    /// Point the camera looks at, in user coordinates.
+    target: Option<[f64; 3]>,
     orthographic: Option<bool>,
 }
 
@@ -184,7 +276,10 @@ fn set_camera(c: &Ctx, a: CameraArgs) -> Res {
             Preset::Left => (180.0, 0.0),
             Preset::Right => (0.0, 0.0),
         };
-        k.target = [0.0; 3];
+        // Sin caja se sigue mirando al mismo sitio.
+        if v.space == SpaceMode::Box {
+            k.target = [0.0; 3];
+        }
     }
     if let Some(x) = a.yaw {
         k.yaw = x;
@@ -193,7 +288,20 @@ fn set_camera(c: &Ctx, a: CameraArgs) -> Res {
         k.pitch = x.clamp(-90.0, 90.0);
     }
     if let Some(x) = a.distance {
-        k.distance = x.clamp(0.5, 100.0);
+        k.distance = match v.space {
+            SpaceMode::Box => x.clamp(0.5, 100.0),
+            SpaceMode::Open if x > 0.0 => x.clamp(1e-9, 1e9),
+            SpaceMode::Open => return Err("distance must be positive.".into()),
+        };
+    }
+    if let Some(p) = a.target {
+        let b = v.bounds.axes();
+        let widest = b.iter().map(|r| r[1] - r[0]).fold(0.0, f64::max);
+        for j in 0..3 {
+            // Con escala común, el lado mayor de la caja mide 2.
+            let w = if v.equal { widest } else { b[j][1] - b[j][0] };
+            k.target[j] = (2.0 * p[j] - b[j][0] - b[j][1]) / w;
+        }
     }
     if let Some(x) = a.orthographic {
         k.orthographic = x;
@@ -297,6 +405,9 @@ struct CaptureArgs {
     theme: Option<ThemeArg>,
     #[serde(default)]
     transparent: bool,
+    /// Frame every visible object in the image, without changing the view.
+    #[serde(default)]
+    fit: bool,
     /// Also save the image to this absolute path ending in .png.
     path: Option<String>,
     #[serde(default)]
@@ -319,6 +430,7 @@ fn capture(c: &Ctx, a: CaptureArgs) -> Res {
         scale,
         dark: a.theme.map(|t| matches!(t, ThemeArg::Dark)),
         transparent: a.transparent,
+        fit: a.fit,
     };
     let (png, px) = c.host.capture(&doc, &shot)?;
     let mut v = json!({ "width": px[0], "height": px[1], "mime_type": "image/png" });

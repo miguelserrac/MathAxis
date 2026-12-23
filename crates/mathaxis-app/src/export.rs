@@ -3,9 +3,13 @@
 use crate::{
     actions::MeshFormat,
     app::{App, Event, Pick},
-    engine::mesh_of,
+    engine::{around, mesh_of, solid_body, Own, Range3},
 };
-use mathaxis_core::{document::Document, model::Kind, Msg, S};
+use mathaxis_core::{
+    document::{Document, SpaceMode},
+    model::Kind,
+    Msg, S,
+};
 use mathaxis_geometry::{
     mesh::{Mesh, Summary},
     write,
@@ -34,6 +38,8 @@ pub struct MeshOptions {
     pub solid: Solid,
     /// Grosor de la lámina o de la base, en milímetros.
     pub thickness: f64,
+    /// Parte que se exporta de una superficie infinita.
+    pub region: Option<Range3>,
 }
 
 pub struct Prepared {
@@ -41,6 +47,8 @@ pub struct Prepared {
     pub summary: Summary,
     /// La superficie original no encierra un volumen.
     pub open: bool,
+    /// Región a la que se ha limitado, si la superficie no se acaba sola.
+    pub region: Option<Range3>,
 }
 
 /// Exportación en curso.
@@ -49,7 +57,7 @@ pub struct MeshDraft {
     pub format: MeshFormat,
     pub options: MeshOptions,
     /// Opciones a las que corresponde lo calculado o lo que se calcula.
-    asked: Option<MeshOptions>,
+    pub asked: Option<MeshOptions>,
     job: u64,
     pub done: Option<Result<Arc<Prepared>, Msg>>,
 }
@@ -66,6 +74,7 @@ impl MeshDraft {
                 cells: 128,
                 solid: Solid::Open,
                 thickness: 2.0,
+                region: None,
             },
             asked: None,
             job: 0,
@@ -83,19 +92,30 @@ impl MeshDraft {
 /// Calcula la malla de una superficie con las opciones dadas.
 pub fn build(
     kind: &Kind,
+    own: &Own,
     doc: &Document,
     v: &crate::pieces::Values,
     o: &MeshOptions,
     ctl: &Control,
 ) -> Result<Prepared, Msg> {
-    let b = doc.view.bounds;
-    // Los sólidos implícitos se cierran con las caras de la caja.
-    let mut m = mesh_of(kind, &b, v, o.cells, true, ctl)?;
-    let size = b.axes().map(|r| r[1] - r[0]);
+    // Sin caja, lo finito se exporta entero y lo infinito, en la región elegida.
+    let whole = match doc.view.space {
+        SpaceMode::Box => None,
+        SpaceMode::Open => solid_body(kind, own, v, ctl)?,
+    };
+    let region = whole
+        .is_none()
+        .then(|| o.region.unwrap_or_else(|| around(&doc.view, 1.0)));
+    let b = whole.or(region).unwrap_or(doc.view.bounds.axes());
+    // Los sólidos implícitos se cierran con las caras de la región.
+    let mut m = mesh_of(kind, &b, own, v, o.cells, true, ctl)?;
+    let size = b.map(|r| r[1] - r[0]);
     let tol = 1e-7 * size.iter().fold(0.0f64, |a, x| a.max(*x));
     m = m.weld(tol);
-    if matches!(kind, Kind::Surface(s) if s.form == mathaxis_core::model::SurfaceForm::Z) {
-        m = m.clip_box(&b.axes());
+    if region.is_some()
+        && matches!(kind, Kind::Surface(s) if s.form != mathaxis_core::model::SurfaceForm::Param)
+    {
+        m = m.clip_box(&b);
     }
     for c in doc.view.clip_planes.iter().filter(|c| c.enabled) {
         m = m.clip(c.normal, c.offset);
@@ -121,6 +141,7 @@ pub fn build(
         mesh: m,
         summary,
         open,
+        region: region.filter(|_| doc.view.space == SpaceMode::Open),
     })
 }
 
@@ -140,11 +161,11 @@ impl App {
         if d.asked.as_ref() == Some(&d.options) {
             return;
         }
-        let kind = self
-            .doc
-            .index(&d.row)
-            .ok()
-            .and_then(|i| crate::engine::exportable(&self.engine.model.rows[i].kind));
+        let row = self.doc.index(&d.row).ok();
+        let kind = row.and_then(|i| crate::engine::exportable(&self.engine.model.rows[i].kind));
+        let own = row
+            .map(|i| self.doc.expressions[i].style.domain.clone())
+            .unwrap_or_default();
         d.asked = Some(d.options.clone());
         d.job = JOB.fetch_add(1, Ordering::Relaxed);
         let Some(kind) = kind else {
@@ -155,7 +176,7 @@ impl App {
         let (job, o) = (d.job, d.options.clone());
         let (doc, v) = (self.doc.clone(), self.engine.values.clone());
         self.spawn(move || {
-            let r = build(&kind, &doc, &v, &o, &Control::default());
+            let r = build(&kind, &own, &doc, &v, &o, &Control::default());
             Some(Event::Mesh(job, Box::new(r)))
         });
     }

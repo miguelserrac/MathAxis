@@ -15,8 +15,8 @@ use crate::{
 use egui::{vec2, DragValue, Id, Margin, RichText, ScrollArea, TextEdit, Ui};
 use mathaxis_core::{
     document::{
-        Coords, Method, RowType, SectionKind, SimView, Simulation, Style, ViewMode, MAX_CLIPS,
-        MAX_KEEP, MAX_SWEEP,
+        Coords, Method, RowType, SectionKind, SimView, Simulation, SpaceMode, Style, ViewMode,
+        MAX_CLIPS, MAX_KEEP, MAX_SWEEP,
     },
     model::{Curve, Kind, SurfaceForm},
     num::fmt_sig,
@@ -1083,12 +1083,43 @@ impl App {
         if matches!(kind, Kind::Point(_) | Kind::Vector { .. }) {
             ui.checkbox(&mut s.label, self.t(S::ShowLabel));
         }
+        self.own_domain(ui, &kind, &mut s);
         if s != row.style {
             self.style(&row.id, |x| *x = s);
         }
         ui.add_space(4.0);
         if row.style != Style::default() && list::wide(ui, Icon::Undo, self.t(S::ResetStyle)) {
             self.style(&row.id, |x| *x = Style::default());
+        }
+    }
+
+    /// Límites que el usuario pone a un objeto en sus ejes y parámetros.
+    fn own_domain(&mut self, ui: &mut Ui, kind: &Kind, s: &mut Style) {
+        let names = crate::pieces::domain_names(kind);
+        if names.is_empty() {
+            return;
+        }
+        self.section(ui, S::OwnDomain);
+        let around = crate::engine::around(&self.doc.view, 1.0);
+        for n in names {
+            let mut on = s.domain.contains_key(&n);
+            let label = RichText::new(crate::engine::italic(&n))
+                .font(egui::FontId::new(15.0, theme::math()));
+            ui.horizontal(|ui| {
+                let hint = self.t(S::OwnDomainHint);
+                if ui.checkbox(&mut on, label).on_hover_text(hint).changed() {
+                    if on {
+                        let v = self.engine.values.clone();
+                        let r = crate::pieces::default_range(kind, &n, &around, &v);
+                        s.domain.insert(n.clone(), r);
+                    } else {
+                        s.domain.remove(&n);
+                    }
+                }
+                if let Some(r) = s.domain.get_mut(&n) {
+                    ui.push_id(&n, |ui| widgets::interval(ui, "", r));
+                }
+            });
         }
     }
 
@@ -1121,36 +1152,29 @@ impl App {
         ui.checkbox(&mut v.grid, self.t(S::Grid));
         ui.checkbox(&mut v.axes, self.t(S::Axes));
         if v.mode != ViewMode::D2 {
-            ui.checkbox(&mut v.show_box, self.t(S::BoundingBox));
             ui.checkbox(&mut v.lighting, self.t(S::Lighting));
-            self.section(ui, S::Bounds);
-            for (k, name) in ["𝑥", "𝑦", "𝑧"].iter().enumerate() {
-                let mut r = v.bounds.axes()[k];
-                let speed = (r[1] - r[0]) / 200.0;
-                let mut moved = [false; 2];
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new(*name).font(egui::FontId::new(15.0, theme::math())));
-                    let w = (ui.available_width() - 6.0) / 2.0;
-                    for (j, x) in r.iter_mut().enumerate() {
-                        moved[j] = ui
-                            .add_sized(
-                                vec2(w, 22.0),
-                                DragValue::new(x).speed(speed).max_decimals(5),
-                            )
-                            .changed();
-                    }
-                });
-                // Un extremo no puede cruzar al otro.
-                let least = 1e-6 * r[0].abs().max(r[1].abs()).max(1.0);
-                if r[1] - r[0] < least {
-                    if moved[0] {
-                        r[0] = r[1] - least;
-                    } else {
-                        r[1] = r[0] + least;
-                    }
+            self.section(ui, S::SpaceKind);
+            let items = [
+                (SpaceMode::Open, self.t(S::SpaceOpen)),
+                (SpaceMode::Box, self.t(S::BoundingBox)),
+            ];
+            let mut space = v.space;
+            segmented(ui, &mut space, &items);
+            if space != v.space {
+                self.exec(Cmd::Space(space));
+                return;
+            }
+            if v.space == SpaceMode::Box {
+                ui.checkbox(&mut v.show_box, self.t(S::ShowEdges));
+                self.section(ui, S::Bounds);
+                for (k, name) in ["𝑥", "𝑦", "𝑧"].iter().enumerate() {
+                    let mut r = v.bounds.axes()[k];
+                    widgets::interval(ui, name, &mut r);
+                    v.bounds.set(k, r);
                 }
-                v.bounds.set(k, r);
+                if list::wide(ui, Icon::Fit, self.t(S::FitBox)) {
+                    self.exec(Cmd::Fit);
+                }
             }
             ui.checkbox(&mut v.equal, self.t(S::EqualScale));
             self.section(ui, S::CameraSection);
@@ -1234,7 +1258,7 @@ impl App {
 
     fn clips(&mut self, ui: &mut Ui, v: &mut mathaxis_core::document::View) {
         self.section(ui, S::ClipPlanes);
-        let b = v.bounds.axes();
+        let b = crate::engine::around(v, 2.0);
         let mut del = None;
         for (k, c) in v.clip_planes.iter_mut().enumerate() {
             ui.push_id(("clip", k), |ui| {

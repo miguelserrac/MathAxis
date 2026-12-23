@@ -1,14 +1,14 @@
 //! Lectura y escritura de proyectos `.mathaxis`.
 
 use crate::{
-    document::Document,
+    document::{Bounds, Document, SpaceMode},
     strings::{Msg, S},
 };
 use serde::{Deserialize, Serialize};
 use std::{io::Write, path::Path};
 
 pub const SCHEMA: &str = "mathaxis.project";
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const EXTENSION: &str = "mathaxis";
 /// Tamaño máximo de un proyecto.
 const MAX_BYTES: u64 = 16 << 20;
@@ -54,6 +54,14 @@ pub fn from_json(s: &str) -> Result<Document, Msg> {
         ));
     }
     let mut doc: Document = serde_json::from_str(s).map_err(bad)?;
+    if head.schema_version < 2 {
+        // La caja era obligatoria: se conserva solo si alguien la había ajustado.
+        doc.view.space = if doc.view.bounds == Bounds::default() {
+            SpaceMode::Open
+        } else {
+            SpaceMode::Box
+        };
+    }
     doc.validate()?;
     Ok(doc)
 }

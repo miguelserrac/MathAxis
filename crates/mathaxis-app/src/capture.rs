@@ -2,6 +2,7 @@
 
 use crate::{
     engine::Engine,
+    plane::Map,
     stage,
     theme::{self, Tokens},
 };
@@ -23,6 +24,8 @@ pub struct Shot {
     pub scale: f32,
     pub dark: bool,
     pub transparent: bool,
+    /// Encuadra todo lo visible antes de dibujar.
+    pub fit: bool,
 }
 
 pub const MAX_SIDE: u32 = 8192;
@@ -57,6 +60,13 @@ pub fn shoot(
         vec2(shot.size[0] as f32, shot.size[1] as f32),
     );
     let t = Tokens::get(shot.dark);
+    let framed;
+    let doc = if shot.fit {
+        framed = fitted(&mut engine, doc, rect);
+        &framed
+    } else {
+        doc
+    };
     let mut image: Option<TextureId> = None;
     let mut out = None;
     // El primer pase carga las fuentes; el segundo ya mide bien los textos.
@@ -112,6 +122,7 @@ pub fn shoot(
                     &t,
                     bg,
                     &mut None,
+                    0.0,
                     &mut register,
                 );
             }
@@ -172,6 +183,19 @@ pub fn shoot(
     Ok(Image::from_premultiplied(w, h, rgba))
 }
 
+/// El documento con la vista encuadrada para una imagen.
+fn fitted(e: &mut Engine, doc: &Document, rect: Rect) -> Document {
+    e.update(doc);
+    let (flat, solid) = stage::split(rect, doc.view.mode);
+    let size = |r: Rect| [f64::from(r.width()), f64::from(r.height())];
+    let plane = flat.map(|r| (size(r), Map::new(r, &doc.view.plane).window(1.0)));
+    let mut out = doc.clone();
+    if let Some(v) = e.fit(doc, plane, solid.map(size), None) {
+        out.view = v;
+    }
+    out
+}
+
 /// `--captura proyecto.mathaxis salida.png`.
 pub fn command(project: &std::path::Path, png: &std::path::Path) -> Result<(), String> {
     let doc = mathaxis_core::project::load(project).map_err(|e| e.to_string())?;
@@ -181,6 +205,7 @@ pub fn command(project: &std::path::Path, png: &std::path::Path) -> Result<(), S
         scale: 1.0,
         dark: true,
         transparent: false,
+        fit: false,
     };
     let img = shoot(&device, &queue, &doc, &Default::default(), &shot)?;
     mathaxis_core::project::write_atomic(png, &img.png()?).map_err(|e| e.to_string())

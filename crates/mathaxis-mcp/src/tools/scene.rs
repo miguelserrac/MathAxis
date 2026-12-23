@@ -6,6 +6,7 @@ use mathaxis_core::{
     Command,
 };
 use serde_json::json;
+use std::collections::BTreeMap;
 
 pub fn tools() -> Vec<Tool> {
     vec![
@@ -162,10 +163,22 @@ struct StylePatch {
     progress: Option<f32>,
     /// Show a linear transformation as the three steps of its SVD.
     svd_steps: Option<bool>,
+    /// Limits that cut the object, as {"x": [min, max]}: x, y, z or the names of its
+    /// parameters. null removes one.
+    domain: Option<BTreeMap<String, Option<[f64; 2]>>>,
 }
 
 impl StylePatch {
-    fn apply(&self, s: &mut Style) {
+    fn apply(&self, s: &mut Style) -> Result<(), String> {
+        for (k, r) in self.domain.iter().flatten() {
+            match r {
+                Some(r) if !(r[0].is_finite() && r[1].is_finite() && r[0] < r[1]) => {
+                    return Err(format!("domain.{k} must be [min, max] with min < max."))
+                }
+                Some(r) => s.domain.insert(k.clone(), *r),
+                None => s.domain.remove(k),
+            };
+        }
         macro_rules! set {
             ($($from:ident => $to:ident),*) => { $(if let Some(x) = self.$from { s.$to = x; })* };
         }
@@ -188,6 +201,7 @@ impl StylePatch {
                 FillArg::Translucent => Fill::Translucent,
             };
         }
+        Ok(())
     }
 }
 
@@ -366,6 +380,9 @@ fn add(c: &Ctx, a: AddArgs) -> Res {
         color: a.color,
         parameters: a.create_parameters,
     };
+    if let Some(p) = &a.style {
+        p.apply(&mut Style::default())?;
+    }
     let (doc, ids, made) = {
         let mut s = c.hub.session.lock();
         check_folder(s.doc(), o.folder.as_deref())?;
@@ -384,7 +401,8 @@ fn add(c: &Ctx, a: AddArgs) -> Res {
             }
             if let Some(p) = &a.style {
                 for r in d.expressions.iter_mut().filter(|r| ids.contains(&r.id)) {
-                    p.apply(&mut r.style);
+                    // Ya se ha comprobado antes de añadir nada.
+                    let _ = p.apply(&mut r.style);
                     r.style.sanitize();
                 }
             }
@@ -433,7 +451,7 @@ fn update(c: &Ctx, a: UpdateArgs) -> Res {
         }
         if let Some(p) = &a.style {
             let mut style = row.style.clone();
-            p.apply(&mut style);
+            p.apply(&mut style)?;
             list.push(Command::SetStyle {
                 id: a.id.clone(),
                 style,

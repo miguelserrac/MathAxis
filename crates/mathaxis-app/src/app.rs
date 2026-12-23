@@ -2,7 +2,7 @@
 
 use crate::{
     actions::{self, BottomTab, Cmd, Side},
-    dialogs::Dialog,
+    dialogs::{Dialog, ImageDraft},
     dynamics::Source,
     engine::{Engine, Play},
     export,
@@ -19,8 +19,8 @@ use crate::{
 use egui::{Context, ViewportCommand};
 use mathaxis_core::{
     document::{
-        Animation, ClipPlane, Coords, Document, RowType, SimView, Simulation, View, ViewMode,
-        MAX_CLIPS,
+        Animation, ClipPlane, Coords, Document, RowType, SimView, Simulation, SpaceMode, View,
+        ViewMode, MAX_CLIPS,
     },
     examples,
     model::{Kind, SurfaceForm},
@@ -741,6 +741,7 @@ impl App {
                 Some(Kind::Surface(s)) if s.form == SurfaceForm::Z => None,
                 _ => Some(S::WhySurface),
             },
+            Cmd::FitRow if self.selected.is_none() => Some(S::WhySelect),
             Cmd::Cut3 if self.doc.view.clip_planes.len() >= MAX_CLIPS => Some(S::WhyClips),
             Cmd::Animate => match kind {
                 Some(Kind::Field(_) | Kind::Param(..) | Kind::Ode(_) | Kind::Map { .. }) => None,
@@ -911,6 +912,22 @@ impl App {
             }
             Cmd::Coords(k) => self.view(|v| v.coords = k),
             Cmd::Fit => self.viewer.fit = true,
+            Cmd::FitRow => {
+                self.viewer.fit = true;
+                self.viewer.only = self.selected.clone();
+            }
+            Cmd::Space(m) => {
+                let fit = m == SpaceMode::Box && self.doc.view.space != m;
+                self.view(|v| v.space = m);
+                // Una caja nueva se ajusta a lo que hay.
+                self.viewer.fit |= fit;
+            }
+            Cmd::Enlarge => {
+                let doc = self.doc.clone();
+                if let Some(b) = self.engine.overflow(&doc) {
+                    self.view(|v| v.bounds = b);
+                }
+            }
             Cmd::Side(s) => self.look_from(s),
             Cmd::Levels => {
                 if let Some(id) = self.selected.clone() {
@@ -994,12 +1011,12 @@ impl App {
             Cmd::Mesh(f) => {
                 if let Some(i) = self.exportable() {
                     let d = export::MeshDraft::new(self.doc.expressions[i].id.clone(), f);
-                    self.dialog = Some(Dialog::Mesh(d));
+                    self.dialog = Some(Dialog::Mesh(Box::new(d)));
                 }
             }
-            Cmd::Image => self.dialog = Some(Dialog::Image(2, false)),
+            Cmd::Image => self.dialog = Some(Dialog::Image(ImageDraft::default())),
             Cmd::CopyImage => {
-                let job = self.image_job(self.viewer.shot(2.0, self.settings.dark, false));
+                let job = self.image_job(self.viewer.shot(2.0, self.settings.dark, false, false));
                 self.spawn(move || {
                     Some(match job() {
                         Ok(i) => Event::Pixels(egui::ColorImage::from_rgba_unmultiplied(

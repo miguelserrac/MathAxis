@@ -8,7 +8,7 @@ use crate::{
     capture::{self, shoot},
     engine::{exportable, Engine, Play},
     export::{build, encode, MeshOptions, Solid},
-    pieces::{value, Values, Window},
+    pieces::{value, Values},
     plane::Map,
     stage,
 };
@@ -54,12 +54,13 @@ impl Host for Remote {
             scale: s.scale,
             dark: s.dark.unwrap_or(dark),
             transparent: s.transparent,
+            fit: s.fit,
         };
         let img = shoot(&d, &q, doc, &play, &shot)?;
         Ok((img.png()?, [img.width, img.height]))
     }
 
-    fn fit(&self, doc: &Document) -> Option<View> {
+    fn fit(&self, doc: &Document, rows: Option<&[usize]>) -> Option<View> {
         let size = self.0.lock().size;
         let mut e = Engine::new(Arc::new(|| {}), true);
         e.update(doc);
@@ -69,13 +70,8 @@ impl Host for Remote {
             let w = Map::new(r, &doc.view.plane).window(1.0);
             ([f64::from(r.width()), f64::from(r.height())], w)
         });
-        let range = doc.view.bounds.axes();
-        let space = solid.map(|_| Window {
-            range,
-            px: range.map(|r| (r[1] - r[0]) / 600.0),
-            solid: true,
-        });
-        e.fit(doc, plane, space)
+        let space = solid.map(|r| [f64::from(r.width()), f64::from(r.height())]);
+        e.fit(doc, plane, space, rows)
     }
 
     fn mesh(
@@ -89,6 +85,11 @@ impl Host for Remote {
         if let Some(e) = m.rows.get(row).and_then(|r| r.error.as_ref()) {
             return Err(en(e.msg.clone()));
         }
+        let own = doc
+            .expressions
+            .get(row)
+            .map(|r| r.style.domain.clone())
+            .unwrap_or_default();
         let kind = m
             .rows
             .get(row)
@@ -103,8 +104,10 @@ impl Host for Remote {
                 MeshSolid::Base => Solid::Base,
             },
             thickness: r.thickness,
+            // Como en la primera versión, la zona de referencia por defecto.
+            region: Some(r.region.unwrap_or(doc.view.bounds.axes())),
         };
-        let p = build(&kind, doc, &values(doc), &o, ctl).map_err(en)?;
+        let p = build(&kind, &own, doc, &values(doc), &o, ctl).map_err(en)?;
         let f = match r.format {
             host::MeshFormat::StlBinary => MeshFormat::StlBinary,
             host::MeshFormat::StlAscii => MeshFormat::StlAscii,
@@ -115,6 +118,7 @@ impl Host for Remote {
             triangles: p.mesh.triangles.len(),
             size: p.mesh.extent().map(|r| r[1] - r[0]),
             watertight: p.mesh.is_watertight(),
+            region: p.region,
         })
     }
 

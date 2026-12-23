@@ -187,3 +187,50 @@ pub fn sample(b: &Bound, dim: usize, lo: f64, hi: f64, n: usize, m: &Metric) -> 
     flush(&mut line, &mut out);
     out
 }
+
+/// Tramos de unas líneas que quedan dentro de la caja `b`.
+pub fn clip_box(lines: Vec<Vec<[f64; 3]>>, b: &[[f64; 2]; 3]) -> Vec<Vec<[f64; 3]>> {
+    let mut out = Vec::new();
+    for l in lines {
+        let mut run: Vec<[f64; 3]> = Vec::new();
+        for w in l.windows(2) {
+            let (mut lo, mut hi) = (0.0f64, 1.0f64);
+            for k in 0..3 {
+                let (p, d) = (w[0][k], w[1][k] - w[0][k]);
+                if d == 0.0 {
+                    if p < b[k][0] || p > b[k][1] {
+                        lo = 2.0;
+                    }
+                    continue;
+                }
+                let (s, t) = ((b[k][0] - p) / d, (b[k][1] - p) / d);
+                (lo, hi) = (lo.max(s.min(t)), hi.min(s.max(t)));
+            }
+            if lo > hi {
+                if run.len() > 1 {
+                    out.push(std::mem::take(&mut run));
+                }
+                run.clear();
+                continue;
+            }
+            let at = |t: f64| std::array::from_fn(|k| w[0][k] + (w[1][k] - w[0][k]) * t);
+            if lo > 0.0 {
+                if run.len() > 1 {
+                    out.push(std::mem::take(&mut run));
+                }
+                run.clear();
+            }
+            if run.is_empty() {
+                run.push(at(lo));
+            }
+            run.push(at(hi));
+            if hi < 1.0 {
+                out.push(std::mem::take(&mut run));
+            }
+        }
+        if run.len() > 1 {
+            out.push(run);
+        }
+    }
+    out
+}

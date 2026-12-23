@@ -173,6 +173,7 @@ pub fn pin(p: &Painter, at: egui::Pos2, s: &str, t: &Tokens) {
 
 /// Prepara la imagen del espacio y dibuja encima los textos.
 ///
+/// `raise` levanta el indicador de orientación sobre los controles.
 /// `register` entrega la textura del renderizador a egui. `last` identifica la
 /// imagen anterior: si no cambia nada, no se vuelve a dibujar.
 pub fn paint_space(
@@ -185,6 +186,7 @@ pub fn paint_space(
     t: &Tokens,
     background: bool,
     last: &mut Option<u64>,
+    raise: f32,
     register: &mut dyn FnMut(&Renderer, bool) -> TextureId,
 ) -> Eye {
     let k = f64::from(p.pixels_per_point());
@@ -197,6 +199,9 @@ pub fn paint_space(
         r.finish(&s.scene);
         // Lo que no se pudo compilar se rehace con su malla.
         s = e.space(doc, size, t, &|key| r.failed(key));
+    }
+    if s.more {
+        p.ctx().request_repaint();
     }
     let now = crate::worker::key(|h| {
         h.add(s.scene.key()).debug(&(size, k, q));
@@ -219,7 +224,10 @@ pub fn paint_space(
             .project(w)
             .map(|q| rect.min + vec2((q[0] / k) as f32, (q[1] / k) as f32))
     };
-    for g in &s.tags {
+    let mut taken: Vec<Rect> = Vec::new();
+    // Los nombres de los ejes tienen prioridad sobre sus marcas.
+    let (first, rest): (Vec<_>, Vec<_>) = s.tags.iter().partition(|g| g.axis);
+    for g in first.into_iter().chain(rest) {
         let Some(a) = at(g.at) else { continue };
         let a = a + vec2(g.shift[0], g.shift[1]);
         let f = if g.axis {
@@ -229,10 +237,20 @@ pub fn paint_space(
         };
         let gal = p.layout_no_wrap(g.text.clone(), f, g.color);
         let r = Align2::CENTER_CENTER.anchor_size(a, gal.size());
+        // Sin caja, las marcas de dos ejes pueden caer en el mismo sitio.
+        if s.eye.open {
+            if taken.iter().any(|q| q.expand(2.0).intersects(r)) {
+                continue;
+            }
+            taken.push(r);
+        }
         if !g.axis {
             p.rect_filled(r.expand2(vec2(2.0, 0.0)), 2, t.canvas.gamma_multiply(0.6));
         }
         p.galley(r.min, gal, g.color);
+    }
+    if s.eye.open && doc.view.axes {
+        compass(&p, rect, &s.eye, raise, t);
     }
     legend(&p, rect, doc, e, t, Vec2::ZERO, &[]);
     for q in doc.view.pins.iter().filter(|q| !q.flat) {
@@ -241,6 +259,40 @@ pub fn paint_space(
         }
     }
     s.eye
+}
+
+/// Orientación de los ejes, en la esquina inferior derecha.
+fn compass(p: &Painter, rect: Rect, eye: &Eye, raise: f32, t: &Tokens) {
+    if rect.width() < 160.0 || rect.height() < 160.0 {
+        return;
+    }
+    let c = rect.right_bottom() - vec2(40.0, 40.0 + raise);
+    p.circle_filled(c, 33.0, t.panel.gamma_multiply(0.55));
+    // De atrás hacia delante: `(profundidad, eje, sentido)`.
+    let mut ends: Vec<(f64, usize, f64)> = (0..3)
+        .flat_map(|k| [1.0, -1.0].map(|s| (s * eye.forward[k], k, s)))
+        .collect();
+    ends.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (depth, k, s) in ends {
+        let d = vec2((s * eye.right[k]) as f32, (-s * eye.up[k]) as f32);
+        let a = c + d * 23.0;
+        let dim = if depth > 0.0 { 0.55 } else { 1.0 };
+        if s < 0.0 {
+            p.circle_filled(a, 2.5, t.muted.gamma_multiply(dim));
+            continue;
+        }
+        let color = t.text2.gamma_multiply(dim);
+        p.line_segment([c, a], Stroke::new(1.5, color));
+        p.circle_filled(a, 7.5, t.panel);
+        p.circle_stroke(a, 7.5, Stroke::new(1.0, color));
+        p.text(
+            a + vec2(0.0, -0.5),
+            Align2::CENTER_CENTER,
+            ["𝑥", "𝑦", "𝑧"][k],
+            FontId::new(11.0, theme::math()),
+            t.text.gamma_multiply(dim),
+        );
+    }
 }
 
 /// Punto en el sistema de coordenadas elegido.

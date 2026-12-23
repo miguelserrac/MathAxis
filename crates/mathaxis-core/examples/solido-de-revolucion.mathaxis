@@ -1,7 +1,7 @@
 {
   "schema": "mathaxis.project",
-  "schema_version": 1,
-  "app_version": "0.1.0",
+  "schema_version": 2,
+  "app_version": "0.2.0",
   "title": "Sólido de revolución",
   "expressions": [
     {
@@ -49,7 +49,17 @@
         2.5
       ]
     },
-    "equal": true
+    "equal": true,
+    "camera": {
+      "yaw": -52,
+      "pitch": 27,
+      "distance": 4.6,
+      "target": [
+        0,
+        0,
+        0
+      ]
+    }
   },
   "simulations": []
 }

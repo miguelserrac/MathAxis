@@ -9,6 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -80,6 +81,26 @@ pub struct Style {
     pub progress: f32,
     /// La transformación se muestra como los tres pasos de la SVD.
     pub svd: bool,
+    /// Intervalo elegido para cada coordenada o parámetro del objeto. Recorta
+    /// con un borde nítido; lo que falta es libre.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub domain: BTreeMap<String, [f64; 2]>,
+}
+
+impl Style {
+    /// Intervalo elegido para `x`, `y` y `z`; lo libre llega a ±∞.
+    pub fn limits(&self) -> [[f64; 2]; 3] {
+        ["x", "y", "z"].map(|n| {
+            self.domain
+                .get(n)
+                .copied()
+                .unwrap_or([f64::NEG_INFINITY, f64::INFINITY])
+        })
+    }
+
+    pub fn is_limited(&self) -> bool {
+        ["x", "y", "z"].iter().any(|n| self.domain.contains_key(*n))
+    }
 }
 
 impl Default for Style {
@@ -101,6 +122,7 @@ impl Default for Style {
             label: true,
             progress: 1.0,
             svd: false,
+            domain: BTreeMap::new(),
         }
     }
 }
@@ -121,6 +143,9 @@ impl Style {
         self.contour_count = self.contour_count.clamp(1, 60);
         self.density = self.density.clamp(3, 40);
         self.progress = fix(self.progress, 0.0, 1.0, 1.0);
+        // Un intervalo vacío no significa nada.
+        self.domain
+            .retain(|_, r| r[0].is_finite() && r[1].is_finite() && r[0] < r[1]);
     }
 }
 
@@ -264,6 +289,18 @@ pub enum ViewMode {
     Split,
 }
 
+/// Qué delimita lo que se dibuja en el espacio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpaceMode {
+    /// Nada: los objetos finitos se ven enteros y los infinitos siguen a la vista.
+    /// Los límites solo fijan la escala de referencia de la cámara.
+    #[default]
+    Open,
+    /// Una caja con límites que recorta todo lo que sobresale.
+    Box,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Camera {
@@ -377,6 +414,7 @@ pub struct Pin {
 #[serde(default)]
 pub struct View {
     pub mode: ViewMode,
+    pub space: SpaceMode,
     pub camera: Camera,
     pub bounds: Bounds,
     pub plane: Plane2,
@@ -401,6 +439,7 @@ impl Default for View {
     fn default() -> Self {
         Self {
             mode: ViewMode::D3,
+            space: SpaceMode::Open,
             camera: Camera::default(),
             bounds: Bounds::default(),
             plane: Plane2::default(),
@@ -440,7 +479,7 @@ impl View {
             return Err(S::BadView.into());
         }
         for r in self.bounds.axes() {
-            let ok = r[0].is_finite() && r[1].is_finite() && r[1] > r[0] && r[1] - r[0] < 1e9;
+            let ok = r[0].is_finite() && r[1].is_finite() && r[1] > r[0] && r[1] - r[0] < 1e12;
             if !ok {
                 return Err(S::BadBounds.into());
             }
@@ -1234,6 +1273,7 @@ impl Session {
                 && a.expressions == b.expressions
                 && a.parameters == b.parameters
                 && a.simulations == b.simulations
+                && a.view.space == b.view.space
                 && a.view.bounds == b.view.bounds
                 && a.view.clip_planes == b.view.clip_planes
                 && a.view.mode == b.view.mode

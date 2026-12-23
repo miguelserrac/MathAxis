@@ -1,7 +1,7 @@
 {
   "schema": "mathaxis.project",
-  "schema_version": 1,
-  "app_version": "0.1.0",
+  "schema_version": 2,
+  "app_version": "0.2.0",
   "title": "Plano tangente",
   "expressions": [
     {
@@ -17,7 +17,18 @@
       "input": "f(x,y) = a sin(x) cos(y)",
       "visible": true,
       "color": "#F57C24",
-      "style": {}
+      "style": {
+        "domain": {
+          "x": [
+            -4,
+            4
+          ],
+          "y": [
+            -4,
+            4
+          ]
+        }
+      }
     },
     {
       "id": "e3",
@@ -26,7 +37,17 @@
       "color": "#5AA9E6",
       "style": {
         "fill": "translucent",
-        "opacity": 0.55
+        "opacity": 0.55,
+        "domain": {
+          "x": [
+            -4,
+            4
+          ],
+          "y": [
+            -4,
+            4
+          ]
+        }
       }
     },
     {
@@ -70,16 +91,26 @@
     "mode": "3d",
     "bounds": {
       "x": [
-        -4,
-        4
+        -5,
+        5
       ],
       "y": [
-        -4,
-        4
+        -5,
+        5
       ],
       "z": [
-        -3,
-        3
+        -5,
+        5
+      ]
+    },
+    "camera": {
+      "yaw": 125,
+      "pitch": 28,
+      "distance": 4.2,
+      "target": [
+        0,
+        0,
+        0.09035
       ]
     }
   },

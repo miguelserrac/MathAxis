@@ -8,4 +8,4 @@ pub mod wgsl;
 
 pub use camera::Eye;
 pub use gpu::{Quality, Renderer};
-pub use scene::{Item, Scene, Shader, Shape};
+pub use scene::{Item, Place, Scene, Shader, Shape};

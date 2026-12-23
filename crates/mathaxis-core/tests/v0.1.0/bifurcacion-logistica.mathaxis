@@ -1,0 +1,67 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Bifurcación logística",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "map: x -> r x (1 - x)",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e2",
+      "input": "x(0) = 0.4",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "Cada columna muestra los valores que visita el mapa para ese r.",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {},
+      "type": "note"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "r",
+      "value": 3.2,
+      "min": 0,
+      "max": 4,
+      "step": 0.001,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "2d",
+    "plane": {
+      "center": [
+        3.2,
+        0.5
+      ],
+      "width": 1.8,
+      "stretch": 1.05
+    }
+  },
+  "simulations": [
+    {
+      "system": "map x",
+      "duration": 60,
+      "view": "bifurcation",
+      "study": {
+        "param": "r",
+        "from": 2.4,
+        "to": 4,
+        "count": 1600,
+        "transient": 400,
+        "keep": 220
+      }
+    }
+  ]
+}

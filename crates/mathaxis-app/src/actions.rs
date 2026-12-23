@@ -4,7 +4,7 @@
 use crate::{icons::Icon, tools::Tool};
 use egui::{Key, KeyboardShortcut, Modifiers};
 use mathaxis_core::{
-    document::{Coords, Method, SimView, ViewMode},
+    document::{Coords, Method, SimView, SpaceMode, ViewMode},
     S,
 };
 use std::path::PathBuf;
@@ -83,6 +83,11 @@ pub enum Cmd {
     Column,
     Coords(Coords),
     Fit,
+    /// Encuadra solo la fila seleccionada.
+    FitRow,
+    Space(SpaceMode),
+    /// Amplía la caja hasta que quepa lo que ahora recorta.
+    Enlarge,
     Side(Side),
     Levels,
     Cut3,
@@ -141,6 +146,8 @@ pub fn global() -> Vec<(KeyboardShortcut, Cmd)> {
 /// Atajos del visor: solo cuando no se está escribiendo.
 pub fn viewer() -> Vec<(KeyboardShortcut, Cmd)> {
     vec![
+        // Primero la combinación con Mayús: la otra también la aceptaría.
+        (key(Modifiers::SHIFT, Key::F), Cmd::FitRow),
         (key(NONE, Key::F), Cmd::Fit),
         (key(NONE, Key::Space), Cmd::Play),
         (key(NONE, Key::Delete), Cmd::Delete),
@@ -189,7 +196,8 @@ impl Cmd {
             Cmd::Language => I::Text,
             Cmd::ZoomIn => I::Plus,
             Cmd::ZoomOut => I::Minus,
-            Cmd::ZoomReset | Cmd::FullScreen | Cmd::Fit | Cmd::Side(_) => I::Fit,
+            Cmd::ZoomReset | Cmd::FullScreen | Cmd::Fit | Cmd::FitRow | Cmd::Side(_) => I::Fit,
+            Cmd::Enlarge | Cmd::Space(_) => I::Cube,
             Cmd::Syntax | Cmd::About => I::Help,
             Cmd::Shortcuts | Cmd::Palette | Cmd::Mcp => I::Command,
             Cmd::NewRow => I::Curve,
@@ -278,6 +286,10 @@ impl Cmd {
             Cmd::Coords(Coords::Cylindrical) => S::Cylindrical,
             Cmd::Coords(Coords::Spherical) => S::Spherical,
             Cmd::Fit => S::Fit,
+            Cmd::FitRow => S::FitRow,
+            Cmd::Space(SpaceMode::Open) => S::OpenSpace,
+            Cmd::Space(SpaceMode::Box) => S::BoxSpace,
+            Cmd::Enlarge => S::EnlargeBox,
             Cmd::Side(Side::Iso) => S::SideIso,
             Cmd::Side(Side::Xy) => S::SideXy,
             Cmd::Side(Side::Xz) => S::SideXz,

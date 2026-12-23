@@ -12,7 +12,7 @@ use crate::{
 use egui::Color32;
 use mathaxis_core::{
     calculus,
-    document::{Document, Fill, Mechanism, Row, SimView, Simulation, Style},
+    document::{Document, Fill, Mechanism, Row, SimView, Simulation, SpaceMode, Style, View},
     expr::Expr,
     model::{calc_view, Calc, Curve, Dom, Kind, Model, Surface, SurfaceForm},
     program::eval_const,
@@ -31,7 +31,7 @@ use mathaxis_numeric::{
     Control,
 };
 use mathaxis_render::{
-    scene::{mesh_shape, Look},
+    scene::{mesh_shape, Look, Place},
     Eye, Item, Scene, Shader, Shape,
 };
 use std::{
@@ -42,8 +42,10 @@ use std::{
 
 mod extent;
 mod trace;
+mod zone;
 
 pub use trace::Hit;
+pub use zone::{is_deep, seen, solid_body, Own, Range3, Zone, FIELD};
 
 type Res<T> = Result<T, Msg>;
 
@@ -51,7 +53,6 @@ type Res<T> = Result<T, Msg>;
 pub struct Solid {
     pub program: Option<SurfaceProgram>,
     pub shader: Option<Arc<Shader>>,
-    form: Option<SurfaceForm>,
 }
 
 /// Reproducción de una trayectoria.
@@ -71,20 +72,44 @@ pub struct Engine {
     answers: Jobs<Option<Res<Answer>>>,
     flats: Jobs<Res<Vec<Piece>>>,
     solids: Jobs<Res<Solid>>,
-    meshes: Jobs<Option<Shape>>,
+    meshes: Jobs<Option<(Shape, Place)>>,
     /// Mallas para encontrar el punto bajo el cursor.
     traces: Jobs<Option<Mesh>>,
+    /// Marcas de los ejes: tapada o no, turno en que se miró y para qué vista.
+    covered: HashMap<[u64; 3], (bool, u64, u64)>,
+    turn: u64,
     runs: Jobs<Res<Run>>,
     portraits: Jobs<Res<Portrait>>,
     features: Jobs<Vec<Mark>>,
-    /// Piezas ya convertidas, por la dirección de sus datos.
-    converted: HashMap<String, (usize, u64, Vec<Shape>, Vec<Tag>)>,
+    /// Lo que ocupa cada superficie o conjunto por sí mismo.
+    bodies: Jobs<Res<zone::Body>>,
+    heights: Jobs<Option<[f64; 2]>>,
+    domains: Jobs<[[f64; 2]; 2]>,
+    /// Piezas ya convertidas, con la clave de lo que las determina.
+    converted: HashMap<String, Converted>,
+    /// Trayectorias en el espacio de cada sistema.
+    orbits: HashMap<String, (u64, Arc<Vec<Piece>>)>,
+    /// Zona de cada campo en el último dibujo del espacio.
+    zones: HashMap<String, Range3>,
+    /// Región que se muestra mientras se prepara una exportación.
+    pub region: Option<Range3>,
     flows: HashMap<String, (u64, Flow, f64)>,
     patience: Duration,
 }
 
+/// Geometría de una fila en sus propias coordenadas.
+struct Converted {
+    key: u64,
+    place: Place,
+    /// Con los objetos infinitos, la parte finita va aparte.
+    shapes: Vec<(Shape, bool)>,
+    tags: Vec<Tag>,
+}
+
 /// Escena del espacio con sus textos.
 pub struct Space {
+    /// Quedan marcas por comprobar: hace falta otro fotograma.
+    pub more: bool,
     pub scene: Scene,
     pub tags: Vec<Tag>,
     pub eye: Eye,
@@ -104,10 +129,18 @@ impl Engine {
             solids: Jobs::new(notify.clone(), sync),
             meshes: Jobs::new(notify.clone(), sync),
             traces: Jobs::new(notify.clone(), sync),
+            covered: HashMap::new(),
+            turn: 0,
             runs: Jobs::new(notify.clone(), sync),
             portraits: Jobs::new(notify.clone(), sync),
-            features: Jobs::new(notify, sync),
+            features: Jobs::new(notify.clone(), sync),
+            bodies: Jobs::new(notify.clone(), sync),
+            heights: Jobs::new(notify.clone(), sync),
+            domains: Jobs::new(notify, sync),
             converted: HashMap::new(),
+            zones: HashMap::new(),
+            orbits: HashMap::new(),
+            region: None,
             flows: HashMap::new(),
             patience: Duration::ZERO,
         }
@@ -158,6 +191,10 @@ impl Engine {
         self.converted
             .retain(|k, _| live.contains(k.split('|').next().unwrap_or("")));
         self.flows.retain(|k, _| live.contains(k.as_str()));
+        self.zones.retain(|k, _| live.contains(k.as_str()));
+        if self.orbits.len() > 8 {
+            self.orbits.clear();
+        }
     }
 
     /// Empieza un fotograma: olvida los cálculos que nadie pidió en el anterior.
@@ -173,6 +210,9 @@ impl Engine {
         self.traces.sweep();
         self.runs.sweep();
         self.features.sweep();
+        self.bodies.sweep();
+        self.heights.sweep();
+        self.domains.sweep();
     }
 
     pub fn is_sync(&self) -> bool {
@@ -188,6 +228,9 @@ impl Engine {
             + self.runs.busy()
             + self.portraits.busy()
             + self.features.busy()
+            + self.bodies.busy()
+            + self.heights.busy()
+            + self.domains.busy()
     }
 
     /// Clave de una fila con los valores de los parámetros que usa.
@@ -203,6 +246,23 @@ impl Engine {
                 k.num(self.values.get("t").copied().unwrap_or(0.0));
             }
         })
+    }
+
+    /// Identifica lo que dibuja una fila: cambia con su texto y sus parámetros.
+    pub fn content(&self, i: usize) -> u64 {
+        if i < self.kinds.len() {
+            self.row_key(i)
+        } else {
+            0
+        }
+    }
+
+    /// Filas que se encuadran con la `i`: todas las de su sistema.
+    pub fn companions(&self, i: usize) -> Vec<usize> {
+        match self.model.rows.get(i).map(|r| &r.kind) {
+            Some(Kind::Ode(k) | Kind::Init(k)) => self.model.systems[*k].rows.clone(),
+            _ => vec![i],
+        }
     }
 
     fn row_uses(&self, i: usize) -> Vec<String> {
@@ -379,6 +439,7 @@ impl Engine {
                 s.projected,
             ));
             k.add((s.grid, s.label, s.svd)).num(s.progress.into());
+            k.debug(&s.domain);
         });
         let id = format!("{}{}", row.id, if w.solid { "|3" } else { "|2" });
         let (kind, style) = (self.model.rows[i].kind.clone(), row.style.clone());
@@ -610,50 +671,58 @@ impl Engine {
                     Ok(Solid {
                         shader: Shader::surface(&p).ok().map(Arc::new),
                         program: Some(p),
-                        form: Some(s.form),
                     })
                 }
                 Kind::Implicit { f, only, .. } => Ok(Solid {
                     shader: Shader::implicit(f, only).ok().map(Arc::new),
                     program: None,
-                    form: None,
                 }),
                 _ => Ok(Solid {
                     shader: None,
                     program: None,
-                    form: None,
                 }),
             })
     }
 
     fn look(
-        &self,
-        row: &Row,
+        &mut self,
+        doc: &Document,
+        i: usize,
         dom: Option<[[f64; 2]; 2]>,
         solid: &Solid,
-        doc: &Document,
+        eye: &Eye,
         dark: bool,
     ) -> Look {
+        let row = &doc.expressions[i];
         let s: &Style = &row.style;
-        let b = doc.view.bounds.axes();
+        let heights = if s.by_height || s.contours {
+            self.heights(doc, i, eye)
+        } else {
+            [0.0, 1.0]
+        };
+        // Separación de la malla en cada eje; sin caja depende del zoom.
+        let range = eye.around(1.0);
         let mesh = match (s.grid || s.fill == Fill::Mesh, dom) {
             (false, _) => [0.0, 0.0],
             (true, Some(d)) => std::array::from_fn(|k| {
-                let r = (d[k][1] - d[k][0]).abs();
                 // Las formas con ángulos dividen la vuelta en partes iguales.
-                if solid.form == Some(SurfaceForm::Z) {
-                    ticks::nice_step(r, 10.0) as f32
-                } else {
-                    (r / 16.0) as f32
+                let axis = solid.program.as_ref().map(|p| &p.dom[k]);
+                match axis {
+                    Some(Dom::Axis(k)) => {
+                        let r = range[*k];
+                        ticks::nice_step(r[1] - r[0], 10.0) as f32
+                    }
+                    Some(Dom::Radius) => ticks::nice_step(range[0][1] - range[0][0], 10.0) as f32,
+                    _ => ((d[k][1] - d[k][0]).abs() / 16.0) as f32,
                 }
             }),
             (true, None) => {
-                let r = b.iter().map(|r| r[1] - r[0]).fold(0.0, f64::max);
+                let r = range.iter().map(|r| r[1] - r[0]).fold(0.0, f64::max);
                 [ticks::nice_step(r, 10.0) as f32; 2]
             }
         };
         let level = if s.contours {
-            pieces::level_step(b[2][0], b[2][1], s.contour_count) as f32
+            pieces::level_step(heights[0], heights[1], s.contour_count) as f32
         } else {
             0.0
         };
@@ -665,7 +734,50 @@ impl Engine {
             by_height: s.by_height,
             mesh,
             levels: [level, 0.0],
+            heights: heights.map(|x| x as f32),
         }
+    }
+
+    /// Convierte unas piezas y guarda el resultado mientras valga.
+    fn convert(
+        &mut self,
+        id: &str,
+        content: u64,
+        list: &[Piece],
+        row: &Row,
+        eye: &Eye,
+        dark: bool,
+    ) -> &Converted {
+        let key = key(|k| {
+            k.add((content, dark))
+                .add(&row.color)
+                .debug(&row.style.dash);
+            k.num(row.style.width.into());
+        });
+        let cached = self
+            .converted
+            .get(id)
+            .is_some_and(|c| c.key == key && c.place.suits(eye));
+        if !cached {
+            let place = Place::of(eye);
+            let own = hex(&row.color);
+            let mut shapes = Vec::new();
+            let mut tags = Vec::new();
+            for whole in [false, true] {
+                let part: Vec<&Piece> = list.iter().filter(|p| p.whole == whole).collect();
+                let (s, t) = space::shapes(&part, own, &row.style, dark, &|p| place.local(p));
+                shapes.extend(s.into_iter().map(|s| (s, whole)));
+                tags.extend(t);
+            }
+            let c = Converted {
+                key,
+                place,
+                shapes,
+                tags,
+            };
+            self.converted.insert(id.to_owned(), c);
+        }
+        &self.converted[id]
     }
 
     /// Escena completa para una imagen de `size` píxeles.
@@ -677,53 +789,50 @@ impl Engine {
         failed: &dyn Fn(u64) -> bool,
     ) -> Space {
         let view = &doc.view;
-        let eye = Eye::new(&view.camera, &view.bounds, view.equal, size);
+        let eye = eye_of(view, size);
         let dark = t.is_dark();
-        let b = view.bounds.axes();
-        let (segs, mut tags) = space::frame(&eye, view, t);
+        let here = Place::of(&eye);
+        let (segs, mut tags, floor) = if eye.open {
+            space::scenery(&eye, view, t)
+        } else {
+            let (s, t) = space::frame(&eye, view, t);
+            (s, t, None)
+        };
         let names = self.space_axes(doc);
-        for (k, tag) in tags.iter_mut().filter(|t| t.axis).enumerate() {
-            if let Some(n) = names.get(k).filter(|n| !n.is_empty()) {
-                // Los ejes que no se etiquetan de canto no están en la lista.
-                if tag.text == ["𝑥", "𝑦", "𝑧"][k.min(2)] {
-                    tag.text.clone_from(n);
-                }
+        for tag in tags.iter_mut().filter(|t| t.axis) {
+            let k = ["𝑥", "𝑦", "𝑧"].iter().position(|n| *n == tag.text);
+            if let Some(n) = k.and_then(|k| names.get(k)).filter(|n| !n.is_empty()) {
+                tag.text.clone_from(n);
             }
         }
-        let mut items = vec![Item {
-            id: String::new(),
-            shape: Shape::Lines(Arc::new(segs)),
-        }];
-        for c in view.clip_planes.iter().filter(|c| c.enabled) {
-            let l = space::clip_outline(&eye, c.normal, c.offset, t.accent);
-            items.push(Item {
-                id: String::new(),
-                shape: Shape::Lines(Arc::new(l)),
-            });
-        }
-        // Un píxel típico en el centro de la escena, para el muestreo.
-        let q = 0.5 * eye.pixel_at([0.0; 3]).max(0.0015);
-        let w = Window {
-            range: b,
-            px: std::array::from_fn(|k| {
-                let u = q * (b[k][1] - b[k][0]) / (2.0 * eye.half[k]);
-                2f64.powf(u.log2().round())
-            }),
-            solid: true,
+        let item = |id: &str, shape: Shape, place: Place, fade: bool| Item {
+            id: id.into(),
+            shape,
+            place,
+            fade,
         };
-        let map = key(|k| {
-            k.debug(&(b, view.equal, dark));
-        });
-        let norm = |p| eye.to_norm(p);
+        let lines = |l| item("", Shape::Lines(Arc::new(l)), here, false);
+        let mut items = vec![lines(segs)];
+        items.extend(floor.map(|f| item("", Shape::Floor(f), here, false)));
+        for c in view.clip_planes.iter().filter(|c| c.enabled) {
+            items.push(lines(space::clip_outline(
+                &eye, c.normal, c.offset, t.accent,
+            )));
+        }
+        if let Some(r) = self.region {
+            items.push(lines(space::region_outline(&eye, &r, t.accent)));
+        }
         for i in self.leaders(doc) {
-            if let Some(p) = self.system_space(doc, i) {
+            if let Some((k, p)) = self.system_space(doc, i) {
                 let row = &doc.expressions[i];
-                let (s, g) = space::shapes(&p, hex(&row.color), &row.style, dark, &norm);
-                items.extend(s.into_iter().map(|shape| Item {
-                    id: String::new(),
-                    shape,
-                }));
-                tags.extend(g);
+                let id = format!("{}|s", row.id);
+                let c = self.convert(&id, k, &p, row, &eye, dark);
+                items.extend(
+                    c.shapes
+                        .iter()
+                        .map(|s| item("", s.0.clone(), c.place, false)),
+                );
+                tags.extend(c.tags.iter().cloned());
             }
         }
         for i in 0..self.model.rows.len() {
@@ -731,63 +840,67 @@ impl Engine {
                 continue;
             }
             let row = &doc.expressions[i];
+            let cells = match &self.model.rows[i].kind {
+                Kind::Field(f) => pieces::field_cells(&row.style, f.len(), eye.open),
+                _ => 4,
+            };
+            let zone = self.zone(doc, i, &eye, cells);
+            if matches!(self.model.rows[i].kind, Kind::Field(_)) {
+                self.zones.insert(row.id.clone(), zone.range);
+            }
             if let Some(s) = self.solid(i, &row.id) {
                 if let Ok(s) = &*s {
-                    if let Some(shape) = self.solid_shape(doc, i, s, failed, &eye, dark) {
-                        items.push(Item {
-                            id: row.id.clone(),
-                            shape,
-                        });
+                    if let Some((shape, place)) =
+                        self.solid_shape(doc, i, s, failed, &eye, &zone, dark)
+                    {
+                        items.push(item(&row.id, shape, place, zone.fade));
                     }
                 }
             }
+            let w = self.window(doc, i, &eye, &zone);
             if let Some(p) = self.pieces(doc, i, &w) {
                 if let Ok(list) = &*p {
-                    let ptr = Arc::as_ptr(&p) as usize;
-                    let look = key(|k| {
-                        k.add(map).add(&row.color).debug(&row.style.dash);
-                        k.num(row.style.width.into());
-                    });
-                    let cached = self
-                        .converted
-                        .get(&row.id)
-                        .is_some_and(|c| c.0 == ptr && c.1 == look);
-                    if !cached {
-                        let (s, g) = space::shapes(list, hex(&row.color), &row.style, dark, &norm);
-                        self.converted.insert(row.id.clone(), (ptr, look, s, g));
-                    }
-                    if let Some(c) = self.converted.get(&row.id) {
-                        items.extend(c.2.iter().map(|s| Item {
-                            id: String::new(),
-                            shape: s.clone(),
-                        }));
-                        tags.extend(c.3.iter().cloned());
-                    }
+                    let c = self.convert(&row.id, Arc::as_ptr(&p) as u64, list, row, &eye, dark);
+                    items.extend(
+                        c.shapes
+                            .iter()
+                            .map(|s| item("", s.0.clone(), c.place, zone.fade && !s.1)),
+                    );
+                    tags.extend(c.tags.iter().cloned());
                 }
             }
             let mut extra = self.marks(doc, i, 3).unwrap_or_default();
-            extra.extend(self.flow_pieces(row));
+            let mut flow = self.flow_pieces(row);
+            if eye.open && !row.style.is_limited() {
+                for p in &mut flow {
+                    if let Prim::Line(l) = &p.prim {
+                        p.alpha *= pieces::rim(&l[0], &zone.range);
+                    }
+                }
+            }
+            extra.extend(flow);
             if !extra.is_empty() {
-                let (s, _) = space::shapes(&extra, hex(&row.color), &row.style, dark, &norm);
-                items.extend(s.into_iter().map(|shape| Item {
-                    id: String::new(),
-                    shape,
-                }));
+                let all: Vec<&Piece> = extra.iter().collect();
+                let to = |p| here.local(p);
+                let (s, _) = space::shapes(&all, hex(&row.color), &row.style, dark, &to);
+                let fade = zone.fade && row.style.flow;
+                items.extend(s.into_iter().map(|s| item("", s, here, fade)));
             }
         }
         for p in view.pins.iter().filter(|p| !p.flat) {
             let pin = Piece::new(Prim::Point(p.at)).tone(Tone::Palette(1));
-            let (s, _) = space::shapes(&[pin], t.accent, &Style::default(), dark, &norm);
-            items.extend(s.into_iter().map(|shape| Item {
-                id: String::new(),
-                shape,
-            }));
+            let to = |p| here.local(p);
+            let (s, _) = space::shapes(&[&pin], t.accent, &Style::default(), dark, &to);
+            items.extend(s.into_iter().map(|s| item("", s, here, false)));
         }
+        let more = eye.open && self.uncover(doc, &eye, &mut tags);
         Space {
+            more,
             scene: Scene {
                 camera: view.camera,
                 bounds: view.bounds,
                 equal: view.equal,
+                open: eye.open,
                 lighting: view.lighting,
                 dark,
                 clips: view.clip_planes.clone(),
@@ -814,7 +927,8 @@ impl Engine {
         Vec::new()
     }
 
-    fn system_space(&mut self, doc: &Document, i: usize) -> Option<Vec<Piece>> {
+    /// Trayectorias de un sistema, con la clave de lo que las determina.
+    fn system_space(&mut self, doc: &Document, i: usize) -> Option<(u64, Arc<Vec<Piece>>)> {
         let src = self.source(i)?;
         if src.is_map() {
             return None;
@@ -828,12 +942,23 @@ impl Engine {
         let ax = dynamics::axes(&sim, n, n.min(3));
         let run = self.run(i, &sim)?;
         let r = run.as_ref().as_ref().ok()?;
-        if sim.view == SimView::Sweep {
-            return Some(sweep_pieces(&r.sweep, &sim, &ax));
+        let time = self.time(&id);
+        let k = key(|k| {
+            k.add(Arc::as_ptr(&run) as usize).debug(&(&sim, time));
+        });
+        if let Some((_, p)) = self.orbits.get(&id).filter(|o| o.0 == k) {
+            return Some((k, p.clone()));
         }
-        Some(dynamics::orbits(&r.tracks, &sim, &ax, self.time(&id)))
+        let p = Arc::new(if sim.view == SimView::Sweep {
+            sweep_pieces(&r.sweep, &sim, &ax)
+        } else {
+            dynamics::orbits(&r.tracks, &sim, &ax, time)
+        });
+        self.orbits.insert(id, (k, p.clone()));
+        Some((k, p))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn solid_shape(
         &mut self,
         doc: &Document,
@@ -841,54 +966,91 @@ impl Engine {
         s: &Solid,
         failed: &dyn Fn(u64) -> bool,
         eye: &Eye,
+        zone: &Zone,
         dark: bool,
-    ) -> Option<Shape> {
+    ) -> Option<(Shape, Place)> {
         let row = &doc.expressions[i];
         let v = self.values.clone();
         let val = value(&v);
         let dom = match &s.program {
-            Some(p) => Some(p.domain(&doc.view.bounds, &val).ok()?),
+            Some(p) => Some(self.surface_domain(doc, i, p, eye, zone)?),
             None => None,
         };
-        let look = self.look(row, dom, s, doc, dark);
-        if let Some(shader) = s.shader.as_ref().filter(|s| !failed(s.key)) {
+        let look = self.look(doc, i, dom, s, eye, dark);
+        let here = Place::of(eye);
+        // Con mucho zoom, los números de la GPU no distinguen puntos vecinos.
+        let deep = is_deep(eye);
+        if let Some(shader) = s.shader.as_ref().filter(|s| !deep && !failed(s.key)) {
             let params = shader
                 .params
                 .iter()
                 .map(|p| val(p).unwrap_or(f64::NAN) as f32)
                 .collect();
-            return Some(match dom {
+            let (shader, volume) = (shader.clone(), row.style.limits());
+            let shape = match dom {
                 Some(dom) => Shape::Surface {
-                    shader: shader.clone(),
+                    shader,
                     params,
                     dom,
+                    volume,
                     look,
                 },
-                None => Shape::Implicit {
-                    shader: shader.clone(),
-                    params,
-                    look,
-                },
-            });
+                None => {
+                    // Lo muy lejano ocupa menos de un píxel y resta precisión.
+                    let far = eye.around(400.0);
+                    let volume = std::array::from_fn(|k| {
+                        let r = zone.range[k];
+                        [r[0].max(far[k][0]), r[1].min(far[k][1])]
+                    });
+                    Shape::Implicit {
+                        shader,
+                        params,
+                        volume,
+                        look,
+                    }
+                }
+            };
+            return Some((shape, here));
         }
-        // Demasiado grande para la GPU: malla calculada en la CPU.
-        let b = doc.view.bounds;
+        // Demasiado grande o demasiado ampliada para la GPU: malla de la CPU.
+        let mut range = zone.range;
+        if deep {
+            let near = seen(eye, 4, true);
+            range =
+                std::array::from_fn(|k| [range[k][0].max(near[k][0]), range[k][1].min(near[k][1])]);
+            if range.iter().any(|r| r[0] >= r[1]) {
+                return None;
+            }
+        }
+        let own = row.style.domain.clone();
         let k = key(|k| {
-            k.add(self.row_key(i))
-                .debug(&(b, doc.view.equal, look.color));
+            k.add(self.row_key(i)).debug(&(
+                range,
+                dom,
+                &own,
+                look.color,
+                eye.unit.map(f64::log2).map(f64::round),
+            ));
             k.add(row.style.fill as u8).num(row.style.opacity.into());
         });
         let kind = Self::solid_kind(&self.model.rows[i].kind)?;
-        let (eye, fill, opacity) = (*eye, row.style.fill, row.style.opacity);
+        let (fill, opacity) = (row.style.fill, row.style.opacity);
         let values = self.values.clone();
         let shape = self
             .meshes
             .get(&row.id, k, &mut self.patience, move |ctl| {
-                let m = mesh_of(&kind, &b, &values, 128, false, ctl).ok()?;
+                let m = match (&kind, dom) {
+                    (Kind::Surface(s), Some(dom)) => {
+                        let p = SurfaceProgram::new(s).ok()?;
+                        let m = mesh::grid(&p.prog.bind(&value(&values)), dom, 160, 160);
+                        cut(m, &own)
+                    }
+                    _ => mesh_of(&kind, &range, &own, &values, 128, false, ctl).ok()?,
+                };
                 let a = if fill == Fill::Solid { 1.0 } else { opacity };
                 let [r, g, b] = look.color;
                 let c = [r, g, b, (a * 255.0) as u8];
-                Some(mesh_shape(&m, &|p| eye.to_norm(p), c, 3))
+                Some((mesh_shape(&m, &|p| here.local(p), c, 3), here))
             })?;
         (*shape).clone()
     }
@@ -932,7 +1094,10 @@ impl Engine {
             };
             let range = match (f.len(), w2) {
                 (2, Some(w)) => w.range,
-                _ => doc.view.bounds.axes(),
+                _ => match self.zones.get(&row.id) {
+                    Some(r) => *r,
+                    None => doc.view.bounds.axes(),
+                },
             };
             let v = self.values.clone();
             let b = p.bind(&value(&v));
@@ -1117,7 +1282,8 @@ pub fn italic(s: &str) -> String {
 /// Malla de una superficie, para la CPU y para exportar.
 pub fn mesh_of(
     kind: &Kind,
-    b: &mathaxis_core::document::Bounds,
+    b: &Range3,
+    own: &Own,
     v: &Values,
     n: usize,
     cap: bool,
@@ -1130,15 +1296,47 @@ pub fn mesh_of(
     match kind {
         Kind::Surface(s) => {
             let p = SurfaceProgram::new(s)?;
-            let d = p.domain(b, &val)?;
-            Ok(mesh::grid(&p.prog.bind(&val), d, n, n))
+            let d = p.domain(b, own, &val)?;
+            Ok(cut(mesh::grid(&p.prog.bind(&val), d, n, n), own))
         }
         Kind::Implicit { f, only, .. } => {
             let f = mathaxis_render::scene::restricted(f, only);
             let p = mathaxis_core::Program::one(&f, &["x", "y", "z"])?;
-            Ok(mesh::implicit(&p.bind(&val), &b.axes(), n, cap))
+            Ok(mesh::implicit(&p.bind(&val), b, n, cap))
         }
         _ => Ok(Mesh::default()),
+    }
+}
+
+/// Recorta una malla con los límites que el usuario ha puesto a los ejes.
+fn cut(m: Mesh, own: &Own) -> Mesh {
+    let r = ["x", "y", "z"].map(|n| own.get(n).copied());
+    if r.iter().all(Option::is_none) {
+        return m;
+    }
+    m.clip_box(&r.map(|r| r.unwrap_or([f64::NEG_INFINITY, f64::INFINITY])))
+}
+
+/// Cámara de una vista para una imagen de `size` píxeles.
+pub fn eye_of(v: &View, size: [f64; 2]) -> Eye {
+    Eye::new(
+        &v.camera,
+        &v.bounds,
+        v.equal,
+        v.space == SpaceMode::Open,
+        size,
+    )
+}
+
+/// Zona de una vista que no depende del tamaño de la ventana: la caja o `r`
+/// unidades normalizadas alrededor de lo que se mira.
+pub fn around(v: &View, r: f64) -> Range3 {
+    match v.space {
+        SpaceMode::Box => v.bounds.axes(),
+        SpaceMode::Open => {
+            let e = eye_of(v, [1.0, 1.0]);
+            e.around(r).map(extent::nice)
+        }
     }
 }
 
@@ -1147,15 +1345,11 @@ pub fn exportable(k: &Kind) -> Option<Kind> {
     Engine::solid_kind(k)
 }
 
-/// Los límites de la caja que encuadran una superficie explícita.
-pub fn height_range(
-    s: &Surface,
-    b: &mathaxis_core::document::Bounds,
-    v: &Values,
-) -> Option<[f64; 2]> {
+/// Alturas de una superficie en una zona, sin las más extremas.
+pub fn height_range(s: &Surface, b: &Range3, own: &Own, v: &Values) -> Option<[f64; 2]> {
     let p = SurfaceProgram::new(s).ok()?;
     let val = value(v);
-    let d = p.domain(b, &val).ok()?;
+    let d = p.domain(b, own, &val).ok()?;
     let m = mesh::grid(&p.prog.bind(&val), d, 48, 48);
     let mut z: Vec<f64> = m.points.iter().map(|p| p[2]).collect();
     if z.is_empty() {

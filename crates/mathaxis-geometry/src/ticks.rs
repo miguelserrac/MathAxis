@@ -44,12 +44,13 @@ pub fn ticks(lo: f64, hi: f64, target: f64) -> Vec<f64> {
 /// Etiqueta con los decimales que pide el paso.
 pub fn label(x: f64, step: f64) -> String {
     let m = x.abs().max(step.abs());
-    if m >= 1e6 || (step < 1e-4 && step > 0.0) {
-        let digits = (m / step).log10().ceil().clamp(0.0, 12.0) as usize;
+    // Lejos del cero, un paso diminuto se lee mejor con todos sus decimales.
+    if m >= 1e6 || (step < 1e-4 && step > 0.0 && m < 1e-2) {
+        let digits = (m / step).log10().ceil().clamp(0.0, 15.0) as usize;
         let s = format!("{x:.digits$e}");
         return if x == 0.0 { "0".into() } else { s };
     }
-    let digits = (-(step.log10() + 1e-9).floor()).clamp(0.0, 12.0) as usize;
+    let digits = (-(step.log10() + 1e-9).floor()).clamp(0.0, 15.0) as usize;
     let s = format!("{x:.digits$}");
     if s.trim_start_matches(['-', '0', '.']).is_empty() {
         "0".into()

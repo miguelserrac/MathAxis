@@ -26,9 +26,27 @@ pub enum Dialog {
     Mcp(McpDraft),
     /// Si se muestran las licencias de terceros.
     About(bool),
-    Mesh(MeshDraft),
-    /// Escala y fondo transparente.
-    Image(u32, bool),
+    Mesh(Box<MeshDraft>),
+    Image(ImageDraft),
+}
+
+/// Opciones de una imagen.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageDraft {
+    /// Píxeles por punto.
+    scale: u32,
+    transparent: bool,
+    fit: bool,
+}
+
+impl Default for ImageDraft {
+    fn default() -> Self {
+        ImageDraft {
+            scale: 2,
+            transparent: false,
+            fit: false,
+        }
+    }
 }
 
 impl Dialog {
@@ -186,6 +204,7 @@ fn footer(ui: &mut Ui, cancel: &str, ok: &str, enabled: bool) -> (bool, bool) {
 
 impl App {
     pub fn show_dialogs(&mut self) {
+        self.engine.region = None;
         let Some(d) = self.dialog.take() else { return };
         let ctx = self.ctx.clone();
         let width: f32 = match &d {
@@ -209,7 +228,7 @@ impl App {
                     Dialog::Mcp(m) => self.mcp_dialog(ui, m),
                     Dialog::About(l) => self.about_dialog(ui, l),
                     Dialog::Mesh(m) => self.mesh_dialog(ui, m),
-                    Dialog::Image(k, t) => self.image_dialog(ui, k, t),
+                    Dialog::Image(d) => self.image_dialog(ui, d),
                 }
             });
         let dismissed = r.should_close();
@@ -599,7 +618,7 @@ impl App {
         }
     }
 
-    fn mesh_dialog(&mut self, ui: &mut Ui, mut d: MeshDraft) -> Next {
+    fn mesh_dialog(&mut self, ui: &mut Ui, mut d: Box<MeshDraft>) -> Next {
         let t = Tokens::of(ui);
         title(ui, self.t(S::ExportMesh));
         if let Ok(i) = self.doc.index(&d.row) {
@@ -652,6 +671,27 @@ impl App {
                     ui.add_sized(vec2(ui.available_width(), 22.0), w)
                 });
             }
+        }
+        // Una superficie que no se acaba se exporta por partes.
+        let endless = d
+            .done
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|p| p.region);
+        if o.region.is_none() {
+            o.region = endless;
+            // Lo calculado ya corresponde a esa región.
+            if let (Some(a), Some(_)) = (&mut d.asked, endless) {
+                a.region = endless;
+            }
+        }
+        if let Some(r) = &mut o.region {
+            section(ui, self.t(S::ExportRegion));
+            note(ui, self.t(S::ExportRegionHint));
+            for (k, name) in ["𝑥", "𝑦", "𝑧"].iter().enumerate() {
+                widgets::interval(ui, name, &mut r[k]);
+            }
+            self.engine.region = Some(*r);
         }
         // Al arrastrar un valor se espera a soltarlo para volver a calcular.
         if !ui.input(|i| i.pointer.any_down()) {
@@ -707,18 +747,22 @@ impl App {
         Next::Keep(Dialog::Mesh(d))
     }
 
-    fn image_dialog(&mut self, ui: &mut Ui, mut scale: u32, mut clear: bool) -> Next {
+    fn image_dialog(&mut self, ui: &mut Ui, mut d: ImageDraft) -> Next {
         let t = Tokens::of(ui);
         title(ui, self.t(S::ExportPng));
         field(ui, self.t(S::Resolution), |ui| {
             segmented(
                 ui,
-                &mut scale,
+                &mut d.scale,
                 &[(1, "1×"), (2, "2×"), (3, "3×"), (4, "4×")],
             )
         });
-        ui.checkbox(&mut clear, self.t(S::TransparentBackground));
-        let px = self.viewer.size.map(|v| (v * scale as f32).round() as u32);
+        ui.checkbox(&mut d.transparent, self.t(S::TransparentBackground));
+        ui.checkbox(&mut d.fit, self.t(S::FitContent));
+        let px = self
+            .viewer
+            .size
+            .map(|v| (v * d.scale as f32).round() as u32);
         ui.label(
             RichText::new(format!("{} × {} px", px[0], px[1]))
                 .font(theme::mono(11.0))
@@ -727,13 +771,16 @@ impl App {
         match footer(ui, self.t(S::Cancel), self.t(S::ChooseLocation), true) {
             (true, _) => return Next::Close,
             (_, true) => {
-                let shot = self.viewer.shot(scale as f32, self.settings.dark, clear);
+                let shot = {
+                    let dark = self.settings.dark;
+                    self.viewer.shot(d.scale as f32, dark, d.transparent, d.fit)
+                };
                 self.pick(Pick::Image(shot));
                 return Next::Close;
             }
             _ => {}
         }
-        Next::Keep(Dialog::Image(scale, clear))
+        Next::Keep(Dialog::Image(d))
     }
 }
 

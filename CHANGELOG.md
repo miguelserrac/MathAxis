@@ -5,8 +5,35 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
 ## [Sin publicar]
 
+### Añadido
+
+- **Espacio abierto**, sin caja: nada se corta por algo que no se haya pedido.
+  Esferas, toros, sólidos, curvas y trayectorias se dibujan siempre enteros, y lo
+  infinito sigue a la vista y se desvanece a lo lejos.
+- Suelo infinito con rejilla adaptativa, ejes que atraviesan la vista e indicador
+  de orientación.
+- Zoom hacia el cursor sin límites prácticos y desplazamiento libre.
+- Dominio propio de cada objeto en la pestaña **Estilo**: `x`, `y`, `z` y sus
+  parámetros.
+- `Mayús+F` encuadra la selección. Si algo queda fuera de la vista se ofrece
+  encuadrar, sin mover la cámara.
+- Caja opcional con **Ajustar la caja al contenido** y aviso de lo que recorta.
+- Las imágenes se pueden ajustar al contenido, y las mallas de superficies
+  infinitas piden la región, visible en el visor.
+- MCP: `set_space_mode` y `fit_view`; `target` en `set_camera`, `fit` en
+  `capture_view`, `region` en `export_mesh` y `domain` en el estilo.
+
+### Cambiado
+
+- Los proyectos usan `schema_version: 2`. Los de la versión 1 se convierten al
+  abrirlos: con los límites de fábrica pasan a espacio abierto y con límites
+  propios conservan su caja.
+
 ### Corregido
 
+- Muchos cálculos simultáneos ya no pueden agotar la pila y cerrar el programa.
+- Con zoom profundo, las superficies se calculan en doble precisión en la CPU y se
+  avisa.
 - Las implícitas que tocan el cero sin cambiar de signo, como
   `(x^2 + y^2 + z^2 - 1)^2 = 0`, `abs(x - y) = 0` o `cos(x) = 1`, se dibujan.
 - El encuadre de los péndulos y de los diagramas de telaraña ya no salta con la

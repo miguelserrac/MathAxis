@@ -193,7 +193,7 @@ pub fn rows(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Resu
         Subject::Scalar(v) if v.len() == n => Ok(v.clone()),
         _ => Err(need),
     };
-    let b = doc.view.bounds.axes();
+    let b = crate::engine::around(&doc.view, 1.0);
     let half = 0.5 * doc.view.plane.width;
     let c = doc.view.plane.center[0];
     let seen = match doc.view.mode {

@@ -1,3 +1,16 @@
+// Paso de las coordenadas del objeto al espacio normalizado; offset.w = 1 si
+// el objeto se desvanece.
+struct Place {
+    offset: vec4f,
+    scale: vec4f,
+}
+@group(1) @binding(0) var<uniform> place: Place;
+
+fn placed(p: vec3f) -> vec3f { return p * place.scale.xyz + place.offset.xyz; }
+
+// Longitud de la punta de una flecha.
+fn head_of(size: f32, len: f32) -> f32 { return min(size, 0.42 * len); }
+
 // Líneas y puntos con extremos redondeados.
 struct Seg {
     @location(0) a: vec3f,
@@ -5,7 +18,8 @@ struct Seg {
     @location(2) b: vec3f,
     @location(3) along: f32,
     @location(4) color: vec4f,
-    // 0 continua, 1 discontinua, 2 punteada; +4 punto con volumen; +8 se recorta.
+    // 0 continua, 1 discontinua, 2 punteada; +4 punto con volumen; +8 se recorta;
+    // +16 asta de una flecha.
     @location(5) kind: u32,
 }
 struct LineOut {
@@ -17,17 +31,24 @@ struct LineOut {
     @location(3) @interpolate(flat) kind: u32,
     @location(4) along: f32,
     @location(5) q: vec3f,
+    @location(6) near: f32,
 }
 
 @vertex
 fn vs_line(@builtin(vertex_index) i: u32, s: Seg) -> LineOut {
-    var a = g.vp * vec4f(s.a, 1.0);
-    var b = g.vp * vec4f(s.b, 1.0);
+    var qa = placed(s.a);
+    var qb = placed(s.b);
+    if ((s.kind & 16u) != 0u) {
+        let d = qb - qa;
+        let l = max(length(d), 1e-9);
+        qb -= d / l * head_of(0.045 + 0.018 * s.width, l);
+    }
+    var a = g.vp * vec4f(qa, 1.0);
+    var b = g.vp * vec4f(qb, 1.0);
     var out: LineOut;
+    let length_of = length(qb - qa);
     // Recorte contra el plano cercano.
     let e = 1e-3;
-    var qa = s.a;
-    var qb = s.b;
     if (a.w < e && b.w < e) {
         out.clip = vec4f(0.0, 0.0, 2.0, 1.0);
         return out;
@@ -50,13 +71,14 @@ fn vs_line(@builtin(vertex_index) i: u32, s: Seg) -> LineOut {
     // El extremo redondeado sigue la pendiente: si no, taparía al segmento contiguo.
     let dz = b.z / b.w - a.z / a.w;
     let tip = dz * min(r / max(len, 1e-3), 4.0);
-    let z = c.z / c.w + select(-tip, tip, end > 0.5) - 0.0006;
+    let z = c.z / c.w + select(-tip, tip, end > 0.5) - closer(0.0055, c.w);
     out.clip = vec4f(p / half_size, max(z, 0.0), 1.0);
     out.at = vec3f(select(-r, len + r, end > 0.5), y * r, len);
     out.width = w;
     out.color = s.color;
     out.kind = s.kind;
-    out.along = s.along + end * length(s.b - s.a);
+    out.along = s.along * place.scale.x + end * length_of;
+    out.near = closer(0.0037, c.w);
     out.q = select(qa, qb, end > 0.5);
     return out;
 }
@@ -75,7 +97,7 @@ fn fs_line(in: LineOut) -> LineColor {
     let over = max(max(-in.at.x, in.at.x - in.at.z), 0.0);
     let d = length(vec2f(over, in.at.y));
     let cover = clamp(0.5 * in.width + 0.5 - d, 0.0, 1.0);
-    let a = cover * in.color.a;
+    let a = cover * in.color.a * fade_at(in.q, place.offset.w);
     let dash = in.kind & 3u;
     if (dash == 1u && fract(in.along / 0.075) > 0.58) { discard; }
     if (dash == 2u && fract(in.along / 0.03) > 0.42) { discard; }
@@ -88,7 +110,7 @@ fn fs_line(in: LineOut) -> LineColor {
         c = clamp(c * (0.55 + 0.5 * z) + vec3f(0.12 * pow(z, 12.0)), vec3f(0.0), vec3f(1.0));
     }
     // El borde suavizado queda algo detrás del trazo de los segmentos vecinos.
-    return LineColor(vec4f(c * a, a), in.clip.z + 0.0004 * (1.0 - cover));
+    return LineColor(vec4f(c * a, a), in.clip.z + in.near * (1.0 - cover));
 }
 
 // Mallas calculadas en la CPU.
@@ -106,28 +128,44 @@ fn vs_mesh(
     @location(2) normal: vec3f,
     @location(3) color: vec4f,
 ) -> MeshOut {
-    return MeshOut(g.vp * vec4f(q, 1.0), q, normal, color, flags);
+    let p = placed(q);
+    return MeshOut(g.vp * vec4f(p, 1.0), p, normal, color, flags);
+}
+struct MeshColor {
+    @location(0) color: vec4f,
+    @builtin(sample_mask) mask: u32,
 }
 @fragment
-fn fs_mesh(in: MeshOut) -> @location(0) vec4f {
+fn fs_mesh(in: MeshOut) -> MeshColor {
     let p = to_world(in.q);
     if ((in.flags & 1u) != 0u && (outside_box(p) || clipped(p))) { discard; }
     var c = in.color.rgb;
     if ((in.flags & 2u) != 0u) { c = shade(c, in.normal, in.q); }
-    return vec4f(c * in.color.a, in.color.a);
+    let fade = fade_at(in.q, place.offset.w);
+    if (in.color.a < 0.999) {
+        return MeshColor(vec4f(c * in.color.a, in.color.a) * fade, 15u);
+    }
+    let mask = coverage(fade, in.clip.xy);
+    if (mask == 0u) { discard; }
+    return MeshColor(vec4f(c, 1.0), mask);
 }
 
 // Puntas de flecha.
 struct Cone {
-    @location(0) base: vec3f,
-    @location(1) radius: f32,
+    @location(0) start: vec3f,
+    @location(1) head: f32,
     @location(2) tip: vec3f,
     @location(3) color: vec4f,
 }
 @vertex
 fn vs_cone(@builtin(vertex_index) i: u32, c: Cone) -> MeshOut {
-    let axis = c.tip - c.base;
-    let z = normalize(axis);
+    let end = placed(c.tip);
+    let whole = end - placed(c.start);
+    let len = max(length(whole), 1e-9);
+    let z = whole / len;
+    let h = head_of(c.head, len);
+    let base = end - z * h;
+    let radius = 0.34 * h;
     let ref_axis = select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(z.z) > 0.9);
     let x = normalize(cross(ref_axis, z));
     let y = cross(z, x);
@@ -136,12 +174,12 @@ fn vs_cone(@builtin(vertex_index) i: u32, c: Cone) -> MeshOut {
     let turn = 6.2831853 / 14.0;
     let ang = f32(t + select(0u, 1u, k == 1u || k == 4u)) * turn;
     let ring = x * cos(ang) + y * sin(ang);
-    var q = c.base + ring * c.radius;
-    var n = normalize(ring * length(axis) + z * c.radius);
-    if (k == 2u) { q = c.tip; }
+    var q = base + ring * radius;
+    var n = normalize(ring * h + z * radius);
+    if (k == 2u) { q = end; }
     if (k >= 3u) {
         n = -z;
-        if (k == 5u) { q = c.base; }
+        if (k == 5u) { q = base; }
     }
     return MeshOut(g.vp * vec4f(q, 1.0), q, n, c.color, 2u);
 }

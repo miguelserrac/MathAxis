@@ -1,0 +1,87 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Plano tangente",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "Mueve a, p y q: el plano toca la superficie en el punto (p, q).",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {},
+      "type": "note"
+    },
+    {
+      "id": "e2",
+      "input": "f(x,y) = a sin(x) cos(y)",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "tangentplane(f, p, q)",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "fill": "translucent",
+        "opacity": 0.55
+      }
+    },
+    {
+      "id": "e4",
+      "input": "grad(f)",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    }
+  ],
+  "parameters": [
+    {
+      "name": "a",
+      "value": 1.5,
+      "min": -3,
+      "max": 3,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "p",
+      "value": 1,
+      "min": -3,
+      "max": 3,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "q",
+      "value": 0,
+      "min": -3,
+      "max": 3,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "3d",
+    "bounds": {
+      "x": [
+        -4,
+        4
+      ],
+      "y": [
+        -4,
+        4
+      ],
+      "z": [
+        -3,
+        3
+      ]
+    }
+  },
+  "simulations": []
+}

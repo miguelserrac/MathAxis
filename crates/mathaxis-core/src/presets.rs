@@ -2,7 +2,8 @@
 
 use crate::{
     document::{
-        Bounds, Command, Mechanism, ParamPatch, Plane2, SimView, Simulation, Study, ViewMode,
+        Bounds, Command, Mechanism, ParamPatch, Plane2, SimView, Simulation, SpaceMode, Study,
+        ViewMode,
     },
     strings::S,
     Document,
@@ -281,7 +282,8 @@ impl Preset {
         })));
         let mut v = doc.view.clone();
         v.mode = self.mode;
-        if let Some([x, y, z]) = self.bounds {
+        // En el espacio abierto basta con encuadrar después.
+        if let Some([x, y, z]) = self.bounds.filter(|_| v.space == SpaceMode::Box) {
             v.bounds = Bounds { x, y, z };
         }
         v.plane = Plane2 {

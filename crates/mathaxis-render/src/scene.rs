@@ -1,6 +1,6 @@
 //! Lo que se dibuja en el espacio, sin depender de cómo se dibuja.
 
-use crate::wgsl;
+use crate::{wgsl, Eye};
 use bytemuck::{Pod, Zeroable};
 use mathaxis_core::{
     calculus,
@@ -20,7 +20,7 @@ use std::{
 pub const MAX_SURFACE_OPS: usize = 1200;
 pub const MAX_IMPLICIT_OPS: usize = 600;
 
-/// Segmento con extremos redondeados, en coordenadas normalizadas.
+/// Segmento con extremos redondeados, en las coordenadas de su objeto.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
 pub struct Seg {
@@ -39,6 +39,8 @@ pub mod kind {
     pub const BALL: u32 = 4;
     /// Se recorta con la caja y los planos de corte.
     pub const CLIP: u32 = 8;
+    /// Asta de una flecha: se acorta lo que ocupa la punta.
+    pub const ARROW: u32 = 16;
 }
 
 pub fn dash_kind(d: Dash) -> u32 {
@@ -61,9 +63,11 @@ pub struct Vertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
+/// Punta de una flecha que va de `from` a `tip`.
 pub struct Cone {
-    pub base: [f32; 3],
-    pub radius: f32,
+    pub from: [f32; 3],
+    /// Longitud en el espacio normalizado; se reduce en flechas cortas.
+    pub head: f32,
     pub tip: [f32; 3],
     pub color: [u8; 4],
 }
@@ -79,6 +83,63 @@ pub struct Look {
     pub mesh: [f32; 2],
     /// Paso y origen de las curvas de nivel; paso 0 las oculta.
     pub levels: [f32; 2],
+    /// Alturas de los extremos de la escala de color.
+    pub heights: [f32; 2],
+}
+
+/// Longitud de la punta de una flecha de grosor `w`.
+pub fn arrow_head(w: f32) -> f32 {
+    0.045 + 0.018 * w
+}
+
+/// Coordenadas propias de un objeto: `usuario = origin + unit · propias`. Mover
+/// la cámara solo cambia dos vectores, no la geometría.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub origin: [f64; 3],
+    pub unit: [f64; 3],
+}
+
+impl Place {
+    pub fn of(eye: &Eye) -> Place {
+        Place {
+            origin: eye.center,
+            unit: eye.unit,
+        }
+    }
+
+    pub fn local(&self, p: [f64; 3]) -> [f64; 3] {
+        std::array::from_fn(|k| (p[k] - self.origin[k]) / self.unit[k])
+    }
+
+    /// Sigue siendo precisa para lo que se ve con esta cámara.
+    pub fn suits(&self, eye: &Eye) -> bool {
+        (0..3).all(|k| {
+            let z = eye.unit[k] / self.unit[k];
+            // La forma no debe cambiar: las normales dependen de ella.
+            let shape = z / (eye.unit[0] / self.unit[0]);
+            (0.06..16.0).contains(&z)
+                && (shape - 1.0).abs() < 1e-9
+                && ((eye.center[k] - self.origin[k]) / self.unit[k]).abs() < 16.0
+        })
+    }
+}
+
+/// Rejilla infinita sobre el plano de coordenadas perpendicular a `axis`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Floor {
+    pub axis: usize,
+    pub color: [u8; 3],
+    /// Posición del plano y del origen del usuario, normalizadas.
+    pub at: f32,
+    pub origin: [f32; 2],
+    /// Separación de las líneas menores en cada dirección y cuántas hay por mayor.
+    pub step: [f32; 2],
+    pub ratio: f32,
+    /// Posición de una línea mayor cercana al centro.
+    pub phase: [f32; 2],
+    pub polar: bool,
+    pub radius: f32,
 }
 
 /// Sombreador generado para una expresión.
@@ -157,7 +218,7 @@ impl Shader {
             src += &wgsl::function(&p, "gradient", 4)?;
         } else {
             src += "fn gradient(c: vec4f) -> bool {
-    let h = 2e-3 * (g.hi.xyz - g.lo.xyz);
+    let h = 4e-3 * g.unit.xyz * g.size.xyz;
     var d: vec3f;
     for (var k = 0; k < 3; k++) {
         var e = vec4f(0.0);
@@ -200,13 +261,18 @@ pub enum Shape {
         shader: Arc<Shader>,
         params: Vec<f32>,
         dom: [[f64; 2]; 2],
+        /// Límites del usuario en cada eje; lo libre llega a ±∞.
+        volume: [[f64; 2]; 3],
         look: Look,
     },
     Implicit {
         shader: Arc<Shader>,
         params: Vec<f32>,
+        /// Caja, en unidades del usuario, donde se busca la superficie.
+        volume: [[f64; 2]; 3],
         look: Look,
     },
+    Floor(Floor),
     Lines(Arc<Vec<Seg>>),
     Mesh {
         vertices: Arc<Vec<Vertex>>,
@@ -222,6 +288,10 @@ pub enum Shape {
 pub struct Item {
     pub id: String,
     pub shape: Shape,
+    /// Coordenadas de las líneas, mallas y flechas.
+    pub place: Place,
+    /// Se desvanece hacia el borde de la zona calculada: es infinito.
+    pub fade: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -229,6 +299,8 @@ pub struct Scene {
     pub camera: Camera,
     pub bounds: Bounds,
     pub equal: bool,
+    /// Sin caja.
+    pub open: bool,
     pub lighting: bool,
     pub dark: bool,
     pub clips: Vec<ClipPlane>,
@@ -241,29 +313,34 @@ impl Scene {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
         let head = (&self.camera, &self.bounds, &self.clips);
-        format!("{head:?}{}{}{}", self.equal, self.lighting, self.dark).hash(&mut h);
+        format!("{head:?}{}{}", self.equal, self.open).hash(&mut h);
+        (self.lighting, self.dark).hash(&mut h);
         for i in &self.items {
             i.id.hash(&mut h);
+            format!("{:?}{}", i.place, i.fade).hash(&mut h);
             match &i.shape {
                 Shape::Surface {
                     shader,
                     params,
                     dom,
+                    volume,
                     look,
                 } => {
                     shader.key.hash(&mut h);
                     h.write(bytemuck::cast_slice(params));
-                    format!("{dom:?}{look:?}").hash(&mut h);
+                    format!("{dom:?}{volume:?}{look:?}").hash(&mut h);
                 }
                 Shape::Implicit {
                     shader,
                     params,
+                    volume,
                     look,
                 } => {
                     shader.key.hash(&mut h);
                     h.write(bytemuck::cast_slice(params));
-                    format!("{look:?}").hash(&mut h);
+                    format!("{volume:?}{look:?}").hash(&mut h);
                 }
+                Shape::Floor(f) => format!("{f:?}").hash(&mut h),
                 Shape::Lines(l) => h.write(bytemuck::cast_slice(l)),
                 // Las mallas y los conos se guardan y se comparten.
                 Shape::Mesh { vertices, .. } => Arc::as_ptr(vertices).hash(&mut h),
@@ -274,14 +351,15 @@ impl Scene {
     }
 }
 
-/// Prepara una malla de la CPU para dibujarla.
+/// Prepara una malla de la CPU para dibujarla. `to_local` pasa a las
+/// coordenadas del objeto, donde también se calculan las normales.
 pub fn mesh_shape(
     m: &Mesh,
-    to_norm: &dyn Fn([f64; 3]) -> [f64; 3],
+    to_local: &dyn Fn([f64; 3]) -> [f64; 3],
     color: [u8; 4],
     flags: u32,
 ) -> Shape {
-    let points = m.points.iter().map(|p| to_norm(*p)).collect();
+    let points = m.points.iter().map(|p| to_local(*p)).collect();
     let n = Mesh {
         points,
         triangles: m.triangles.clone(),

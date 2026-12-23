@@ -450,3 +450,26 @@ pub fn progress(ui: &mut Ui, f: f32) {
     x.set_width(r.width() * f.clamp(0.03, 1.0));
     ui.painter().rect_filled(x, rad, t.accent);
 }
+
+/// Extremos de un intervalo con su nombre. Uno no puede cruzar al otro.
+pub fn interval(ui: &mut Ui, name: &str, r: &mut [f64; 2]) {
+    let speed = (r[1] - r[0]) / 200.0;
+    let mut moved = [false; 2];
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(RichText::new(name).font(egui::FontId::new(15.0, theme::math())));
+        let w = (ui.available_width() - 6.0) / 2.0;
+        for (j, x) in r.iter_mut().enumerate() {
+            let d = egui::DragValue::new(x).speed(speed).max_decimals(5);
+            moved[j] = ui.add_sized(vec2(w, 22.0), d).changed();
+        }
+    });
+    let least = 1e-6 * r[0].abs().max(r[1].abs()).max(1.0);
+    if r[1] - r[0] < least {
+        if moved[0] {
+            r[0] = r[1] - least;
+        } else {
+            r[1] = r[0] + least;
+        }
+    }
+}

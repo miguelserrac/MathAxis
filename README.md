@@ -90,7 +90,11 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 ### Gráficas
 
-- Vistas 2D, 3D y dividida, con perspectiva u ortográfica y caja editable.
+- Vistas 2D, 3D y dividida, con perspectiva u ortográfica.
+- Espacio abierto: lo finito se dibuja siempre entero y lo infinito sigue a la
+  vista y se desvanece a lo lejos. Solo recortan los planos de corte, las
+  restricciones `{...}` y los dominios que se escriben en **Estilo**. La caja con
+  límites es opcional.
 - Puntos notables pulsables, trazado con el ratón y puntos fijados.
 - Color por altura, curvas de nivel, transparencia y hasta tres planos de corte.
 - Campos con flechas, líneas de corriente y partículas animadas.
@@ -135,7 +139,8 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
   `cos u = ±1`. En otros casos hay que reescribir la ecuación.
 - No hay integrador implícito: los sistemas muy rígidos se avisan, pero pueden
   necesitar tolerancias mayores o un intervalo más corto.
-- La GPU calcula en precisión simple; con un zoom muy profundo en 3D se nota.
+- La GPU calcula en precisión simple. Con un zoom muy profundo en 3D las
+  superficies pasan a calcularse en la CPU, con menos detalle, y el visor lo indica.
 
 ## Atajos
 
@@ -150,7 +155,8 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Vista 2D / 3D / dividida |
 | `Ctrl+B` / `Ctrl+I` / `Ctrl+J` | Expresiones / inspector / panel inferior |
 | `Ctrl+F1` | Plegar la cinta |
-| `F` / `Espacio` | Encuadrar / reproducir, con el visor enfocado |
+| `F` / `Mayús+F` | Encuadrar todo / la selección, con el visor enfocado |
+| `Espacio` | Reproducir, con el visor enfocado |
 | `F1` / `F11` | Sintaxis / pantalla completa |
 
 ## Servidor MCP

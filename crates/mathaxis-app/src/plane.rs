@@ -73,6 +73,8 @@ impl Map {
                 1.0,
             ],
             solid: false,
+            open: false,
+            heights: [0.0; 2],
         }
     }
 }

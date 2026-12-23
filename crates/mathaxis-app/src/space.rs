@@ -12,7 +12,7 @@ use mathaxis_geometry::{
     ticks,
 };
 use mathaxis_render::{
-    scene::{self, dash_kind, kind, Cone, Seg},
+    scene::{self, dash_kind, kind, Cone, Floor, Seg},
     Eye, Shape,
 };
 use std::sync::Arc;
@@ -28,6 +28,8 @@ pub struct Tag {
     /// Desplazamiento en puntos.
     pub shift: [f32; 2],
     pub axis: bool,
+    /// Marca de un eje que atraviesa la escena: una superficie puede taparla.
+    pub tick: bool,
 }
 
 fn f32s(p: P3) -> [f32; 3] {
@@ -38,9 +40,9 @@ fn rgba(c: Color32, a: f32) -> [u8; 4] {
     [c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8]
 }
 
-/// Convierte las piezas de una fila. `norm` pasa a la caja normalizada.
+/// Convierte las piezas de una fila. `norm` pasa a las coordenadas del objeto.
 pub fn shapes(
-    list: &[Piece],
+    list: &[&Piece],
     own: Color32,
     style: &Style,
     dark: bool,
@@ -79,6 +81,7 @@ pub fn shapes(
                 color: base,
                 shift: [0.0, 0.0],
                 axis: false,
+                tick: false,
             }),
         }
     }
@@ -92,24 +95,21 @@ pub fn shapes(
 }
 
 fn arrow(segs: &mut Vec<Seg>, cones: &mut Vec<Cone>, a: P3, b: P3, w: f32, c: [u8; 4]) {
-    let d = sub(b, a);
-    let len = dot(d, d).sqrt();
-    if !(len > 1e-9) {
+    if a == b || !a.iter().chain(&b).all(|x| x.is_finite()) {
         return;
     }
-    let head = (0.045 + 0.018 * f64::from(w)).min(len * 0.42);
-    let base = std::array::from_fn(|k| b[k] - d[k] / len * head);
+    // La punta la forma el sombreador: su tamaño no depende del zoom.
     segs.push(Seg {
         a: f32s(a),
         width: w,
-        b: f32s(base),
+        b: f32s(b),
         along: 0.0,
         color: c,
-        kind: 0,
+        kind: kind::ARROW,
     });
     cones.push(Cone {
-        base: f32s(base),
-        radius: (head * 0.34) as f32,
+        from: f32s(a),
+        head: scene::arrow_head(w),
         tip: f32s(b),
         color: c,
     });
@@ -246,6 +246,7 @@ pub fn frame(eye: &Eye, view: &View, t: &Tokens) -> (Vec<Seg>, Vec<Tag>) {
                     color: t.text2,
                     shift: shift(13.0),
                     axis: false,
+                    tick: false,
                 });
             }
             let mut p = at;
@@ -256,6 +257,7 @@ pub fn frame(eye: &Eye, view: &View, t: &Tokens) -> (Vec<Seg>, Vec<Tag>) {
                 color: t.text,
                 shift: shift(34.0),
                 axis: true,
+                tick: false,
             });
         }
     }
@@ -290,8 +292,190 @@ fn polar_grid(segs: &mut Vec<Seg>, eye: &Eye, z: f64, step: f64, c: [u8; 4]) {
     }
 }
 
-/// Contorno de un plano de corte dentro de la caja.
+/// Etiquetas y rejilla del espacio abierto: ejes que cruzan toda la vista, sus
+/// marcas y un suelo que se desvanece a lo lejos.
+pub fn scenery(eye: &Eye, view: &View, t: &Tokens) -> (Vec<Seg>, Vec<Tag>, Option<Floor>) {
+    let (mut segs, mut tags) = (Vec::new(), Vec::new());
+    // Posición del origen del usuario en la vista.
+    let origin = eye.to_norm([0.0; 3]);
+    let major: P3 = std::array::from_fn(|k| ticks::nice_step(2.0 * eye.unit[k], 5.0));
+    // Una línea del suelo cercana al centro; el resto se cuenta desde ella.
+    let near = |k: usize| (eye.center[k] / major[k]).round() * major[k];
+    let floor = view.grid.then(|| {
+        // De canto el suelo no se ve: se usa la pared que queda de frente.
+        let f = eye.forward;
+        let flat = f[2].abs() < 0.05;
+        let axis = (0..2).find(|k| flat && f[*k].abs() > 0.998).unwrap_or(2);
+        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+        // Dos o cinco divisiones menores, siempre con valores redondos.
+        let lead = major[u] / 10f64.powf((major[u].log10() + 1e-9).floor());
+        let ratio = if (lead - 2.0).abs() < 0.1 { 4.0 } else { 5.0 };
+        let place = |k: usize| ((near(k) - eye.center[k]) / eye.unit[k]) as f32;
+        let c = t.border;
+        Floor {
+            axis,
+            color: [c.r(), c.g(), c.b()],
+            at: origin[axis] as f32,
+            origin: [origin[u] as f32, origin[v] as f32],
+            step: [
+                (major[u] / ratio / eye.unit[u]) as f32,
+                (major[v] / ratio / eye.unit[v]) as f32,
+            ],
+            ratio: ratio as f32,
+            phase: [place(u), place(v)],
+            polar: axis == 2
+                && view.coords != Coords::Cartesian
+                && origin[u].hypot(origin[v]) < 60.0,
+            radius: 14.0,
+        }
+    });
+    let floor = floor.filter(|f| f.at.abs() < 8.0);
+    if !view.axes {
+        return (segs, tags, floor);
+    }
+    const REACH: f64 = 3.4;
+    let inside = |p: [f64; 2], m: f64| {
+        p[0] > m && p[1] > m && p[0] < eye.size[0] - m && p[1] < eye.size[1] - m
+    };
+    let mut shown_zero = false;
+    for k in 0..3 {
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        // Recta del eje, o una paralela junto a lo que se mira si queda lejos.
+        let mut base = [0.0; 3];
+        let mut own = true;
+        for a in [i, j] {
+            if origin[a].abs() > REACH {
+                own = false;
+                base[a] = near(a);
+                // El suelo es mejor sitio que el aire.
+                if a == 2 && origin[2].abs() < 8.0 {
+                    base[a] = 0.0;
+                }
+            }
+        }
+        let at = |x: f64| {
+            let mut p = base;
+            p[k] = x;
+            p
+        };
+        let far = |s: f64| at(eye.center[k] + s * 60.0 * eye.unit[k]);
+        if origin[i].abs() < 40.0 && origin[j].abs() < 40.0 {
+            let mut z = [[0.0; 3]; 2];
+            z[0][k] = far(-1.0)[k];
+            z[1][k] = far(1.0)[k];
+            segs.push(Seg {
+                a: f32s(eye.to_norm(z[0])),
+                width: 1.4,
+                b: f32s(eye.to_norm(z[1])),
+                along: 0.0,
+                color: rgba(t.text2, 0.85),
+                kind: 0,
+            });
+        }
+        // Separación en pantalla entre dos marcas junto a lo que se mira.
+        let mid = near(k);
+        let (Some(a), Some(b)) = (eye.project(at(mid)), eye.project(at(mid + major[k]))) else {
+            continue;
+        };
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let gap = d[0].hypot(d[1]);
+        // De canto, las marcas caerían unas sobre otras.
+        if gap < 7.0 {
+            continue;
+        }
+        let every = [1.0, 2.0, 5.0, 10.0]
+            .into_iter()
+            .find(|m| m * gap >= 38.0)
+            .unwrap_or(10.0);
+        let step = major[k] * every;
+        let (lo, hi) = (
+            eye.center[k] - REACH * eye.unit[k],
+            eye.center[k] + REACH * eye.unit[k],
+        );
+        // Las etiquetas van hacia abajo o hacia la izquierda del eje.
+        let mut n = [-d[1] / gap, d[0] / gap];
+        if n[1] < -0.35 || (n[1].abs() <= 0.35 && n[0] > 0.0) {
+            n = n.map(|x| -x);
+        }
+        for x in ticks::multiples(lo, hi, step) {
+            let p = at(x);
+            if !eye.project(p).is_some_and(|q| inside(q, 6.0)) {
+                continue;
+            }
+            let zero = x == 0.0 && own;
+            if zero && shown_zero {
+                continue;
+            }
+            shown_zero |= zero;
+            // Marca corta, de tamaño constante en la pantalla.
+            let r = 0.5 * eye.pixel_at(eye.to_norm(p)) * eye.size[1] / 130.0;
+            let c = eye.to_norm(p);
+            let e: P3 = std::array::from_fn(|a| eye.right[a] * n[0] - eye.up[a] * n[1]);
+            segs.push(Seg {
+                a: f32s(std::array::from_fn(|a| c[a] - e[a] * r)),
+                width: 1.2,
+                b: f32s(std::array::from_fn(|a| c[a] + e[a] * r)),
+                along: 0.0,
+                color: rgba(t.text2, 0.85),
+                kind: 0,
+            });
+            tags.push(Tag {
+                at: p,
+                text: ticks::label(x, step),
+                color: t.text2,
+                shift: [(n[0] * 13.0) as f32, (n[1] * 11.0) as f32],
+                axis: false,
+                tick: true,
+            });
+        }
+        // El nombre va junto al extremo positivo visible.
+        let name = (1..=60)
+            .rev()
+            .map(|s| at(eye.center[k] + f64::from(s) / 60.0 * REACH * 1.15 * eye.unit[k]))
+            .find(|p| eye.project(*p).is_some_and(|q| inside(q, 30.0)));
+        if let Some(p) = name {
+            tags.push(Tag {
+                at: p,
+                text: ["𝑥", "𝑦", "𝑧"][k].into(),
+                color: t.text,
+                shift: [(-n[0] * 15.0) as f32, (-n[1] * 15.0) as f32],
+                axis: true,
+                tick: false,
+            });
+        }
+    }
+    (segs, tags, floor)
+}
+
+/// Aristas de una región elegida para exportar.
+pub fn region_outline(eye: &Eye, r: &[[f64; 2]; 3], c: Color32) -> Vec<Seg> {
+    let mut out = Vec::new();
+    for k in 0..3 {
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        for (a, b) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let mut p = [0.0; 3];
+            p[u] = r[u][a];
+            p[v] = r[v][b];
+            p[k] = r[k][0];
+            let mut q = p;
+            q[k] = r[k][1];
+            let l = [f32s(eye.to_norm(p)), f32s(eye.to_norm(q))];
+            scene::polyline(&mut out, &l, 1.6, rgba(c, 0.95), kind::DASHED);
+        }
+    }
+    out
+}
+
+/// Contorno de un plano de corte dentro de la caja o de lo que se ve.
 pub fn clip_outline(eye: &Eye, n: P3, d: f64, c: Color32) -> Vec<Seg> {
+    let mut eye = *eye;
+    if eye.open {
+        let r = eye.around(2.0);
+        eye.half = [2.0; 3];
+        eye.lo = r.map(|r| r[0]);
+        eye.hi = r.map(|r| r[1]);
+    }
+    let eye = &eye;
     let mut pts: Vec<P3> = Vec::new();
     for k in 0..3 {
         let (u, v) = ((k + 1) % 3, (k + 2) % 3);
@@ -316,9 +500,7 @@ pub fn clip_outline(eye: &Eye, n: P3, d: f64, c: Color32) -> Vec<Seg> {
     let m = q.iter().fold([0.0; 3], |a, p| {
         std::array::from_fn(|k| a[k] + p[k] / q.len() as f64)
     });
-    let nn = mathaxis_geometry::mesh::unit(std::array::from_fn(|k| {
-        n[k] * (eye.hi[k] - eye.lo[k]) / eye.half[k]
-    }));
+    let nn = mathaxis_geometry::mesh::unit(std::array::from_fn(|k| n[k] * eye.unit[k]));
     let e1 = mathaxis_geometry::mesh::unit(sub(q[0], m));
     let e2 = mathaxis_geometry::mesh::cross(nn, e1);
     let mut order: Vec<(f64, P3)> = q

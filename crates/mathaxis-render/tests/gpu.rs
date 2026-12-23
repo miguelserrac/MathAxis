@@ -13,7 +13,7 @@ use mathaxis_geometry::surface::SurfaceProgram;
 use mathaxis_render::{
     capture::{headless, read, Image},
     scene::{self, kind, Look},
-    wgsl, Eye, Item, Quality, Renderer, Scene, Shader, Shape,
+    wgsl, Eye, Item, Place, Quality, Renderer, Scene, Shader, Shape,
 };
 use std::sync::{Arc, OnceLock};
 
@@ -211,8 +211,15 @@ fn look() -> Look {
         by_height: false,
         mesh: [1.0, 1.0],
         levels: [0.0, 0.0],
+        heights: [-5.0, 5.0],
     }
 }
+
+/// Coordenadas normalizadas de la caja por defecto.
+const BOX: Place = Place {
+    origin: [0.0; 3],
+    unit: [5.0; 3],
+};
 
 fn item(s: &str, look: Look) -> Item {
     let value = |_: &str| Some(1.5);
@@ -223,7 +230,10 @@ fn item(s: &str, look: Look) -> Item {
             Shape::Surface {
                 params: vec![1.5; shader.params.len()],
                 shader: Arc::new(shader),
-                dom: p.domain(&Bounds::default(), &value).unwrap(),
+                dom: p
+                    .domain(&Bounds::default().axes(), &Default::default(), &value)
+                    .unwrap(),
+                volume: [[f64::NEG_INFINITY, f64::INFINITY]; 3],
                 look,
             }
         }
@@ -232,6 +242,7 @@ fn item(s: &str, look: Look) -> Item {
             Shape::Implicit {
                 params: vec![1.5; shader.params.len()],
                 shader: Arc::new(shader),
+                volume: [[-5.0, 5.0]; 3],
                 look,
             }
         }
@@ -240,6 +251,8 @@ fn item(s: &str, look: Look) -> Item {
     Item {
         id: s.into(),
         shape,
+        place: BOX,
+        fade: false,
     }
 }
 
@@ -248,6 +261,7 @@ fn scene(items: Vec<Item>) -> Scene {
         camera: Camera::default(),
         bounds: Bounds::default(),
         equal: false,
+        open: false,
         lighting: true,
         dark: true,
         clips: vec![],
@@ -298,7 +312,7 @@ fn covered(i: &Image) -> f64 {
 fn surfaces_are_drawn_where_they_are() {
     let s = scene(vec![item("z = a sin(x) cos(y)", look())]);
     let i = draw("superficie", &s);
-    let eye = Eye::new(&s.camera, &s.bounds, false, [N as f64; 2]);
+    let eye = Eye::new(&s.camera, &s.bounds, false, false, [N as f64; 2]);
     // La superficie cubre sus propios puntos y no lo que queda encima.
     for (x, y) in [(0.0, 0.0), (1.5, 0.3), (-2.0, 3.0), (4.0, -4.0)] {
         let z = 1.5 * f64::sin(x) * f64::cos(y);
@@ -328,7 +342,7 @@ fn domains_poles_and_clips() {
         ..Default::default()
     };
     let i = draw("polo", &s);
-    let eye = Eye::new(&s.camera, &s.bounds, false, [N as f64; 2]);
+    let eye = Eye::new(&s.camera, &s.bounds, false, false, [N as f64; 2]);
     assert_eq!(pixel(&i, eye.project([0.0, -3.0, 0.0]).unwrap())[3], 0);
     assert_eq!(pixel(&i, eye.project([0.0, -3.0, 4.0]).unwrap())[3], 0);
     let i = draw(
@@ -361,7 +375,7 @@ fn domains_poles_and_clips() {
 fn implicit_surfaces_and_occlusion() {
     let s = scene(vec![item("x^2 + y^2 + z^2 = 9", look())]);
     let i = draw("esfera", &s);
-    let eye = Eye::new(&s.camera, &s.bounds, false, [N as f64; 2]);
+    let eye = Eye::new(&s.camera, &s.bounds, false, false, [N as f64; 2]);
     let c = eye.project([0.0; 3]).unwrap();
     assert_eq!(pixel(&i, c)[3], 255);
     // Radio aparente de una esfera en perspectiva.
@@ -388,6 +402,8 @@ fn implicit_surfaces_and_occlusion() {
             color: [0, 0, 255, 255],
             kind: 0,
         }])),
+        place: BOX,
+        fade: false,
     });
     let i = draw("esfera-eje", &s);
     let blue = |p: [u8; 4]| p[2] > 200 && p[0] < 60;
@@ -490,32 +506,165 @@ fn basic_shapes() {
         Item {
             id: "m".into(),
             shape: scene::mesh_shape(&m, &n, [90, 169, 230, 120], 2),
+            place: BOX,
+            fade: false,
         },
         Item {
             id: "l".into(),
             shape: Shape::Lines(Arc::new(l)),
+            place: BOX,
+            fade: false,
         },
         Item {
             id: "c".into(),
             shape: Shape::Cones(Arc::new(vec![scene::Cone {
-                base: [0.3, 0.0, 0.2],
-                radius: 0.08,
+                from: [0.3, 0.0, -0.3],
+                head: 0.3,
                 tip: [0.3, 0.0, 0.5],
                 color: [123, 198, 126, 255],
             }])),
+            place: BOX,
+            fade: false,
         },
     ];
     let i = draw("basicos", &scene(items));
-    let eye = Eye::new(&Camera::default(), &Bounds::default(), false, [N as f64; 2]);
+    let eye = Eye::new(
+        &Camera::default(),
+        &Bounds::default(),
+        false,
+        false,
+        [N as f64; 2],
+    );
     let p = pixel(&i, eye.project_norm([0.0, 0.0, 0.6]).unwrap());
     assert!(p[3] == 255 && p[2] > p[0], "{p:?}");
     let p = pixel(&i, eye.project_norm([0.3, 0.0, 0.3]).unwrap());
     assert!(p[1] > p[0] && p[3] == 255, "{p:?}");
 }
 
+/// Rectángulo que ocupa lo dibujado, en píxeles.
+fn span(i: &Image) -> [u32; 4] {
+    let mut r = [N, N, 0, 0];
+    for (k, p) in i.rgba.as_chunks::<4>().0.iter().enumerate() {
+        if p[3] > 0 {
+            let (x, y) = (k as u32 % N, k as u32 / N);
+            r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
+        }
+    }
+    r
+}
+
+#[test]
+fn nothing_is_cut_without_a_box() {
+    let place = |s: &Scene| {
+        Place::of(&Eye::new(
+            &s.camera,
+            &s.bounds,
+            false,
+            s.open,
+            [N as f64; 2],
+        ))
+    };
+    for (orthographic, zoom) in [(false, 1.0), (true, 1.0), (false, 1e6), (false, 1e-6)] {
+        // La misma esfera a cualquier escala da la misma imagen.
+        let r2 = format!("x^2 + y^2 + z^2 = 400*{zoom}^2");
+        let mut i = item(&r2, look());
+        if let Shape::Implicit { volume, look, .. } = &mut i.shape {
+            *volume = [[-20.4 * zoom, 20.4 * zoom]; 3];
+            look.mesh = [0.0; 2];
+        }
+        let mut s = scene(vec![i]);
+        s.open = true;
+        s.camera.orthographic = orthographic;
+        s.camera.distance = 6.4 * 5.0 * zoom;
+        let img = draw(&format!("abierta-{orthographic}-{zoom}"), &s);
+        let r = span(&img);
+        assert!(
+            r[0] > 4 && r[1] > 4 && r[2] < N - 5 && r[3] < N - 5,
+            "{r:?}"
+        );
+        let wide = (r[2] - r[0]) as f64 / N as f64;
+        assert!((0.38..0.5).contains(&wide), "{wide}");
+        // Una línea con las mismas coordenadas propias se ve igual.
+        let p = place(&s);
+        let end = p.local([20.0 * zoom, 0.0, 0.0]).map(|x| x as f32);
+        s.items = vec![Item {
+            id: "l".into(),
+            shape: Shape::Lines(Arc::new(vec![scene::Seg {
+                a: end.map(|x| -x),
+                width: 3.0,
+                b: end,
+                along: 0.0,
+                color: [255; 4],
+                kind: 0,
+            }])),
+            place: p,
+            fade: false,
+        }];
+        assert!(covered(&draw("abierta-linea", &s)) > 0.003);
+    }
+    // Lo infinito llena la vista y se apaga antes de acabarse, a dos escalas.
+    for zoom in [1.0, 10.0] {
+        let mut s = scene(vec![]);
+        s.open = true;
+        s.camera.distance *= zoom;
+        let eye = Eye::new(&s.camera, &s.bounds, false, true, [N as f64; 2]);
+        let r = eye.zone() * 5.0 * zoom;
+        let mut a = item("z = a sin(x) cos(y)", look());
+        a.fade = true;
+        if let Shape::Surface { dom, .. } = &mut a.shape {
+            *dom = [[-r, r]; 2];
+        }
+        let mut b = item("x + 0 z = 0", look());
+        b.fade = true;
+        if let Shape::Implicit { volume, .. } = &mut b.shape {
+            *volume = [[-r, r]; 3];
+        }
+        for (n, i) in [("superficie", a), ("plano", b)] {
+            s.items = vec![i];
+            let c = covered(&draw(&format!("infinita-{n}-{zoom}"), &s));
+            assert!(c > 0.35, "{n} {zoom}: {c}");
+        }
+    }
+}
+
+#[test]
+fn a_frame_leaves_a_margin() {
+    let corners: Vec<[f64; 3]> = (0..8)
+        .map(|i| {
+            [
+                [-3.0, 3.0][i & 1],
+                [-0.2, 0.2][i >> 1 & 1],
+                [-1.0, 1.0][i >> 2],
+            ]
+        })
+        .collect();
+    for orthographic in [false, true] {
+        for (yaw, pitch) in [(0.0, 0.0), (-90.0, 0.0), (-52.0, 27.0), (30.0, 90.0)] {
+            let mut c = Camera {
+                yaw,
+                pitch,
+                orthographic,
+                ..Default::default()
+            };
+            let b = Bounds::default();
+            let size = [640.0, 400.0];
+            let e = Eye::new(&c, &b, false, true, size);
+            c.distance = 6.4 * e.frame(&corners) / 5.0;
+            let e = Eye::new(&c, &b, false, true, size);
+            let at: Vec<[f64; 2]> = corners.iter().map(|p| e.project(*p).unwrap()).collect();
+            let worst = at
+                .iter()
+                .flat_map(|p| (0..2).map(|k| (p[k] / size[k] - 0.5).abs() * 2.0))
+                .fold(0.0, f64::max);
+            assert!((worst - 0.86).abs() < 1e-6, "{yaw} {pitch}: {worst}");
+        }
+    }
+}
+
 #[test]
 fn rays_and_projection_are_inverse() {
-    for (orthographic, equal) in [(false, false), (true, false), (false, true), (true, true)] {
+    for i in 0..8 {
+        let (orthographic, equal, open) = (i & 1 > 0, i & 2 > 0, i & 4 > 0);
         let c = Camera {
             orthographic,
             ..Default::default()
@@ -525,7 +674,7 @@ fn rays_and_projection_are_inverse() {
             y: [-1.0, 1.0],
             z: [10.0, 50.0],
         };
-        let e = Eye::new(&c, &b, equal, [640.0, 360.0]);
+        let e = Eye::new(&c, &b, equal, open, [640.0, 360.0]);
         let p = [1.0, 0.3, 22.0];
         let r = e.ray(e.project(p).unwrap());
         // Distancia normalizada del punto al rayo.

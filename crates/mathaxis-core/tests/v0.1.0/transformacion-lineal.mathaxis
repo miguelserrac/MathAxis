@@ -1,0 +1,56 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Transformación lineal y autovectores",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "A = [[2, 1], [1, 3]]",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e2",
+      "input": "transform(A)",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {}
+    },
+    {
+      "id": "e3",
+      "input": "eig(A)",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e4",
+      "input": "det(A)",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {}
+    },
+    {
+      "id": "e5",
+      "input": "Las rectas discontinuas son las direcciones propias: la matriz no las gira.",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {},
+      "type": "note"
+    }
+  ],
+  "parameters": [],
+  "view": {
+    "mode": "2d",
+    "plane": {
+      "center": [
+        1.2,
+        1.2
+      ],
+      "width": 13
+    }
+  },
+  "simulations": []
+}

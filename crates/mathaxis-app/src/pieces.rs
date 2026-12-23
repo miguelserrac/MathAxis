@@ -5,7 +5,7 @@ use mathaxis_core::{
     document::{Dash, Style},
     expr::{CmpOp, Cond, Expr},
     matrix::Mat,
-    model::{calc_view, Calc, Curve, Kind, SurfaceForm},
+    model::{calc_view, Calc, Curve, Dom, Kind, SurfaceForm},
     program::{eval_const, Program},
     strings::Msg,
 };
@@ -53,6 +53,8 @@ pub struct Piece {
     pub width: f32,
     pub dash: Option<Dash>,
     pub alpha: f32,
+    /// Parte finita de un objeto infinito: no se desvanece con él.
+    pub whole: bool,
 }
 
 impl Piece {
@@ -63,6 +65,7 @@ impl Piece {
             width: 1.0,
             dash: None,
             alpha: 1.0,
+            whole: false,
         }
     }
     pub fn tone(mut self, t: Tone) -> Piece {
@@ -81,6 +84,10 @@ impl Piece {
         self.alpha = a;
         self
     }
+    pub fn whole(mut self) -> Piece {
+        self.whole = true;
+        self
+    }
 }
 
 /// Zona que se dibuja y tamaño de un píxel en cada eje.
@@ -90,6 +97,10 @@ pub struct Window {
     pub px: P3,
     /// Se dibuja en el espacio.
     pub solid: bool,
+    /// Sin caja: nada finito se limita a `range`.
+    pub open: bool,
+    /// Alturas que reparten las curvas de nivel de una superficie.
+    pub heights: [f64; 2],
 }
 
 impl Window {
@@ -125,8 +136,9 @@ pub fn value(v: &Values) -> impl Fn(&str) -> Option<f64> + '_ {
 
 type Res = Result<Vec<Piece>, Msg>;
 
-/// Curva como líneas, con el intervalo que le corresponde en la ventana.
-fn curve_lines(c: &Curve, v: &Values, w: &Window) -> Result<Vec<Vec<P3>>, Msg> {
+/// Curva como líneas, con el intervalo que le corresponde en la ventana o el
+/// que ha elegido el usuario.
+fn curve_lines(c: &Curve, own: &Style, v: &Values, w: &Window) -> Result<Vec<Vec<P3>>, Msg> {
     let value = value(v);
     let (lo, hi) = match c {
         Curve::Y(_) => (w.range[0][0], w.range[0][1]),
@@ -139,6 +151,22 @@ fn curve_lines(c: &Curve, v: &Values, w: &Window) -> Result<Vec<Vec<P3>>, Msg> {
         Curve::Theta(_) => (0.0, w.radius()),
         Curve::Param { lo, hi, .. } => (eval_const(lo, &value)?, eval_const(hi, &value)?),
     };
+    let name = match c {
+        Curve::Y(_) => "x",
+        Curve::X(_) => "y",
+        Curve::R(_) => "θ",
+        Curve::Theta(_) => "r",
+        Curve::Param { var, .. } => var,
+    };
+    let (lo, hi) = match own.domain.get(name) {
+        // En una recta infinita basta con la parte que se ve.
+        Some([a, b]) if matches!(c, Curve::Y(_) | Curve::X(_)) => (lo.max(*a), hi.min(*b)),
+        Some([a, b]) => (*a, *b),
+        None => (lo, hi),
+    };
+    if lo >= hi {
+        return Ok(Vec::new());
+    }
     let p = CurveProgram::new(c)?;
     let n = match c {
         Curve::R(_) => (400.0 * (hi - lo) / TAU).min(2400.0) as usize,
@@ -147,8 +175,8 @@ fn curve_lines(c: &Curve, v: &Values, w: &Window) -> Result<Vec<Vec<P3>>, Msg> {
     };
     let b = p.prog.bind(&value);
     let mut m = w.metric();
-    if p.dim == 3 {
-        // En el espacio no se descarta lo que queda fuera: lo recorta la GPU.
+    if p.dim == 3 || w.open {
+        // En el espacio no se descarta lo que queda fuera.
         m.window = [[f64::NEG_INFINITY, f64::INFINITY]; 3];
     }
     Ok(curve::sample(&b, p.dim, lo, hi, n, &m))
@@ -238,7 +266,7 @@ fn auto_levels(p: &Program, v: &Values, w: &Window, count: usize) -> Vec<f64> {
     s.sort_by(f64::total_cmp);
     let q = |t: f64| s[((s.len() - 1) as f64 * t) as usize];
     let (mut lo, mut hi) = (q(0.02), q(0.98));
-    if w.solid {
+    if w.solid && !w.open {
         lo = lo.max(w.range[2][0]);
         hi = hi.min(w.range[2][1]);
     }
@@ -286,13 +314,164 @@ fn contour_pieces(
 /// Piezas de un objeto. Las superficies tienen su propio sombreador y aquí
 /// solo aportan sus curvas de nivel.
 pub fn build(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) -> Res {
+    let list = shape(kind, style, v, w, ctl)?;
+    if !style.is_limited() {
+        return Ok(list);
+    }
+    // Los límites del usuario cortan con un borde nítido.
+    let own = limits(style, w);
+    let inside = |p: &P3| (0..3).all(|k| p[k] >= own[k][0] && p[k] <= own[k][1]);
+    let mut out = Vec::new();
+    for p in list {
+        match p.prim {
+            Prim::Line(ref l) => out.extend(
+                curve::clip_box(vec![l.clone()], &own)
+                    .into_iter()
+                    .map(|l| Piece {
+                        prim: Prim::Line(l),
+                        ..p.clone()
+                    }),
+            ),
+            Prim::Fill(ref points, ref triangles) => {
+                let m = mathaxis_geometry::Mesh {
+                    points: points.clone(),
+                    triangles: triangles.clone(),
+                }
+                .clip_box(&own);
+                if !m.triangles.is_empty() {
+                    out.push(Piece {
+                        prim: Prim::Fill(m.points, m.triangles),
+                        ..p
+                    });
+                }
+            }
+            Prim::Point(a) | Prim::Label(a, _) if !inside(&a) => {}
+            Prim::Arrow(a, b) if !(inside(&a) && inside(&b)) => {}
+            _ => out.push(p),
+        }
+    }
+    Ok(out)
+}
+
+/// Límites del usuario; en el plano la altura no cuenta.
+fn limits(style: &Style, w: &Window) -> [[f64; 2]; 3] {
+    let mut own = style.limits();
+    if !w.solid {
+        own[2] = [f64::NEG_INFINITY, f64::INFINITY];
+    }
+    own
+}
+
+/// Ejes y parámetros que se pueden limitar en un objeto.
+pub fn domain_names(kind: &Kind) -> Vec<String> {
+    let list = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    match kind {
+        Kind::Curve(c) => {
+            let mut v = match c {
+                Curve::R(_) => list(&["θ"]),
+                Curve::Theta(_) => list(&["r"]),
+                Curve::Param { var, .. } => list(&[var]),
+                _ => Vec::new(),
+            };
+            v.extend(list(&["x", "y"]));
+            if matches!(c, Curve::Param { pos, .. } if pos.len() == 3) {
+                v.push("z".into());
+            }
+            v
+        }
+        Kind::Implicit { dim, .. } => list(&["x", "y", "z"][..*dim]),
+        Kind::Region(_) => list(&["x", "y"]),
+        Kind::Field(f) => list(&["x", "y", "z"][..f.len()]),
+        Kind::Plane { .. } => list(&["x", "y", "z"]),
+        Kind::Surface(s) => {
+            let mut v = list(&[&*s.vars[0], &*s.vars[1]]);
+            for n in ["x", "y", "z"] {
+                if !v.iter().any(|x| x == n) {
+                    v.push(n.into());
+                }
+            }
+            v
+        }
+        Kind::Calc(c) => match &**c {
+            Calc::Contour { .. } => list(&["x", "y"]),
+            c => calc_view(c).map(|k| domain_names(&k)).unwrap_or_default(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Intervalo con el que se empieza a limitar `name`: el que ya tiene, o lo que
+/// se ve.
+pub fn default_range(kind: &Kind, name: &str, around: &[[f64; 2]; 3], v: &Values) -> [f64; 2] {
+    if let Some(k) = ["x", "y", "z"].iter().position(|n| *n == name) {
+        return around[k];
+    }
+    let fixed = |lo: &Expr, hi: &Expr| {
+        let r = [
+            eval_const(lo, &value(v)).ok()?,
+            eval_const(hi, &value(v)).ok()?,
+        ];
+        (r[0] < r[1]).then_some(r)
+    };
+    let found = match kind {
+        Kind::Curve(Curve::Param { lo, hi, .. }) => fixed(lo, hi),
+        Kind::Surface(s) => (0..2)
+            .find(|k| *s.vars[*k] == *name)
+            .and_then(|k| match &s.dom[k] {
+                Dom::Fixed(a, b) => fixed(a, b),
+                Dom::Axis(k) => Some(around[*k]),
+                Dom::Radius => Some([0.0, around[0][1].abs().max(1.0)]),
+            }),
+        Kind::Calc(c) => calc_view(c).map(|k| default_range(&k, name, around, v)),
+        _ => None,
+    };
+    found.unwrap_or(if name == "θ" {
+        [0.0, TAU]
+    } else {
+        [0.0, around[0][1].abs().max(1.0)]
+    })
+}
+
+/// El objeto se acaba por sí solo o por los límites del usuario. Las
+/// superficies y los conjuntos definidos por ecuaciones se estudian aparte.
+pub fn is_finite(kind: &Kind, style: &Style) -> bool {
+    let has = |n: &str| style.domain.contains_key(n);
+    match kind {
+        Kind::Curve(Curve::Y(_)) => has("x"),
+        Kind::Curve(Curve::X(_)) => has("y"),
+        Kind::Curve(Curve::Theta(_)) => has("r"),
+        Kind::Field(f) => ["x", "y", "z"][..f.len()].iter().all(|n| has(n)),
+        Kind::Implicit { .. } | Kind::Region(_) | Kind::Plane { .. } => false,
+        Kind::Surface(s) => s.form == SurfaceForm::Param,
+        Kind::Calc(c) => match &**c {
+            Calc::Contour { .. } => has("x") && has("y"),
+            c => calc_view(c).is_none_or(|k| is_finite(&k, style)),
+        },
+        _ => true,
+    }
+}
+
+fn shape(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) -> Res {
     let val = value(v);
+    // Nada fuera de los límites del usuario: se calcula solo lo que hace falta.
+    let mut near = *w;
+    if style.is_limited() && !is_finite(kind, style) {
+        let own = limits(style, w);
+        for k in 0..3 {
+            let r = [w.range[k][0].max(own[k][0]), w.range[k][1].min(own[k][1])];
+            if r[0] >= r[1] {
+                return Ok(Vec::new());
+            }
+            near.range[k] = r;
+        }
+    }
+    let w = &near;
     Ok(match kind {
         Kind::Curve(c) => {
             if matches!(c, Curve::Param { pos, .. } if pos.len() == 3) && !w.solid {
                 return Ok(Vec::new());
             }
-            lines(curve_lines(c, v, w)?)
+            lines(curve_lines(c, style, v, w)?)
         }
         Kind::Implicit { dim: 2, f, only } => lines(zero_set(f, only, v, w)?),
         Kind::Region(conds) => {
@@ -339,11 +518,13 @@ pub fn build(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) 
             if !style.projected {
                 return Ok(Vec::new());
             }
-            let [lo, hi] = w.range[2];
+            let [lo, hi] = w.heights;
             let step = level_step(lo, hi, style.contour_count);
             let l = ticks::multiples(lo, hi, step);
-            // Un poco por encima del suelo, para no confundirse con él.
-            contour_pieces(&s.value, &l, v, w, &|_| lo + 1e-3 * (hi - lo), false)?
+            // Un poco por encima del suelo de la caja, para no confundirse con
+            // él; sin caja, claramente por debajo de la superficie.
+            let base = lo + if w.open { -0.15 } else { 1e-3 } * (hi - lo);
+            contour_pieces(&s.value, &l, v, w, &|_| base, false)?
         }
         Kind::Calc(c) => calc_pieces(c, style, v, w, ctl)?,
         _ => Vec::new(),
@@ -379,12 +560,19 @@ fn calc_pieces(c: &Calc, style: &Style, v: &Values, w: &Window, ctl: &Control) -
             let b = p.bind(&val);
             let mut ev = b.evaluator();
             let [a, z] = [eval_const(&r.lo, &val)?, eval_const(&r.hi, &val)?];
-            let (lo, hi) = (a.min(z).max(w.range[0][0]), a.max(z).min(w.range[0][1]));
+            let (mut lo, mut hi) = (a.min(z), a.max(z));
+            if !w.open {
+                (lo, hi) = (lo.max(w.range[0][0]), hi.min(w.range[0][1]));
+            }
             if hi > lo {
                 let n = 600;
                 let (mut pts, mut tri) = (Vec::new(), Vec::new());
                 let mut prev: Option<(f64, f64)> = None;
-                let [ylo, yhi] = w.metric().window[1];
+                let mut limit = w.metric().window[1];
+                if w.open {
+                    limit = limit.map(|y| 1e3 * y);
+                }
+                let [ylo, yhi] = limit;
                 for i in 0..=n {
                     let x = lo + (hi - lo) * i as f64 / n as f64;
                     let y = ev.at(&[x]).clamp(ylo, yhi);
@@ -403,7 +591,7 @@ fn calc_pieces(c: &Calc, style: &Style, v: &Values, w: &Window, ctl: &Control) -
                     }
                     prev = (!y.is_nan()).then_some((x, y));
                 }
-                out.push(Piece::new(Prim::Fill(pts, tri)).alpha(0.25));
+                out.push(Piece::new(Prim::Fill(pts, tri)).alpha(0.25).whole());
             }
         }
         Calc::Transform(m) => return transform(m, style, v, w),
@@ -414,9 +602,38 @@ fn calc_pieces(c: &Calc, style: &Style, v: &Values, w: &Window, ctl: &Control) -
             contours: false,
             ..style.clone()
         };
-        out.extend(build(&k, &aux, v, w, ctl)?);
+        out.extend(shape(&k, &aux, v, w, ctl)?);
     }
     Ok(out)
+}
+
+/// Opacidad que se pierde al llegar a la esfera inscrita en una zona.
+pub fn rim(p: &P3, zone: &[[f64; 2]; 3]) -> f32 {
+    let r: f64 = (0..3)
+        .map(|k| {
+            let [a, b] = zone[k];
+            ((2.0 * p[k] - a - b) / (b - a)).powi(2)
+        })
+        .sum::<f64>()
+        .sqrt();
+    let s = ((1.0 - r) / 0.4).clamp(0.0, 1.0);
+    (s * s * (3.0 - 2.0 * s)) as f32
+}
+
+/// Flechas por lado de un campo de `dim` dimensiones.
+pub fn field_cells(style: &Style, dim: usize, open: bool) -> usize {
+    let n = style.density as usize;
+    if dim == 3 {
+        // Sin caja se cubre más sitio con la misma separación.
+        let wide = if open && !style.is_limited() {
+            crate::engine::FIELD
+        } else {
+            1.0
+        };
+        ((n as f64 * 7.0 / 12.0 * wide) as usize).clamp(2, 14)
+    } else {
+        (n * 5 / 3).clamp(2, 60)
+    }
 }
 
 fn field_pieces(f: &[Expr], style: &Style, v: &Values, w: &Window) -> Res {
@@ -440,14 +657,15 @@ fn field_pieces(f: &[Expr], style: &Style, v: &Values, w: &Window) -> Res {
         );
     }
     if style.arrows {
-        let n = style.density as usize;
-        let n = if f.len() == 3 { n * 7 / 12 } else { n * 5 / 3 };
+        let n = field_cells(style, f.len(), w.open);
+        let soft = f.len() == 3 && w.open && !style.is_limited();
         out.extend(field::arrows(&mut field, &w.range, n).into_iter().map(|a| {
             let tip = std::array::from_fn(|k| a.at[k] + a.dir[k]);
-            Piece::new(Prim::Arrow(a.at, tip))
-                .width(0.6)
-                .alpha(0.45 + 0.55 * a.strength as f32)
+            Piece::new(Prim::Arrow(a.at, tip)).width(0.6).alpha(
+                (0.45 + 0.55 * a.strength as f32) * if soft { rim(&a.at, &w.range) } else { 1.0 },
+            )
         }));
+        out.retain(|p| p.alpha > 0.03);
     }
     Ok(out)
 }

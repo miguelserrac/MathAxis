@@ -2,6 +2,7 @@
 //! No depende de la interfaz ni de la GPU.
 
 pub mod curve;
+pub mod extent;
 pub mod field;
 pub mod implicit2;
 pub mod mesh;

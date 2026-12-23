@@ -215,6 +215,9 @@ struct MeshArgs {
     solid: SolidArg,
     /// Thickness of the shell or of the base, in millimetres, 0.1 to 100; 2 by default.
     thickness: Option<f64>,
+    /// Part of an endless surface to export, as [[x min, x max], [y min, y max], [z min, z max]].
+    /// Finite surfaces are always exported whole in open space. By default, -5 to 5 on each axis.
+    region: Option<[[f64; 2]; 3]>,
     #[serde(default)]
     overwrite: bool,
     /// Time limit, 30000 by default and 120000 at most.
@@ -238,6 +241,7 @@ fn mesh(c: &Ctx, a: MeshArgs) -> Res {
             SolidArg::Base => MeshSolid::Base,
         },
         thickness: a.thickness.unwrap_or(2.0),
+        region: a.region,
     };
     if !(16..=384).contains(&r.cells)
         || !(1e-3..=1e4).contains(&r.scale)
@@ -249,6 +253,10 @@ fn mesh(c: &Ctx, a: MeshArgs) -> Res {
                 .into(),
         );
     }
+    let sound = |r: &[f64; 2]| r[0].is_finite() && r[1].is_finite() && r[0] < r[1];
+    if a.region.is_some_and(|r| !r.iter().all(sound)) {
+        return Err("Each interval of region must be [min, max] with min < max.".into());
+    }
     let doc = c.hub.session.lock().doc().clone();
     let row = doc.index(&a.id).map_err(fail)?;
     let ctl = control(c, a.timeout_ms);
@@ -258,13 +266,14 @@ fn mesh(c: &Ctx, a: MeshArgs) -> Res {
     }
     project::write_atomic(&p, &m.bytes).map_err(fail)?;
     let detail = format!("{} · {}", show(&p), m.triangles);
-    Ok(Out::new(
-        json!({
-            "path": p, "bytes": m.bytes.len(), "triangles": m.triangles,
-            "size_mm": m.size, "watertight": m.watertight,
-        }),
-        detail,
-    ))
+    let mut v = json!({
+        "path": p, "bytes": m.bytes.len(), "triangles": m.triangles,
+        "size_mm": m.size, "watertight": m.watertight,
+    });
+    if let Some(r) = m.region {
+        v["region"] = json!(r);
+    }
+    Ok(Out::new(v, detail))
 }
 
 #[derive(Deserialize, JsonSchema)]

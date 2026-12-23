@@ -8,6 +8,12 @@ use mathaxis_geometry::{
 
 /// Media apertura vertical de la cámara en perspectiva.
 pub const HALF_FOV: f64 = 0.3;
+/// Distancia de la cámara a lo que mira en el espacio abierto. Alejarse cambia
+/// las unidades del espacio normalizado, no la cámara: así no hay límites.
+pub const OPEN_DISTANCE: f64 = 6.4;
+
+/// Fondo de la vista ortográfica en el espacio abierto.
+const DEEP: f64 = 1000.0;
 
 /// Cámara resuelta para un tamaño de imagen.
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +28,11 @@ pub struct Eye {
     pub lo: P3,
     pub hi: P3,
     pub size: [f64; 2],
+    /// Sin caja: el espacio normalizado sigue al punto que se mira.
+    pub open: bool,
+    /// Centro del espacio normalizado y unidades del usuario por unidad suya.
+    pub center: P3,
+    pub unit: P3,
     dist: f64,
     tan: f64,
     near: f64,
@@ -46,18 +57,39 @@ pub fn direction(c: &Camera) -> P3 {
 }
 
 impl Eye {
-    pub fn new(c: &Camera, b: &Bounds, equal: bool, size: [f64; 2]) -> Eye {
+    pub fn new(c: &Camera, b: &Bounds, equal: bool, open: bool, size: [f64; 2]) -> Eye {
         let back = direction(c);
         let y = c.yaw.to_radians();
         let right = [-y.sin(), y.cos(), 0.0];
         let up = unit(cross(back, right));
-        let dist = c.distance.clamp(0.05, 200.0);
         let axes = b.axes();
+        let box_half = half_axes(b, equal);
+        let mid: P3 = std::array::from_fn(|k| 0.5 * (axes[k][0] + axes[k][1]));
+        let base: P3 = std::array::from_fn(|k| 0.5 * (axes[k][1] - axes[k][0]) / box_half[k]);
+        let (dist, target, half, center, unit) = if open {
+            let zoom = c.distance.clamp(1e-12, 1e12) / OPEN_DISTANCE;
+            (
+                OPEN_DISTANCE,
+                [0.0; 3],
+                [1.0; 3],
+                std::array::from_fn(|k| mid[k] + base[k] * c.target[k]),
+                base.map(|x| x * zoom),
+            )
+        } else {
+            (c.distance.clamp(0.05, 200.0), c.target, box_half, mid, base)
+        };
         // En una vista estrecha manda la anchura.
         let aspect = (size[0] / size[1].max(1.0)).max(1e-3);
         let tan = HALF_FOV.tan() / aspect.min(1.0);
-        let reach = 2.0 + dot(c.target, c.target).sqrt();
-        let (near, far) = if c.orthographic {
+        let reach = 2.0 + dot(target, target).sqrt();
+        let (near, far) = if open {
+            // En perspectiva el plano lejano está en el infinito.
+            if c.orthographic {
+                (dist - DEEP, dist + DEEP)
+            } else {
+                (0.1, f64::INFINITY)
+            }
+        } else if c.orthographic {
             (dist - 40.0, dist + 40.0)
         } else {
             (
@@ -66,15 +98,18 @@ impl Eye {
             )
         };
         Eye {
-            from: std::array::from_fn(|k| c.target[k] + back[k] * dist),
+            from: std::array::from_fn(|k| target[k] + back[k] * dist),
             right,
             up,
             forward: back.map(|x| -x),
             orthographic: c.orthographic,
-            half: half_axes(b, equal),
-            lo: axes.map(|r| r[0]),
-            hi: axes.map(|r| r[1]),
+            half,
+            lo: std::array::from_fn(|k| center[k] - unit[k] * half[k]),
+            hi: std::array::from_fn(|k| center[k] + unit[k] * half[k]),
             size,
+            open,
+            center,
+            unit,
             dist,
             tan,
             near,
@@ -83,15 +118,60 @@ impl Eye {
     }
 
     pub fn to_norm(&self, p: P3) -> P3 {
-        std::array::from_fn(|k| {
-            (2.0 * p[k] - self.lo[k] - self.hi[k]) / (self.hi[k] - self.lo[k]) * self.half[k]
-        })
+        std::array::from_fn(|k| (p[k] - self.center[k]) / self.unit[k])
     }
 
     pub fn to_world(&self, q: P3) -> P3 {
+        std::array::from_fn(|k| self.center[k] + self.unit[k] * q[k])
+    }
+
+    /// Radio, en el espacio normalizado, de la zona que se calcula alrededor de
+    /// lo que se mira para los objetos infinitos: llena la vista.
+    pub fn zone(&self) -> f64 {
+        let h = self.dist * self.tan;
+        let aspect = self.size[0] / self.size[1].max(1.0);
+        (1.05 * h.hypot(h * aspect)).clamp(2.6, 4.2)
+    }
+
+    /// Zona cúbica de `r` unidades normalizadas alrededor de lo que se mira.
+    pub fn around(&self, r: f64) -> [[f64; 2]; 3] {
         std::array::from_fn(|k| {
-            0.5 * (self.lo[k] + self.hi[k]) + 0.5 * (self.hi[k] - self.lo[k]) * q[k] / self.half[k]
+            let h = r * self.unit[k];
+            [self.center[k] - h, self.center[k] + h]
         })
+    }
+
+    /// Cambio de profundidad por unidad hacia la cámara, a distancia 1.
+    pub fn depth_slope(&self) -> f64 {
+        if self.orthographic {
+            1.0 / (self.far - self.near)
+        } else if self.far.is_infinite() {
+            self.near
+        } else {
+            self.near * self.far / (self.far - self.near)
+        }
+    }
+
+    /// Objeto que cabe en `half` alrededor de `center`: unidades por unidad
+    /// normalizada con las que se ve entero, con un margen.
+    pub fn frame(&self, corners: &[P3]) -> f64 {
+        let (ty, m) = (self.tan, 0.86);
+        let tx = ty * self.size[0] / self.size[1].max(1.0);
+        corners
+            .iter()
+            .flat_map(|v| {
+                let f = dot(*v, self.forward);
+                let side = |a: f64, t: f64| {
+                    if self.orthographic {
+                        a.abs() / (m * t * self.dist)
+                    } else {
+                        // |a| ≤ m·t·(d·s + f), con el objeto delante de la cámara.
+                        ((a.abs() - m * t * f) / (m * t * self.dist)).max(-f / (0.9 * self.dist))
+                    }
+                };
+                [side(dot(*v, self.right), tx), side(dot(*v, self.up), ty)]
+            })
+            .fold(0.0, f64::max)
     }
 
     fn scales(&self) -> (f64, f64) {
@@ -126,7 +206,7 @@ impl Eye {
                 [0.0, 0.0, 0.0, 1.0],
             )
         } else {
-            let k = z / (z - n);
+            let k = if z.is_infinite() { 1.0 } else { z / (z - n) };
             (
                 [depth[0] * k, depth[1] * k, depth[2] * k, (depth[3] - n) * k],
                 depth,
@@ -166,7 +246,7 @@ impl Eye {
             std::array::from_fn(|k| self.right[k] * a + self.up[k] * b + self.forward[k] * c)
         };
         let (from, dir) = if self.orthographic {
-            let o = along(x, y, -40.0);
+            let o = along(x, y, if self.open { -DEEP } else { -40.0 });
             (std::array::from_fn(|k| self.from[k] + o[k]), self.forward)
         } else {
             (self.from, along(x, y, 1.0))

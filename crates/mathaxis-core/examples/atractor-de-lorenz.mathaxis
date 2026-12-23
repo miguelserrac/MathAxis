@@ -1,7 +1,7 @@
 {
   "schema": "mathaxis.project",
-  "schema_version": 1,
-  "app_version": "0.1.0",
+  "schema_version": 2,
+  "app_version": "0.2.0",
   "title": "Atractor de Lorenz",
   "expressions": [
     {
@@ -82,28 +82,27 @@
     "mode": "3d",
     "bounds": {
       "x": [
-        -22,
-        22
+        -5,
+        5
       ],
       "y": [
-        -28,
-        28
+        -5,
+        5
       ],
       "z": [
-        0,
-        50
+        -5,
+        5
       ]
     },
     "camera": {
       "yaw": -60,
       "pitch": 18,
-      "distance": 6.4,
+      "distance": 18.06,
       "target": [
-        0,
-        0,
-        0
-      ],
-      "orthographic": false
+        0.1843,
+        0.3518,
+        4.88
+      ]
     },
     "plane": {
       "center": [

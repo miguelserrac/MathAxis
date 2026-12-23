@@ -9,6 +9,7 @@ use mathaxis_core::{
 };
 use mathaxis_geometry::{
     curve::{self, CurveProgram, Metric},
+    extent::{extent, tighten, Extent},
     field::{self, Field, Flow},
     implicit2::{self, Lattice},
     mesh::{self, Mesh},
@@ -158,6 +159,60 @@ fn implicits_of_even_multiplicity_are_found() {
 }
 
 #[test]
+fn bounded_implicits_know_their_extent() {
+    let find = |s: &str| {
+        let p = implicit(s, 3);
+        let b = p.bind(&none);
+        let r = extent(
+            &|r| {
+                let v = b.interval(r)[0];
+                !v.is_empty() && v.has_zero()
+            },
+            &[None; 3],
+        );
+        match r {
+            Extent::Bounded(v) => Some(v),
+            Extent::Empty => Some(Vec::new()),
+            Extent::Open => None,
+        }
+    };
+    for (s, half, tol) in [
+        ("x^2+y^2+z^2 = 400", [20.0; 3], 1e-3),
+        ("(sqrt(x^2+y^2)-50)^2+z^2 = 100", [60.0, 60.0, 10.0], 1e-3),
+        ("x^2/10000 + y^2 + z^2 = 1", [100.0, 1.0, 1.0], 1e-2),
+        ("abs(x)+abs(y)+abs(z) = 3", [3.0; 3], 1e-3),
+        ("x^4+y^4+z^4 = 1e-8", [0.01; 3], 1e-3),
+    ] {
+        let r = find(s).expect(s);
+        for k in 0..3 {
+            assert!(r[k][1] >= half[k] && -r[k][0] >= half[k], "{s}: {r:?}");
+            let e = (r[k][1] - half[k]).max(-r[k][0] - half[k]);
+            assert!(e < tol * half[k], "{s}: {r:?}");
+        }
+    }
+    // El mismo toro sin raíces: los intervalos dejan holgura y se mide después.
+    let s = "(x^2+y^2+z^2+2400)^2 = 10000(x^2+y^2)";
+    let r = find(s).unwrap();
+    let r: [[f64; 2]; 3] = std::array::from_fn(|k| r[k]);
+    assert!(r[0][1] >= 60.0 && r[2][1] >= 10.0);
+    let r = tighten(&implicit(s, 3).bind(&none), &r);
+    for (r, h) in r.iter().zip([60.0, 60.0, 10.0]) {
+        assert!((r[1] - h).abs() < 0.03 * h && (r[0] + h).abs() < 0.03 * h);
+    }
+    // Una caja lejos del origen.
+    let r = find("(x-300)^2+(y+40)^2+z^2 = 1").unwrap();
+    assert!((r[0][0] - 299.0).abs() < 0.02 && (r[1][1] + 39.0).abs() < 0.02);
+    assert_eq!(find("x^2+y^2+z^2 = -1"), Some(Vec::new()));
+    for s in [
+        "z^2 = x^2+y^2",
+        "sin(x)cos(y)+sin(y)cos(z)+sin(z)cos(x) = 0",
+        "x+y+z = 1",
+    ] {
+        assert_eq!(find(s), None, "{s}");
+    }
+}
+
+#[test]
 fn regions_have_the_right_area() {
     let lat = Lattice::new([-5.0, 5.0], [-5.0, 5.0], 1000.0, 3.0);
     for (s, want) in [
@@ -185,7 +240,9 @@ fn surface(s: &str, nu: usize, nv: usize) -> Mesh {
         panic!("{s}")
     };
     let p = SurfaceProgram::new(&f).unwrap();
-    let d = p.domain(&Bounds::default(), &none).unwrap();
+    let d = p
+        .domain(&Bounds::default().axes(), &Default::default(), &none)
+        .unwrap();
     mesh::grid(&p.prog.bind(&none), d, nu, nv)
 }
 

@@ -14,7 +14,7 @@ use egui::{
     TextEdit,
 };
 use mathaxis_core::{
-    document::{Coords, SimView, ViewMode},
+    document::{Coords, SimView, SpaceMode, ViewMode},
     examples, presets, S,
 };
 
@@ -94,6 +94,9 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::Mode(ViewMode::D3),
             Cmd::Mode(ViewMode::Split),
             Cmd::Fit,
+            Cmd::FitRow,
+            Cmd::Space(SpaceMode::Open),
+            Cmd::Space(SpaceMode::Box),
             Cmd::Side(Side::Iso),
             Cmd::Side(Side::Xy),
             Cmd::Side(Side::Xz),

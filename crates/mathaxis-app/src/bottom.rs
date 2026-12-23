@@ -113,9 +113,15 @@ pub fn row_table(
             }
         },
         Kind::Surface(s) => {
+            let own = doc
+                .row(source)
+                .map(|r| r.style.domain.clone())
+                .unwrap_or_default();
             let p = mathaxis_geometry::surface::SurfaceProgram::new(&s).ok()?;
             let val = |n: &str| v.get(n).copied();
-            let d = p.domain(&doc.view.bounds, &val).ok()?;
+            let d = p
+                .domain(&crate::engine::around(&doc.view, 1.0), &own, &val)
+                .ok()?;
             const N: usize = 40;
             let b = p.prog.bind(&val);
             let mut ev = b.evaluator();

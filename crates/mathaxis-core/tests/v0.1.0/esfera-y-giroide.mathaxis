@@ -1,0 +1,66 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Esfera y giroide implícitos",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "x^2 + y^2 + z^2 = R^2",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "fill": "translucent",
+        "opacity": 0.22,
+        "grid": false
+      }
+    },
+    {
+      "id": "e2",
+      "input": "sin(k x) cos(k y) + sin(k y) cos(k z) + sin(k z) cos(k x) = 0 {x^2 + y^2 + z^2 < R^2}",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "grid": false
+      }
+    }
+  ],
+  "parameters": [
+    {
+      "name": "R",
+      "value": 4,
+      "min": 1,
+      "max": 5,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    },
+    {
+      "name": "k",
+      "value": 1.8,
+      "min": 0.5,
+      "max": 3,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "3d",
+    "bounds": {
+      "x": [
+        -4.5,
+        4.5
+      ],
+      "y": [
+        -4.5,
+        4.5
+      ],
+      "z": [
+        -4.5,
+        4.5
+      ]
+    }
+  },
+  "simulations": []
+}

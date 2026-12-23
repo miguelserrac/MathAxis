@@ -1,0 +1,64 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 1,
+  "app_version": "0.1.0",
+  "title": "Silla de montar con curvas de nivel",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "f(x,y) = (x^2 - y^2)/k",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "contours": true,
+        "projected": true,
+        "contour_count": 14,
+        "by_height": true,
+        "grid": false
+      }
+    },
+    {
+      "id": "e2",
+      "input": "extrema(f(x,0), -4, 4)",
+      "visible": false,
+      "color": "#C9D1DA",
+      "style": {}
+    }
+  ],
+  "parameters": [
+    {
+      "name": "k",
+      "value": 4,
+      "min": 1,
+      "max": 10,
+      "step": 0.01,
+      "animation": "bounce",
+      "speed": 1
+    }
+  ],
+  "view": {
+    "mode": "split",
+    "bounds": {
+      "x": [
+        -4,
+        4
+      ],
+      "y": [
+        -4,
+        4
+      ],
+      "z": [
+        -4,
+        4
+      ]
+    },
+    "plane": {
+      "center": [
+        0,
+        0
+      ],
+      "width": 9
+    }
+  },
+  "simulations": []
+}

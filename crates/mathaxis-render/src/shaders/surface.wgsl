@@ -11,17 +11,22 @@ fn vs(@builtin(vertex_index) i: u32) -> Varying {
     let uv = mix(item.dom.xz, item.dom.yw, t);
     var out: Varying;
     let ok = position(vec4f(uv, 0.0, 0.0));
-    // Fuera de la caja se acota para no perder precisión al interpolar.
-    let span = 40.0 * (g.hi.xyz - g.lo.xyz);
-    let p = clamp(vec3f(o[0], o[1], o[2]), g.lo.xyz - span, g.hi.xyz + span);
+    // Lo muy lejano se acota para no perder precisión al interpolar.
+    let span = select(80.0, 8000.0, g.counts.z > 0.5) * g.unit.xyz;
+    let p = clamp(vec3f(o[0], o[1], o[2]), g.center.xyz - span, g.center.xyz + span);
     out.world = p;
     out.uv = uv;
     out.clip = g.vp * vec4f(to_norm(p), 1.0);
     return out;
 }
 
+struct Pixel {
+    @location(0) color: vec4f,
+    @builtin(sample_mask) mask: u32,
+}
+
 @fragment
-fn fs(in: Varying) -> @location(0) vec4f {
+fn fs(in: Varying) -> Pixel {
     let cell = abs(item.dom.yw - item.dom.xz) / item.grid.xy;
     let gu = line(in.uv.x, max(item.grid.z, 1e-20), 0.55);
     let gv = line(in.uv.y, max(item.grid.w, 1e-20), 0.55);
@@ -33,7 +38,7 @@ fn fs(in: Varying) -> @location(0) vec4f {
     du = tu;
     dv = tv;
     // El triángulo no sigue a la función: hay un salto o un polo entre vértices.
-    let scale = 2.0 / (g.hi.xyz - g.lo.xyz);
+    let scale = 1.0 / g.unit.xyz;
     let gap = length((p - in.world) * scale);
     let expected = length(du * scale) * cell.x + length(dv * scale) * cell.y;
     let jump = gap > 0.004 + 1.5 * expected;
@@ -45,6 +50,9 @@ fn fs(in: Varying) -> @location(0) vec4f {
     var n = normal_to_norm(cross(du, dv));
     if (!smooth_ok || dot(n, n) == 0.0) { n = vec3f(0.0, 0.0, 1.0); }
     let q = to_norm(p);
+    if (any(q < item.vol_lo.xyz) || any(q > item.vol_hi.xyz)) { discard; }
+    let fade = fade_at(q, item.vol_lo.w);
+    if (fade <= 0.0) { discard; }
     var color = base_color(p);
     var mesh = 0.0;
     if (item.grid.z > 0.0) { mesh = max(gu, gv); }
@@ -52,7 +60,7 @@ fn fs(in: Varying) -> @location(0) vec4f {
     if (item.flags.x > 0.5 && item.flags.x < 1.5) {
         let m = max(mesh, level);
         if (m < 0.03) { discard; }
-        return vec4f(color * m, m);
+        return Pixel(vec4f(color * m, m) * fade, 15u);
     }
     color = shade(color, n, q);
     if (item.flags.x > 1.5) {
@@ -63,5 +71,8 @@ fn fs(in: Varying) -> @location(0) vec4f {
     color = mix(color, ink, 0.28 * mesh);
     color = mix(color, select(vec3f(0.08), vec3f(0.97), g.viewport.w > 0.5), 0.8 * level);
     alpha = max(alpha, 0.85 * level);
-    return vec4f(color * alpha, alpha);
+    if (item.flags.x > 1.5) { return Pixel(vec4f(color * alpha, alpha) * fade, 15u); }
+    let mask = coverage(fade, in.clip.xy);
+    if (mask == 0u) { discard; }
+    return Pixel(vec4f(color * alpha, alpha), mask);
 }

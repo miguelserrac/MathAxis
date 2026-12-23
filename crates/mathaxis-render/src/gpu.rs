@@ -2,7 +2,7 @@
 
 use crate::{
     camera::Eye,
-    scene::{Cone, Item, Look, Scene, Seg, Shader, Shape, Vertex},
+    scene::{Cone, Floor, Item, Look, Scene, Seg, Shader, Shape, Vertex},
 };
 use bytemuck::{Pod, Zeroable};
 use mathaxis_core::document::Fill;
@@ -56,8 +56,8 @@ struct Globals {
     vp: [[f32; 4]; 4],
     eye: [f32; 4],
     forward: [f32; 4],
-    lo: [f32; 4],
-    hi: [f32; 4],
+    center: [f32; 4],
+    unit: [f32; 4],
     size: [f32; 4],
     viewport: [f32; 4],
     clip: [[f32; 4]; 3],
@@ -72,7 +72,26 @@ struct Block {
     grid: [f32; 4],
     levels: [f32; 4],
     flags: [f32; 4],
+    vol_lo: [f32; 4],
+    vol_hi: [f32; 4],
     params: [[f32; 4]; 16],
+}
+
+/// Bloque de las líneas, mallas y flechas.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PlaceBlock {
+    offset: [f32; 4],
+    scale: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FloorBlock {
+    color: [f32; 4],
+    plane: [f32; 4],
+    step: [f32; 4],
+    phase: [f32; 4],
 }
 
 struct Pipes {
@@ -121,6 +140,7 @@ pub struct Renderer {
     lines: wgpu::RenderPipeline,
     meshes: [wgpu::RenderPipeline; 2],
     cones: wgpu::RenderPipeline,
+    floor: wgpu::RenderPipeline,
     grids: HashMap<[u32; 2], (wgpu::Buffer, u32)>,
     pipes: HashMap<u64, Slot>,
     wanted: Arc<Mutex<HashSet<u64>>>,
@@ -201,8 +221,15 @@ fn compile(device: &wgpu::Device, layout: &wgpu::PipelineLayout, s: &Shader) -> 
         [true, false].map(|w| pipeline(device, layout, m, entry, &[], list, cull, w))
     };
     let p = if s.implicit {
-        let fine = module(s.source.replace("SAMPLING", "sample"));
-        let fast = module(s.source.replace("SAMPLING", "center"));
+        let make = |sampling, input, index| {
+            let s = s.source.replace("SAMPLING", sampling);
+            module(
+                s.replace("SAMPLE_INPUT", input)
+                    .replace("SAMPLE_INDEX", index),
+            )
+        };
+        let fine = make("sample", ", @builtin(sample_index) one: u32", "one");
+        let fast = make("center", "", "0u");
         // Solo las caras traseras: también se ve con la cámara dentro.
         let cull = Some(wgpu::Face::Front);
         let [solid, translucent] = pair(&fine, cull);
@@ -287,7 +314,6 @@ impl Renderer {
                 immediate_size: 0,
             })
         };
-        let basic_layout = layout(&[Some(&globals_layout)]);
         let main = layout(&[Some(&globals_layout), Some(&item_layout)]);
         let align = device.limits().min_uniform_buffer_offset_alignment;
         let stride = (size_of::<Block>() as u32).next_multiple_of(align);
@@ -309,7 +335,7 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
                     include_str!("shaders/common.wgsl"),
-                    include_str!("shaders/basic.wgsl")
+                    include_str!("shaders/basic.wgsl"),
                 )
                 .into(),
             ),
@@ -334,7 +360,7 @@ impl Renderer {
             |size: usize, mode, attributes: &[wgpu::VertexAttribute], e, topology, write| {
                 pipeline(
                     device,
-                    &basic_layout,
+                    &main,
                     &module,
                     e,
                     &[Some(wgpu::VertexBufferLayout {
@@ -382,6 +408,17 @@ impl Renderer {
             true,
         );
 
+        let source = concat!(
+            include_str!("shaders/common.wgsl"),
+            include_str!("shaders/floor.wgsl"),
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mathaxis floor"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let entry = ["vs_floor", "fs_floor"];
+        let floor = pipeline(device, &main, &module, entry, &[], strip, None, false);
+
         let (jobs, rx) = channel::<Job>();
         let (tx, done) = channel();
         let wanted: Arc<Mutex<HashSet<u64>>> = Default::default();
@@ -420,6 +457,7 @@ impl Renderer {
             lines,
             meshes,
             cones,
+            floor,
             grids: HashMap::new(),
             pipes: HashMap::new(),
             wanted,
@@ -638,6 +676,7 @@ impl Renderer {
             &scene.camera,
             &scene.bounds,
             scene.equal,
+            scene.open,
             size.map(f64::from),
         );
         let v3 = |p: [f64; 3], w: f64| [p[0] as f32, p[1] as f32, p[2] as f32, w as f32];
@@ -651,9 +690,9 @@ impl Renderer {
         let globals = Globals {
             vp: eye.matrix(),
             eye: v3(eye.from, eye.orthographic as u8 as f64),
-            forward: v3(eye.forward, 0.0),
-            lo: v3(eye.lo, 0.0),
-            hi: v3(eye.hi, 0.0),
+            forward: v3(eye.forward, eye.depth_slope()),
+            center: v3(eye.center, 0.0),
+            unit: v3(eye.unit, 0.0),
             size: v3(eye.half, scene.lighting as u8 as f64),
             viewport: [
                 size[0] as f32,
@@ -662,7 +701,12 @@ impl Renderer {
                 scene.dark as u8 as f32,
             ],
             clip,
-            counts: [clips as f32, eye.scale_y() as f32, 0.0, 0.0],
+            counts: [
+                clips as f32,
+                eye.scale_y() as f32,
+                scene.open as u8 as f32,
+                eye.zone() as f32,
+            ],
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -714,18 +758,20 @@ impl Renderer {
         let mut draws: Vec<Draw> = Vec::new();
         let mut blocks: Vec<u8> = Vec::new();
         for i in &items {
-            let (shader, params, look, dom) = match &i.shape {
+            let (shader, params, look, dom, volume) = match &i.shape {
                 Shape::Surface {
                     shader,
                     params,
                     dom,
+                    volume,
                     look,
-                } => (shader, params, look, Some(dom)),
+                } => (shader, params, look, Some(dom), volume),
                 Shape::Implicit {
                     shader,
                     params,
+                    volume,
                     look,
-                } => (shader, params, look, None),
+                } => (shader, params, look, None, volume),
                 _ => continue,
             };
             let clock = self.clock;
@@ -735,13 +781,17 @@ impl Renderer {
             *used = clock;
             let pipes = p.clone();
             // El coste de los vértices también está acotado.
+            // La zona de un objeto infinito es mayor que una caja.
+            let most = f64::from(q.cells) * if i.fade { 1.5 } else { 1.0 };
             let cells = (q.budget / 40.0 / shader.ops.max(1) as f64)
                 .sqrt()
-                .min(f64::from(q.cells))
-                .max(24.0) as u32;
+                .min(most)
+                .max(32.0) as u32;
+            // Múltiplo de 32: los vértices no se deslizan al desplazar la vista.
+            let cells = cells & !31;
             let grid = dom.map(|_| [cells, cells]);
             let offset = blocks.len() as u32;
-            let b = block(look, params, dom, cells, steps, &eye);
+            let b = block(look, params, dom, volume, cells, steps, &eye, i.fade);
             blocks.extend_from_slice(bytemuck::bytes_of(&b));
             blocks.resize((offset + self.stride) as usize, 0);
             draws.push(Draw {
@@ -751,6 +801,41 @@ impl Renderer {
                 translucent: look.fill != Fill::Solid,
             });
         }
+        // Situación de cada objeto sin sombreador propio.
+        self.data.values_mut().for_each(|c| c.used = false);
+        let mut basic: Vec<(usize, u8, u32)> = Vec::new();
+        let mut floors: Vec<u32> = Vec::new();
+        for i in &items {
+            let (dev, data) = (&self.device, &mut self.data);
+            let drawn = match &i.shape {
+                Shape::Lines(v) if !v.is_empty() => (Self::vertex_data(dev, data, v, None), 0),
+                Shape::Cones(v) if !v.is_empty() => (Self::vertex_data(dev, data, v, None), 1),
+                Shape::Mesh {
+                    vertices,
+                    indices,
+                    translucent,
+                } if !indices.is_empty() => {
+                    let k = Self::vertex_data(dev, data, vertices, Some(indices));
+                    (k, 2 + *translucent as u8)
+                }
+                Shape::Floor(f) => {
+                    floors.push(blocks.len() as u32);
+                    blocks.extend_from_slice(bytemuck::bytes_of(&floor_block(f)));
+                    blocks.resize(blocks.len().next_multiple_of(self.stride as usize), 0);
+                    continue;
+                }
+                _ => continue,
+            };
+            basic.push((drawn.0, drawn.1, blocks.len() as u32));
+            let p = &i.place;
+            let place = PlaceBlock {
+                offset: v3(eye.to_norm(p.origin), i.fade as u8 as f64),
+                scale: v3(std::array::from_fn(|k| p.unit[k] / eye.unit[k]), 0.0),
+            };
+            blocks.extend_from_slice(bytemuck::bytes_of(&place));
+            blocks.resize(blocks.len().next_multiple_of(self.stride as usize), 0);
+        }
+        self.data.retain(|_, c| c.used);
         if blocks.len() as u32 > self.capacity * self.stride {
             self.capacity = (blocks.len() as u32 / self.stride).next_power_of_two();
             (self.blocks, self.blocks_bind) = uniform(
@@ -768,30 +853,6 @@ impl Renderer {
                 self.grid(n);
             }
         }
-        self.data.values_mut().for_each(|c| c.used = false);
-        let mut basic: Vec<(usize, u8)> = Vec::new();
-        for i in &items {
-            let (dev, data) = (&self.device, &mut self.data);
-            match &i.shape {
-                Shape::Lines(v) if !v.is_empty() => {
-                    basic.push((Self::vertex_data(dev, data, v, None), 0));
-                }
-                Shape::Cones(v) if !v.is_empty() => {
-                    basic.push((Self::vertex_data(dev, data, v, None), 1));
-                }
-                Shape::Mesh {
-                    vertices,
-                    indices,
-                    translucent,
-                } if !indices.is_empty() => {
-                    let k = Self::vertex_data(dev, data, vertices, Some(indices));
-                    basic.push((k, 2 + *translucent as u8));
-                }
-                _ => {}
-            }
-        }
-        self.data.retain(|_, c| c.used);
-
         let Some(t) = &self.targets else {
             return fresh;
         };
@@ -839,8 +900,9 @@ impl Renderer {
             }
         };
         let simple = |pass: &mut wgpu::RenderPass, want: u8| {
-            for (k, _) in basic.iter().filter(|b| b.1 == want) {
+            for (k, _, offset) in basic.iter().filter(|b| b.1 == want) {
                 let Some(c) = self.data.get(k) else { continue };
+                pass.set_bind_group(1, &self.blocks_bind, &[*offset]);
                 pass.set_vertex_buffer(0, c.buffer.slice(..));
                 match (want, &c.index) {
                     (0, _) => {
@@ -864,6 +926,11 @@ impl Renderer {
         simple(&mut pass, 2);
         simple(&mut pass, 1);
         simple(&mut pass, 0);
+        for offset in &floors {
+            pass.set_pipeline(&self.floor);
+            pass.set_bind_group(1, &self.blocks_bind, &[*offset]);
+            pass.draw(0..4, 0..1);
+        }
         special(&mut pass, true);
         simple(&mut pass, 3);
         drop(pass);
@@ -872,14 +939,32 @@ impl Renderer {
     }
 }
 
+fn floor_block(f: &Floor) -> FloorBlock {
+    let c = f.color.map(|x| f32::from(x) / 255.0);
+    FloorBlock {
+        color: [c[0], c[1], c[2], 1.0],
+        plane: [f.axis as f32, f.at, f.radius, f.polar as u8 as f32],
+        step: [f.step[0], f.step[1], f.ratio, 0.0],
+        phase: [f.phase[0], f.phase[1], f.origin[0], f.origin[1]],
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn block(
     look: &Look,
     params: &[f32],
     dom: Option<&[[f64; 2]; 2]>,
+    volume: &[[f64; 2]; 3],
     cells: u32,
     steps: f64,
     eye: &Eye,
+    fade: bool,
 ) -> Block {
+    let side = |s: usize, w: f64| {
+        let q = eye.to_norm(std::array::from_fn(|k| volume[k][s]));
+        let q = q.map(|x| x.clamp(-1e30, 1e30) as f32);
+        [q[0], q[1], q[2], w as f32]
+    };
     let c = look.color.map(|x| f32::from(x) / 255.0);
     let mut p = [[0.0; 4]; 16];
     for (i, v) in params.iter().enumerate().take(64) {
@@ -907,8 +992,8 @@ fn block(
         levels: [
             look.levels[0],
             look.levels[1],
-            eye.lo[2] as f32,
-            eye.hi[2] as f32,
+            look.heights[0],
+            look.heights[1],
         ],
         flags: [
             look.fill as u8 as f32,
@@ -916,6 +1001,8 @@ fn block(
             steps as f32,
             look.mesh[0],
         ],
+        vol_lo: side(0, fade as u8 as f64),
+        vol_hi: side(1, 0.0),
         params: p,
     }
 }
