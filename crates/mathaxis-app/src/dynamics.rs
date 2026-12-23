@@ -67,6 +67,9 @@ pub struct Run {
     pub cycle: Vec<f64>,
 }
 
+/// Trayectorias que se dibujan como mucho en un barrido.
+pub const MAX_TRACKS: u32 = 60;
+
 /// Ejes que se dibujan: los elegidos o los primeros estados.
 pub fn axes(sim: &Simulation, states: usize, n: usize) -> Vec<usize> {
     let chosen: Vec<usize> = sim.axes.iter().copied().filter(|i| *i < states).collect();
@@ -144,7 +147,15 @@ pub fn run(src: &Source, sim: &Simulation, v: &Values, ctl: &Control) -> Result<
                 return Ok(out);
             }
             if swept {
-                out.sweep = maps::sweep(&b, &y.param, &range(y.count.min(60)), t0, &y0, sim, ctl);
+                out.sweep = maps::sweep(
+                    &b,
+                    &y.param,
+                    &range(y.count.min(MAX_TRACKS)),
+                    t0,
+                    &y0,
+                    sim,
+                    ctl,
+                );
                 return Ok(out);
             }
             let starts = std::iter::once(y0.clone())

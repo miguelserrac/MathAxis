@@ -110,6 +110,7 @@ pub fn shoot(
                     Quality::STILL,
                     &t,
                     bg,
+                    &mut None,
                     &mut register,
                 );
             }

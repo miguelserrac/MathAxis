@@ -235,6 +235,45 @@ pub struct Scene {
     pub items: Vec<Item>,
 }
 
+impl Scene {
+    /// Resumen del contenido: si no cambia, la imagen anterior sigue valiendo.
+    pub fn key(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        let head = (&self.camera, &self.bounds, &self.clips);
+        format!("{head:?}{}{}{}", self.equal, self.lighting, self.dark).hash(&mut h);
+        for i in &self.items {
+            i.id.hash(&mut h);
+            match &i.shape {
+                Shape::Surface {
+                    shader,
+                    params,
+                    dom,
+                    look,
+                } => {
+                    shader.key.hash(&mut h);
+                    h.write(bytemuck::cast_slice(params));
+                    format!("{dom:?}{look:?}").hash(&mut h);
+                }
+                Shape::Implicit {
+                    shader,
+                    params,
+                    look,
+                } => {
+                    shader.key.hash(&mut h);
+                    h.write(bytemuck::cast_slice(params));
+                    format!("{look:?}").hash(&mut h);
+                }
+                Shape::Lines(l) => h.write(bytemuck::cast_slice(l)),
+                // Las mallas y los conos se guardan y se comparten.
+                Shape::Mesh { vertices, .. } => Arc::as_ptr(vertices).hash(&mut h),
+                Shape::Cones(c) => h.write(bytemuck::cast_slice(c)),
+            }
+        }
+        h.finish()
+    }
+}
+
 /// Prepara una malla de la CPU para dibujarla.
 pub fn mesh_shape(
     m: &Mesh,

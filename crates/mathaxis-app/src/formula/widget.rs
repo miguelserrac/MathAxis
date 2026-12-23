@@ -3,7 +3,7 @@
 use super::{
     edit::{Editor, Key},
     layout::{layout, Draw, Layout},
-    tree::{parse, seq_at, to_text, to_text_map, words, Cursor, Seq},
+    tree::{parse, seq_at, to_text, to_text_map, words, Cursor, Delim, Node, Seq},
 };
 use crate::theme::{self, Tokens};
 use egui::{
@@ -16,7 +16,7 @@ use mathaxis_core::{
     parser::ParseCtx,
     print,
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 /// Relación entre el cuerpo de la fuente y el tamaño que entiende egui.
 fn font_scale(p: &Painter) -> f32 {
@@ -70,7 +70,61 @@ pub fn paint(p: &Painter, l: &Layout, at: Pos2, color: Color32) {
 
 /// Fórmula de un resultado.
 pub fn expr_layout(e: &Expr, decimals: bool, size: f32) -> Layout {
-    layout(&parse(&print::to_text(e, decimals), &ctx_of(e)), size)
+    let text = powers_of_ten(&print::to_text(e, decimals));
+    let mut s = parse(&text, &ctx_of(e));
+    bare_fractions(&mut s);
+    layout(&s, size)
+}
+
+/// `1.5e-7` se ve como 1.5 · 10⁻⁷. Una suma lleva espacios, así que `2e - 7` no
+/// se confunde.
+fn powers_of_ten(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        let sign = usize::from(c.get(i + 1) == Some(&'-'));
+        if c[i] == 'e' && i > 0 && digit(i - 1) && digit(i + 1 + sign) {
+            let mut j = i + 1 + sign;
+            while digit(j) {
+                j += 1;
+            }
+            out.push_str("*10^(");
+            out.extend(&c[i + 1..j]);
+            out.push(')');
+            i = j;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Una fracción sola no necesita paréntesis, salvo como base de una potencia o
+/// argumento de una función.
+fn bare_fractions(s: &mut Seq) {
+    for i in 0..s.len() {
+        for k in 0..s[i].children() {
+            bare_fractions(s[i].child_mut(k));
+        }
+        let next = s.get(i + 1);
+        let free = i == 0 || s[i - 1].char().is_some_and(|c| "+-*=,<> ".contains(c));
+        if !free || matches!(next, Some(Node::Sup(_))) || next.and_then(Node::char) == Some('!') {
+            continue;
+        }
+        if let Node::Group {
+            delim: Delim::Paren,
+            body,
+            ..
+        } = &mut s[i]
+        {
+            if let [Node::Frac(..)] = body[..] {
+                s[i] = body.remove(0);
+            }
+        }
+    }
 }
 
 /// Las funciones que aparecen en la expresión se leen como tales.
@@ -128,6 +182,8 @@ pub struct State {
     touched: f64,
     /// Filas que sobran al pegar varias líneas.
     pub extra: Vec<String>,
+    /// Maquetación de la fórmula mientras no se edita.
+    cache: Option<(String, f32, Arc<Layout>)>,
 }
 
 impl State {
@@ -141,6 +197,7 @@ impl State {
             scroll: 0.0,
             touched: 0.0,
             extra: Vec::new(),
+            cache: None,
         }
     }
 
@@ -150,11 +207,24 @@ impl State {
             return;
         }
         self.text = text.into();
+        self.cache = None;
         let old = self.history.iter().rev().find(|h| h.0 == text);
         self.editor = match old {
             Some((_, e)) => e.clone(),
             None => Editor::new(parse(text, ctx)),
         };
+    }
+
+    /// Fórmula maquetada; solo se rehace si cambia.
+    fn layout(&mut self, size: f32) -> Arc<Layout> {
+        match &self.cache {
+            Some((t, s, l)) if *t == self.text && *s == size => l.clone(),
+            _ => {
+                let l = Arc::new(layout(&self.editor.root, size));
+                self.cache = Some((self.text.clone(), size, l.clone()));
+                l
+            }
+        }
     }
 
     fn remember(&mut self) {
@@ -262,7 +332,7 @@ impl Field<'_> {
         let mut out = Output::default();
         let t = Tokens::of(ui);
         let width = ui.available_width();
-        let mut l = layout(&s.editor.root, self.size);
+        let mut l = s.layout(self.size);
         let pad = 5.0;
         let height = |l: &Layout| (l.height() + 2.0 * pad).max(self.size * 1.9);
         let focused = ui.memory(|m| m.has_focus(self.id));
@@ -326,7 +396,10 @@ impl Field<'_> {
                     s.dismissed = false;
                 }
             }
-            l = layout(&s.editor.root, self.size);
+            // Lo que se está escribiendo puede cambiar de forma sin cambiar de
+            // texto: un hueco vacío que se abre o se cierra.
+            s.cache = None;
+            l = s.layout(self.size);
             // El cursor siempre a la vista.
             if let Some(c) = l.caret(&s.editor.cursor) {
                 let view = width - 6.0;

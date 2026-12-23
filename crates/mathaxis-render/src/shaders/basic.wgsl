@@ -47,7 +47,10 @@ fn vs_line(@builtin(vertex_index) i: u32, s: Seg) -> LineOut {
     let p = select(pa - dir * r, pb + dir * r, end > 0.5) + side * y * r;
     let c = select(a, b, end > 0.5);
     // Un poco más cerca que la superficie sobre la que se apoya.
-    let z = c.z / c.w - 0.0006;
+    // El extremo redondeado sigue la pendiente: si no, taparía al segmento contiguo.
+    let dz = b.z / b.w - a.z / a.w;
+    let tip = dz * min(r / max(len, 1e-3), 4.0);
+    let z = c.z / c.w + select(-tip, tip, end > 0.5) - 0.0006;
     out.clip = vec4f(p / half_size, max(z, 0.0), 1.0);
     out.at = vec3f(select(-r, len + r, end > 0.5), y * r, len);
     out.width = w;
@@ -58,15 +61,21 @@ fn vs_line(@builtin(vertex_index) i: u32, s: Seg) -> LineOut {
     return out;
 }
 
+struct LineColor {
+    @location(0) color: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+
 @fragment
-fn fs_line(in: LineOut) -> @location(0) vec4f {
+fn fs_line(in: LineOut) -> LineColor {
     if ((in.kind & 8u) != 0u) {
         let p = to_world(in.q);
         if (outside_box(p) || clipped(p)) { discard; }
     }
     let over = max(max(-in.at.x, in.at.x - in.at.z), 0.0);
     let d = length(vec2f(over, in.at.y));
-    var a = clamp(0.5 * in.width + 0.5 - d, 0.0, 1.0) * in.color.a;
+    let cover = clamp(0.5 * in.width + 0.5 - d, 0.0, 1.0);
+    let a = cover * in.color.a;
     let dash = in.kind & 3u;
     if (dash == 1u && fract(in.along / 0.075) > 0.58) { discard; }
     if (dash == 2u && fract(in.along / 0.03) > 0.42) { discard; }
@@ -78,7 +87,8 @@ fn fs_line(in: LineOut) -> @location(0) vec4f {
         let z = sqrt(max(1.0 - dot(n, n), 0.0));
         c = clamp(c * (0.55 + 0.5 * z) + vec3f(0.12 * pow(z, 12.0)), vec3f(0.0), vec3f(1.0));
     }
-    return vec4f(c * a, a);
+    // El borde suavizado queda algo detrás del trazo de los segmentos vecinos.
+    return LineColor(vec4f(c * a, a), in.clip.z + 0.0004 * (1.0 - cover));
 }
 
 // Mallas calculadas en la CPU.

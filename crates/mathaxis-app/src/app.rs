@@ -1,0 +1,1409 @@
+//! Ventana principal: estado, acciones y ciclo de cada fotograma.
+
+use crate::{
+    actions::{self, BottomTab, Cmd, Side},
+    dialogs::Dialog,
+    dynamics::Source,
+    engine::{Engine, Play},
+    export,
+    formula::widget::State,
+    list::Shown,
+    palette::PaletteState,
+    recovery::Recovery,
+    settings::Settings,
+    tools,
+    viewer::Viewer,
+};
+use egui::{Context, ViewportCommand};
+use mathaxis_core::{
+    document::{
+        Animation, ClipPlane, Coords, Document, RowType, SimView, Simulation, View, ViewMode,
+        MAX_CLIPS,
+    },
+    examples,
+    model::{Kind, SurfaceForm},
+    parser::ParseCtx,
+    presets, project,
+    strings::fill,
+    Command, Lang, Msg, Session, S,
+};
+use mathaxis_mcp::{Hub, McpConfig};
+use mathaxis_render::Renderer;
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Uso de un diálogo de archivo del sistema.
+#[derive(Clone, Debug)]
+pub enum Pick {
+    Open,
+    SaveAs,
+    /// Contenido ya preparado, su extensión y el nombre del tipo.
+    Write(Arc<Vec<u8>>, &'static str, S),
+    Image(crate::capture::Shot),
+    /// Carpeta permitida a los clientes MCP.
+    Folder,
+}
+
+/// Aviso de un trabajo en segundo plano.
+pub enum Event {
+    Picked(Pick, PathBuf),
+    Opened(PathBuf, Box<Result<Document, Msg>>),
+    Saved(PathBuf, Arc<Document>),
+    Exported(PathBuf),
+    Pixels(egui::ColorImage),
+    Mesh(u64, Box<Result<export::Prepared, Msg>>),
+    Failed(String),
+}
+
+/// Acción aplazada hasta resolver los cambios sin guardar.
+#[derive(Clone, Debug)]
+pub enum Pending {
+    Cmd(Cmd),
+    Quit,
+}
+
+pub struct Notice {
+    pub text: String,
+    pub at: Instant,
+    pub error: bool,
+    pub mcp: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RibbonTab {
+    Graph,
+    Calculus,
+    Algebra,
+    Dynamics,
+    Export,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectorTab {
+    Analysis,
+    Style,
+    View,
+}
+
+/// Opciones de arranque.
+#[derive(Clone, Debug, Default)]
+pub struct Start {
+    pub open: Option<PathBuf>,
+    /// Pruebas de interfaz: sin servidor ni recuperación.
+    pub quiet: bool,
+}
+
+pub struct App {
+    pub ctx: Context,
+    pub hub: Arc<Hub>,
+    /// Documento que se dibuja en este fotograma.
+    pub doc: Arc<Document>,
+    pub engine: Engine,
+    pub renderer: Renderer,
+    pub gpu: egui_wgpu::RenderState,
+    pub backend: String,
+    pub settings: Settings,
+    saved_settings: Settings,
+    pub mcp: McpConfig,
+    pub path: Option<PathBuf>,
+    pub selected: Option<String>,
+    /// Fila cuya fórmula tiene el cursor.
+    pub editing: Option<String>,
+    /// Fila que debe recibir el cursor en este fotograma.
+    pub focus: Option<String>,
+    pub editors: HashMap<String, State>,
+    pub list: crate::list::ListState,
+    /// Resultados ya maquetados.
+    pub shown: HashMap<String, Shown>,
+    pub viewer: Viewer,
+    pub ribbon: RibbonTab,
+    pub tab: InspectorTab,
+    pub bottom: BottomTab,
+    pub forms: crate::inspector::Forms,
+    pub table: crate::bottom::TableForm,
+    pub dialog: Option<Dialog>,
+    pub palette: PaletteState,
+    pub notices: Vec<Notice>,
+    pub events: crossbeam_channel::Receiver<Event>,
+    pub tx: crossbeam_channel::Sender<Event>,
+    pub icon: egui::TextureHandle,
+    pub frame_ms: f32,
+    pub memory: (Instant, usize),
+    recovery: Option<Recovery>,
+    /// Acciones del menú Editar que se entregan al campo que tiene el cursor.
+    pub inject: Vec<egui::Event>,
+    /// Momento del último cambio de texto, para agrupar los de deshacer.
+    pub typed: Option<Instant>,
+    /// Filas dibujables del fotograma anterior.
+    drawables: usize,
+    quitting: bool,
+    /// Pruebas de interfaz: los ajustes no se leen ni se guardan.
+    quiet: bool,
+}
+
+/// Duración visible de un aviso.
+const NOTICE: Duration = Duration::from_secs(6);
+/// Pausa al escribir que cierra un paso de deshacer.
+const PAUSE: Duration = Duration::from_millis(800);
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Start) -> Result<Self, String> {
+        let ctx = cc.egui_ctx.clone();
+        crate::theme::install(&ctx);
+        let gpu = cc
+            .wgpu_render_state
+            .clone()
+            .ok_or("No hay un adaptador gráfico compatible / No compatible graphics adapter")?;
+        let backend = match gpu.adapter.get_info().backend {
+            wgpu::Backend::Dx12 => "DX12",
+            wgpu::Backend::Vulkan => "Vulkan",
+            wgpu::Backend::Metal => "Metal",
+            wgpu::Backend::Gl => "OpenGL",
+            _ => "wgpu",
+        };
+        let settings = if start.quiet {
+            Settings::default()
+        } else {
+            Settings::load()
+        };
+        let repaint = {
+            let ctx = ctx.clone();
+            Arc::new(move || ctx.request_repaint())
+        };
+        let (tx, events) = crossbeam_channel::unbounded();
+        let r = repaint.clone();
+        let icon = crate::load_png(include_bytes!("../../../assets/icon.png")).unwrap_or_default();
+        let size = [icon.width as usize, icon.height as usize];
+        let image = if icon.rgba.is_empty() {
+            egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba)
+        };
+        let mut app = Self {
+            hub: Arc::new(Hub::new(repaint.clone())),
+            doc: Arc::default(),
+            engine: Engine::new(repaint, start.quiet),
+            renderer: Renderer::new(&gpu.device, &gpu.queue, move || r()),
+            backend: backend.into(),
+            saved_settings: settings.clone(),
+            settings,
+            mcp: McpConfig::load(),
+            path: None,
+            selected: None,
+            editing: None,
+            focus: None,
+            editors: HashMap::new(),
+            list: Default::default(),
+            shown: HashMap::new(),
+            viewer: Viewer::default(),
+            ribbon: RibbonTab::Graph,
+            tab: InspectorTab::Analysis,
+            bottom: BottomTab::Results,
+            forms: Default::default(),
+            table: Default::default(),
+            dialog: None,
+            palette: PaletteState::default(),
+            notices: Vec::new(),
+            events,
+            tx,
+            icon: ctx.load_texture("icon", image, egui::TextureOptions::LINEAR),
+            frame_ms: 16.7,
+            memory: (Instant::now(), 0),
+            recovery: None,
+            inject: Vec::new(),
+            typed: None,
+            drawables: 0,
+            quitting: false,
+            quiet: start.quiet,
+            gpu,
+            ctx,
+        };
+        app.apply_theme();
+        app.ctx.set_zoom_factor(app.settings.scale);
+        app.hub.session.lock().open(new_document());
+        if !start.quiet {
+            app.recovery = Recovery::start();
+            if let Some(f) = app.recovery.as_mut().and_then(Recovery::take_lost) {
+                app.dialog = Some(Dialog::Recover(f));
+            }
+        }
+        if let Some(p) = &start.open {
+            app.open_path(p);
+        }
+        app.refresh();
+        Ok(app)
+    }
+
+    pub fn apply_theme(&self) {
+        self.ctx.set_theme(if self.settings.dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+    }
+
+    pub fn lang(&self) -> Lang {
+        self.settings.lang
+    }
+
+    /// Texto en el idioma de la interfaz.
+    pub fn t(&self, s: S) -> &'static str {
+        s.text(self.settings.lang)
+    }
+
+    pub fn tf(&self, s: S, args: &[&str]) -> String {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        fill(self.t(s), &args)
+    }
+
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.push_notice(text.into(), false, false);
+    }
+
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.push_notice(text.into(), true, false);
+    }
+
+    pub fn push_notice(&mut self, text: String, error: bool, mcp: bool) {
+        self.notices.retain(|n| n.text != text);
+        self.notices.push(Notice {
+            text,
+            at: Instant::now(),
+            error,
+            mcp,
+        });
+        if self.notices.len() > 3 {
+            self.notices.remove(0);
+        }
+    }
+
+    /// Ejecuta `f` en otro hilo y entrega su resultado a la interfaz.
+    pub fn spawn(&self, f: impl FnOnce() -> Option<Event> + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            let e =
+                r.unwrap_or_else(|_| Some(Event::Failed("Error interno / Internal error".into())));
+            if let Some(e) = e {
+                // Si la ventana ya se cerró no queda nadie a quien informar.
+                let _ = tx.send(e);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    // --- Documento ---------------------------------------------------------
+
+    /// Relee el documento y pone al día el modelo.
+    pub fn refresh(&mut self) {
+        self.doc = self.hub.session.lock().doc().clone();
+        self.engine.update(&self.doc);
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|id| self.doc.row(id).is_err())
+        {
+            self.selected = None;
+        }
+    }
+
+    /// Aplica un cambio como paso de deshacer. Lo creado se ve en el siguiente
+    /// fotograma.
+    pub fn run(&mut self, c: Command, label: S) -> Vec<String> {
+        let text = self.t(label);
+        let r = self.hub.session.lock().execute(c, text);
+        self.ctx.request_repaint();
+        match r {
+            Ok(ids) => ids,
+            Err(m) => {
+                let t = m.text(self.lang());
+                self.error(t);
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn seal(&self) {
+        self.hub.session.lock().seal();
+    }
+
+    /// Cambia la vista. Los ajustes seguidos forman un solo paso.
+    pub fn view(&mut self, f: impl FnOnce(&mut View)) {
+        let mut v = self.hub.session.lock().doc().view.clone();
+        f(&mut v);
+        self.run(Command::SetView(Box::new(v)), S::ChangeView);
+    }
+
+    /// Navegación con el ratón: no entra en el historial.
+    pub fn navigate(&mut self, f: impl FnOnce(&mut View)) {
+        let mut s = self.hub.session.lock();
+        let mut v = s.doc().view.clone();
+        f(&mut v);
+        if v.check().is_ok() && v != s.doc().view {
+            s.transient(|d| d.view = v);
+            self.ctx.request_repaint();
+        }
+    }
+
+    pub fn style(&mut self, id: &str, f: impl FnOnce(&mut mathaxis_core::document::Style)) {
+        let style = self
+            .hub
+            .session
+            .lock()
+            .doc()
+            .row(id)
+            .map(|r| r.style.clone());
+        if let Ok(mut style) = style {
+            f(&mut style);
+            self.run(
+                Command::SetStyle {
+                    id: id.into(),
+                    style,
+                },
+                S::ChangeStyle,
+            );
+        }
+    }
+
+    pub fn simulate(&mut self, system: &str, f: impl FnOnce(&mut Simulation)) {
+        let mut s = self.hub.session.lock().doc().simulation(system);
+        f(&mut s);
+        self.run(Command::SetSimulation(Box::new(s)), S::ChangeSimulation);
+    }
+
+    pub fn index(&self) -> Option<usize> {
+        self.doc.index(self.selected.as_deref()?).ok()
+    }
+
+    pub fn kind(&self) -> Option<&Kind> {
+        self.engine.model.rows.get(self.index()?).map(|r| &r.kind)
+    }
+
+    /// Sistema dinámico activo: el de la fila seleccionada o el primero.
+    pub fn system(&self) -> Option<(usize, Source)> {
+        let own = self.index().and_then(|i| {
+            let s = self.engine.source(i)?;
+            Some((i, s))
+        });
+        own.or_else(|| {
+            let i = *self.engine.leaders(&self.doc).first()?;
+            Some((i, self.engine.source(i)?))
+        })
+    }
+
+    /// Crea los parámetros que faltan en una fila que se da por terminada.
+    pub fn commit(&mut self, id: &str) {
+        let made = {
+            let mut s = self.hub.session.lock();
+            let made = s.define_missing(Some(id));
+            s.seal();
+            made
+        };
+        if !made.is_empty() {
+            self.ctx.request_repaint();
+        }
+    }
+
+    pub fn commit_all(&mut self) {
+        let mut s = self.hub.session.lock();
+        s.define_missing(None);
+        s.seal();
+    }
+
+    /// Añade filas tras la seleccionada y devuelve sus identificadores.
+    pub fn insert(&mut self, rows: Vec<String>, label: S) -> Vec<String> {
+        let blank = self.blank_row();
+        let after = match (blank, self.index()) {
+            (Some(i), _) => i,
+            (None, Some(i)) => i + 1,
+            _ => self.doc.expressions.len(),
+        };
+        let folder = blank
+            .or(self.index())
+            .and_then(|i| self.doc.expressions[i].folder.clone());
+        let adds: Vec<Command> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(k, input)| Command::Add {
+                input,
+                kind: RowType::Expression,
+                index: Some(after + k),
+                folder: folder.clone(),
+                color: None,
+            })
+            .collect();
+        let mut list: Vec<Command> = self.take_blank(blank).into_iter().collect();
+        list.extend(adds);
+        let ids = self.run(Command::Batch(list), label);
+        self.commit_all();
+        if let Some(id) = ids.last() {
+            self.viewer.reveal = Some(id.clone());
+        }
+        ids
+    }
+
+    /// Fila vacía que se puede aprovechar: la seleccionada o la última.
+    fn blank_row(&self) -> Option<usize> {
+        let e = &self.doc.expressions;
+        let i = self.index().or(e.len().checked_sub(1))?;
+        (e[i].is_expression() && e[i].input.trim().is_empty()).then_some(i)
+    }
+
+    fn take_blank(&mut self, i: Option<usize>) -> Option<Command> {
+        let id = self.doc.expressions[i?].id.clone();
+        if self.editing.as_ref() == Some(&id) {
+            self.editing = None;
+        }
+        self.focus = None;
+        Some(Command::Remove { ids: vec![id] })
+    }
+
+    fn new_row(&mut self, kind: RowType, input: &str) {
+        let at = self.index().map(|i| i + 1);
+        let folder = self
+            .index()
+            .and_then(|i| self.doc.expressions[i].folder.clone());
+        let ids = self.run(
+            Command::Add {
+                input: input.into(),
+                kind,
+                index: at,
+                folder,
+                color: None,
+            },
+            S::AddRow,
+        );
+        if let Some(id) = ids.first() {
+            self.selected = Some(id.clone());
+            self.focus = Some(id.clone());
+        }
+    }
+
+    // --- Archivos ----------------------------------------------------------
+
+    pub fn name(&self) -> String {
+        let stem = self.path.as_ref().and_then(|p| p.file_stem());
+        match stem {
+            Some(s) => s.to_string_lossy().into_owned(),
+            None if !self.doc.title.is_empty() => self.doc.title.clone(),
+            None => self.t(S::Untitled).into(),
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.hub.session.lock().is_dirty()
+    }
+
+    pub fn title(&self) -> String {
+        let star = if self.is_dirty() { "*" } else { "" };
+        format!("{}{star} — MathAxis", self.name())
+    }
+
+    /// Sustituye el documento abierto.
+    pub fn load(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.hub.animated.lock().clear();
+        self.hub.session.lock().open(doc);
+        self.engine.play.clear();
+        self.path = path;
+        self.selected = None;
+        self.editing = None;
+        self.editors.clear();
+        self.shown.clear();
+        self.viewer.forget();
+        self.refresh();
+        self.selected = self.doc.expressions.first().map(|r| r.id.clone());
+        self.drawables = self.count_drawables();
+        if let Some(r) = &mut self.recovery {
+            r.clear();
+        }
+    }
+
+    pub fn open_path(&mut self, p: &Path) {
+        let p = p.to_owned();
+        self.spawn(move || {
+            let r = project::load(&p);
+            Some(Event::Opened(p, Box::new(r)))
+        });
+    }
+
+    fn save_to(&mut self, path: PathBuf) {
+        let doc = self.hub.session.lock().doc().clone();
+        let lang = self.lang();
+        self.spawn(move || {
+            Some(match project::save(&path, &doc) {
+                Ok(()) => Event::Saved(path, doc),
+                Err(e) => Event::Failed(e.text(lang)),
+            })
+        });
+    }
+
+    pub fn save(&mut self) {
+        match self.path.clone() {
+            Some(p) => self.save_to(p),
+            None => self.pick(Pick::SaveAs),
+        }
+    }
+
+    /// Abre un diálogo de archivo del sistema sin bloquear la interfaz.
+    pub fn pick(&self, what: Pick) {
+        let l = self.lang();
+        let name = file_name(&self.name());
+        self.spawn(move || {
+            let d = rfd::FileDialog::new();
+            let kind = S::ProjectFile.text(l);
+            let save = |ext: &str, kind: &str| {
+                rfd::FileDialog::new()
+                    .add_filter(kind, &[ext])
+                    .set_file_name(format!("{name}.{ext}"))
+                    .save_file()
+                    .map(|p| p.with_extension(ext))
+            };
+            let path = match &what {
+                Pick::Open => d.add_filter(kind, &[project::EXTENSION]).pick_file(),
+                Pick::SaveAs => save(project::EXTENSION, kind),
+                Pick::Write(_, ext, kind) => save(ext, kind.text(l)),
+                Pick::Image(_) => save("png", S::PngFile.text(l)),
+                Pick::Folder => d.pick_folder(),
+            };
+            path.map(|p| Event::Picked(what, p))
+        });
+    }
+
+    fn on_event(&mut self, e: Event) {
+        let l = self.lang();
+        match e {
+            Event::Picked(Pick::Open, p) => self.exec(Cmd::OpenPath(p)),
+            Event::Picked(Pick::SaveAs, p) => self.save_to(p),
+            Event::Picked(Pick::Folder, p) => self.allow_folder(p),
+            Event::Picked(Pick::Write(bytes, ..), p) => self.spawn(move || {
+                Some(match project::write_atomic(&p, &bytes) {
+                    Ok(()) => Event::Exported(p),
+                    Err(e) => Event::Failed(e.text(l)),
+                })
+            }),
+            Event::Picked(Pick::Image(shot), p) => {
+                let job = self.image_job(shot);
+                self.spawn(move || {
+                    let r = job()
+                        .and_then(|i| i.png())
+                        .and_then(|b| project::write_atomic(&p, &b).map_err(|e| e.text(l)));
+                    Some(match r {
+                        Ok(()) => Event::Exported(p),
+                        Err(e) => Event::Failed(e),
+                    })
+                });
+            }
+            Event::Opened(p, r) => match *r {
+                Ok(doc) => {
+                    self.settings.remember(&p);
+                    self.load(doc, Some(p));
+                    let t = self.tf(S::Opened, &[&self.name()]);
+                    self.notify(t);
+                }
+                Err(e) => {
+                    self.settings.recent.retain(|r| *r != p);
+                    self.error(e.text(l));
+                }
+            },
+            Event::Saved(p, doc) => {
+                self.hub.session.lock().mark_saved_as(doc);
+                if let Some(r) = &mut self.recovery {
+                    r.clear();
+                }
+                self.settings.remember(&p);
+                let t = self.tf(S::SavedTo, &[&p.display().to_string()]);
+                self.path = Some(p);
+                self.notify(t);
+                if let Some(Dialog::Unsaved(after, true)) = self.dialog.take() {
+                    self.resume(after);
+                }
+            }
+            Event::Exported(p) => {
+                let t = self.tf(S::ExportedTo, &[&p.display().to_string()]);
+                self.notify(t);
+            }
+            Event::Pixels(i) => {
+                self.ctx.copy_image(i);
+                self.notify(self.t(S::ImageCopied));
+            }
+            Event::Mesh(id, r) => {
+                if let Some(Dialog::Mesh(d)) = &mut self.dialog {
+                    d.receive(id, *r);
+                }
+            }
+            Event::Failed(t) => {
+                if let Some(Dialog::Unsaved(_, saving)) = &mut self.dialog {
+                    *saving = false;
+                }
+                self.error(t);
+            }
+        }
+    }
+
+    /// Trabajo que dibuja el visor en una imagen.
+    pub fn image_job(
+        &self,
+        shot: crate::capture::Shot,
+    ) -> impl FnOnce() -> Result<mathaxis_render::capture::Image, String> + Send + 'static {
+        let (d, q) = (self.gpu.device.clone(), self.gpu.queue.clone());
+        let (doc, play) = (self.doc.clone(), self.engine.play.clone());
+        move || crate::capture::shoot(&d, &q, &doc, &play, &shot)
+    }
+
+    /// Continúa la acción aplazada por cambios sin guardar.
+    pub fn resume(&mut self, p: Pending) {
+        self.hub.session.lock().mark_saved();
+        match p {
+            Pending::Cmd(c) => self.exec(c),
+            Pending::Quit => {
+                self.quitting = true;
+                self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    // --- Acciones ----------------------------------------------------------
+
+    /// Motivo por el que una acción no se puede usar ahora.
+    pub fn why(&self, c: &Cmd) -> Option<S> {
+        let kind = self.kind();
+        match c {
+            Cmd::Undo if self.hub.session.lock().can_undo().is_none() => Some(S::NothingToUndo),
+            Cmd::Redo if self.hub.session.lock().can_redo().is_none() => Some(S::NothingToRedo),
+            Cmd::Cut | Cmd::Copy | Cmd::Duplicate | Cmd::Delete if self.selected.is_none() => {
+                Some(S::WhySelect)
+            }
+            Cmd::Tool(t) => tools::rows(*t, &self.engine.model, &self.doc, self.index()).err(),
+            Cmd::Levels => match kind {
+                Some(Kind::Surface(s)) if s.form == SurfaceForm::Z => None,
+                _ => Some(S::WhySurface),
+            },
+            Cmd::Cut3 if self.doc.view.clip_planes.len() >= MAX_CLIPS => Some(S::WhyClips),
+            Cmd::Animate => match kind {
+                Some(Kind::Field(_) | Kind::Param(..) | Kind::Ode(_) | Kind::Map { .. }) => None,
+                Some(Kind::Calc(c)) if matches!(**c, mathaxis_core::Calc::Transform(_)) => None,
+                _ => Some(S::WhyAnimate),
+            },
+            Cmd::Play | Cmd::Restart if self.system().is_none() => Some(S::WhySystem),
+            Cmd::Method(_) => match self.system() {
+                Some((_, Source::Ode(_))) => None,
+                _ => Some(S::WhyOde),
+            },
+            Cmd::SimView(v) => match self.system() {
+                None => Some(S::WhySystem),
+                Some((_, Source::Map(_))) if matches!(v, SimView::Phase | SimView::Sweep) => {
+                    Some(S::WhyOde)
+                }
+                Some((_, Source::Ode(s))) if *v == SimView::Phase && s.states.len() != 2 => {
+                    Some(S::WhyTwoStates)
+                }
+                Some((i, _))
+                    if matches!(v, SimView::Bifurcation | SimView::Sweep)
+                        && self.engine.params_of(i).is_empty() =>
+                {
+                    Some(S::WhyParameter)
+                }
+                _ => None,
+            },
+            Cmd::Mesh(_) => self.exportable().is_none().then_some(S::WhyMesh),
+            Cmd::Data(_) | Cmd::CopyTable => {
+                (!crate::bottom::has_table(self)).then_some(S::WhyTable)
+            }
+            _ => None,
+        }
+    }
+
+    /// Fila cuya superficie se exporta: la seleccionada o la primera que la tenga.
+    pub fn exportable(&self) -> Option<usize> {
+        let ok = |i: &usize| {
+            self.engine
+                .model
+                .rows
+                .get(*i)
+                .is_some_and(|r| crate::engine::exportable(&r.kind).is_some())
+        };
+        self.index()
+            .filter(ok)
+            .or_else(|| (0..self.engine.model.rows.len()).find(ok))
+    }
+
+    pub fn exec(&mut self, c: Cmd) {
+        if let Some(why) = self.why(&c) {
+            self.error(self.t(why));
+            return;
+        }
+        // Sustituir el proyecto descarta el trabajo: se pide confirmación.
+        if matches!(c, Cmd::New | Cmd::Open | Cmd::OpenPath(_) | Cmd::Example(_)) && self.is_dirty()
+        {
+            self.dialog = Some(Dialog::Unsaved(Pending::Cmd(c), false));
+            return;
+        }
+        match c {
+            Cmd::New => {
+                self.load(new_document(), None);
+                self.focus = self.doc.expressions.first().map(|r| r.id.clone());
+            }
+            Cmd::Open => self.pick(Pick::Open),
+            Cmd::OpenPath(p) => self.open_path(&p),
+            Cmd::Save => self.save(),
+            Cmd::SaveAs => self.pick(Pick::SaveAs),
+            Cmd::Example(id) => {
+                if let Some(e) = examples::find(id) {
+                    let mut doc = e.document();
+                    doc.title = self.t(e.name).into();
+                    self.load(doc, None);
+                }
+            }
+            Cmd::Quit => self.ctx.send_viewport_cmd(ViewportCommand::Close),
+            Cmd::Undo => {
+                let l = self.hub.session.lock().undo();
+                if let Some(l) = l {
+                    let t = self.tf(S::Undone, &[&l]);
+                    self.notify(t);
+                }
+            }
+            Cmd::Redo => {
+                let l = self.hub.session.lock().redo();
+                if let Some(l) = l {
+                    let t = self.tf(S::Redone, &[&l]);
+                    self.notify(t);
+                }
+            }
+            Cmd::Cut | Cmd::Copy | Cmd::Paste if self.is_typing() => {
+                if c == Cmd::Paste {
+                    self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                } else {
+                    self.inject.push(if c == Cmd::Cut {
+                        egui::Event::Cut
+                    } else {
+                        egui::Event::Copy
+                    });
+                }
+            }
+            Cmd::Cut | Cmd::Copy => {
+                if let Some(r) = self.index().map(|i| self.doc.expressions[i].clone()) {
+                    self.ctx.copy_text(r.input);
+                    if c == Cmd::Cut {
+                        self.exec(Cmd::Delete);
+                    }
+                }
+            }
+            Cmd::Paste => self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Cmd::Duplicate => {
+                if let Some(id) = self.selected.clone() {
+                    let ids = self.run(Command::Duplicate { id }, S::Duplicate);
+                    self.selected = ids.first().cloned().or(self.selected.take());
+                }
+            }
+            Cmd::Delete => {
+                if let Some(id) = self.selected.clone() {
+                    self.remove(&id);
+                }
+            }
+            Cmd::Settings => self.dialog = Some(Dialog::Settings),
+            Cmd::Rows => self.settings.rows ^= true,
+            Cmd::Inspector => self.settings.inspector ^= true,
+            Cmd::Bottom => self.settings.bottom ^= true,
+            Cmd::BottomTab(t) => {
+                self.settings.bottom = !(self.settings.bottom && self.bottom == t);
+                self.bottom = t;
+            }
+            Cmd::Ribbon => self.settings.ribbon ^= true,
+            Cmd::Mode(m) => self.view(|v| v.mode = m),
+            Cmd::Theme => {
+                self.settings.dark ^= true;
+                self.apply_theme();
+            }
+            Cmd::Language => {
+                self.settings.lang = match self.settings.lang {
+                    Lang::Es => Lang::En,
+                    Lang::En => Lang::Es,
+                };
+            }
+            Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomReset => {
+                let s = self.settings.scale;
+                self.settings.scale = match c {
+                    Cmd::ZoomIn => (s + 0.1).min(2.0),
+                    Cmd::ZoomOut => (s - 0.1).max(0.7),
+                    _ => 1.0,
+                };
+                self.ctx.set_zoom_factor(self.settings.scale);
+            }
+            Cmd::FullScreen => {
+                let on = self.ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                self.ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
+            }
+            Cmd::Syntax => self.dialog = Some(Dialog::Syntax(String::new())),
+            Cmd::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
+            Cmd::Mcp => self.dialog = Some(Dialog::mcp(&self.mcp)),
+            Cmd::About => self.dialog = Some(Dialog::About(false)),
+            Cmd::Palette => self.palette.toggle(),
+            Cmd::NewRow => self.new_row(RowType::Expression, ""),
+            Cmd::Note => self.new_row(RowType::Note, ""),
+            Cmd::Folder => self.new_row(RowType::Folder, self.t(S::FolderRow)),
+            Cmd::Point | Cmd::Vector | Cmd::Plane | Cmd::Field | Cmd::Matrix | Cmd::Column => {
+                let text = self.template(&c);
+                let ids = self.insert(vec![text], S::AddRow);
+                self.selected = ids.first().cloned().or(self.selected.take());
+            }
+            Cmd::Coords(k) => self.view(|v| v.coords = k),
+            Cmd::Fit => self.viewer.fit = true,
+            Cmd::Side(s) => self.look_from(s),
+            Cmd::Levels => {
+                if let Some(id) = self.selected.clone() {
+                    self.style(&id, |s| s.contours ^= true);
+                }
+            }
+            Cmd::Cut3 => {
+                self.view(|v| {
+                    let k = v.clip_planes.len();
+                    let mut normal = [0.0; 3];
+                    normal[[1, 0, 2][k.min(2)]] = 1.0;
+                    v.clip_planes.push(ClipPlane {
+                        enabled: true,
+                        normal,
+                        offset: 0.0,
+                    });
+                    if v.mode == ViewMode::D2 {
+                        v.mode = ViewMode::D3;
+                    }
+                });
+                self.settings.inspector = true;
+                self.tab = InspectorTab::View;
+            }
+            Cmd::Animate => self.animate(),
+            Cmd::Tool(t) => match tools::rows(t, &self.engine.model, &self.doc, self.index()) {
+                Ok(rows) => {
+                    self.insert(rows, actions::tool_label(t));
+                }
+                Err(why) => self.error(self.t(why)),
+            },
+            Cmd::Ode => {
+                let ids = self.insert(
+                    vec![
+                        "x' = y".into(),
+                        "y' = -x".into(),
+                        "x(0) = 1".into(),
+                        "y(0) = 0".into(),
+                    ],
+                    S::OdeSystem,
+                );
+                self.after_system(ids);
+            }
+            Cmd::Map => {
+                let ids = self.insert(
+                    vec!["map: x -> r x (1 - x)".into(), "x(0) = 0.4".into()],
+                    S::MapSystem,
+                );
+                self.after_system(ids);
+            }
+            Cmd::Preset(id) => {
+                if let Some(p) = presets::find(id) {
+                    let mut list: Vec<Command> =
+                        self.take_blank(self.blank_row()).into_iter().collect();
+                    list.push(p.commands(&self.doc));
+                    let ids = self.run(Command::Batch(list), p.name);
+                    self.selected = ids.first().cloned();
+                    self.engine.play.remove(p.system);
+                }
+            }
+            Cmd::Method(m) => {
+                if let Some((_, s)) = self.system() {
+                    self.simulate(&s.key(), |s| s.method = m);
+                }
+            }
+            Cmd::Play => self.toggle_play(),
+            Cmd::Restart => {
+                if let Some((_, s)) = self.system() {
+                    let key = s.key();
+                    let from = self.engine.span(&key).map_or(0.0, |s| s.0);
+                    let playing = self.engine.play.get(&key).is_some_and(|p| p.playing);
+                    self.engine.play.insert(
+                        key,
+                        Play {
+                            time: from,
+                            playing,
+                        },
+                    );
+                }
+            }
+            Cmd::SimView(v) => self.sim_view(v),
+            Cmd::Mesh(f) => {
+                if let Some(i) = self.exportable() {
+                    let d = export::MeshDraft::new(self.doc.expressions[i].id.clone(), f);
+                    self.dialog = Some(Dialog::Mesh(d));
+                }
+            }
+            Cmd::Image => self.dialog = Some(Dialog::Image(2, false)),
+            Cmd::CopyImage => {
+                let job = self.image_job(self.viewer.shot(2.0, self.settings.dark, false));
+                self.spawn(move || {
+                    Some(match job() {
+                        Ok(i) => Event::Pixels(egui::ColorImage::from_rgba_unmultiplied(
+                            [i.width as usize, i.height as usize],
+                            &i.rgba,
+                        )),
+                        Err(e) => Event::Failed(e),
+                    })
+                });
+            }
+            Cmd::Data(f) => crate::bottom::export(self, f),
+            Cmd::CopyTable => {
+                if let Some(t) = crate::bottom::table(self) {
+                    self.ctx.copy_text(t.to_tsv());
+                    self.notify(self.t(S::TableCopied));
+                }
+            }
+            Cmd::Go(id) => {
+                self.settings.rows = true;
+                self.selected = Some(id.clone());
+                self.focus = Some(id);
+            }
+        }
+    }
+
+    /// Texto inicial de los objetos que inserta la cinta.
+    fn template(&self, c: &Cmd) -> String {
+        let flat = self.doc.view.mode == ViewMode::D2;
+        let m = &self.engine.model;
+        let free = |names: &[&str]| {
+            names
+                .iter()
+                .find(|n| !m.is_defined(n))
+                .map_or_else(String::new, |n| format!("{n} = "))
+        };
+        let f = ["F", "G", "H", "E"]
+            .into_iter()
+            .find(|n| !m.is_defined(n))
+            .unwrap_or("F_1");
+        match (c, flat) {
+            (Cmd::Point, true) => free(&["P", "Q", "R", "S"]) + "(1, 2)",
+            (Cmd::Point, false) => free(&["P", "Q", "R", "S"]) + "(1, 2, 3)",
+            (Cmd::Vector, true) => "vector((0, 0), (2, 1))".into(),
+            (Cmd::Vector, false) => "vector((0, 0, 0), (1, 2, 3))".into(),
+            (Cmd::Plane, _) => "plane((0, 0, 0), (1, 1, 2))".into(),
+            (Cmd::Field, true) => format!("{f}(x, y) = (-y, x)"),
+            (Cmd::Field, false) => format!("{f}(x, y, z) = (-y, x, 0.2)"),
+            (Cmd::Matrix, _) => free(&["A", "B", "C", "D", "M"]) + "[[2, 1], [1, 3]]",
+            _ => free(&["b", "c", "d", "w"]) + "[1, 2]",
+        }
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        let next = self.doc.index(id).ok().and_then(|i| {
+            let e = &self.doc.expressions;
+            e.get(i + 1).or(if i > 0 { e.get(i - 1) } else { None })
+        });
+        let next = next.map(|r| r.id.clone());
+        self.run(
+            Command::Remove {
+                ids: vec![id.to_owned()],
+            },
+            S::Delete,
+        );
+        if self.selected.as_deref() == Some(id) {
+            self.selected = next;
+        }
+        self.editors.remove(id);
+        self.shown.remove(id);
+        if self.editing.as_deref() == Some(id) {
+            self.editing = None;
+        }
+    }
+
+    fn after_system(&mut self, ids: Vec<String>) {
+        if let Some(id) = ids.first() {
+            self.selected = Some(id.clone());
+            self.viewer.fit = true;
+        }
+    }
+
+    /// Anima lo seleccionado: el flujo de un campo, un parámetro, un sistema o
+    /// una transformación.
+    fn animate(&mut self) {
+        let (Some(i), Some(kind)) = (self.index(), self.kind().cloned()) else {
+            return;
+        };
+        let id = self.doc.expressions[i].id.clone();
+        match kind {
+            Kind::Field(_) => self.style(&id, |s| s.flow ^= true),
+            Kind::Param(name, _) => self.toggle_param(&name),
+            Kind::Ode(_) | Kind::Map { .. } => self.toggle_play(),
+            Kind::Calc(_) => self.viewer.morph = Some((id, 0.0)),
+            _ => {}
+        }
+    }
+
+    pub fn toggle_param(&mut self, name: &str) {
+        let on = self.hub.animated.lock().contains_key(name);
+        self.hub.set_animated(name, !on);
+        self.ctx.request_repaint();
+    }
+
+    fn toggle_play(&mut self) {
+        let Some((_, s)) = self.system() else { return };
+        let key = s.key();
+        let sim = self.doc.simulation(&key);
+        if matches!(sim.view, SimView::Bifurcation | SimView::Sweep) {
+            self.sim_view(SimView::Trajectory);
+        }
+        let (from, to) = self.engine.span(&key).unwrap_or((0.0, sim.duration));
+        let p = self.engine.play.entry(key).or_insert(Play {
+            time: from,
+            playing: false,
+        });
+        p.playing ^= true;
+        if p.playing && p.time >= to {
+            p.time = from;
+        }
+        self.ctx.request_repaint();
+    }
+
+    pub fn sim_view(&mut self, v: SimView) {
+        let Some((i, src)) = self.system() else {
+            return;
+        };
+        let params = self.engine.params_of(i);
+        let doc = self.doc.clone();
+        let map = src.is_map();
+        self.simulate(&src.key(), |s| {
+            s.view = v;
+            if !matches!(v, SimView::Bifurcation | SimView::Sweep) {
+                return;
+            }
+            // Primer estudio: el primer parámetro en todo su intervalo.
+            if !params.contains(&s.study.param) {
+                if let Some(p) = params.first().and_then(|n| doc.param(n)) {
+                    s.study.param.clone_from(&p.name);
+                    (s.study.from, s.study.to) = (p.min, p.max);
+                    s.study.transient = if map { 400.0 } else { 60.0 };
+                    s.study.keep = if map { 200 } else { 60 };
+                    s.study.count = if map { 1000 } else { 240 };
+                }
+            }
+            // Un barrido dibuja trayectorias enteras: con pocas ya se lee.
+            if v == SimView::Sweep {
+                s.study.count = s.study.count.min(24);
+            } else if s.study.count <= crate::dynamics::MAX_TRACKS {
+                s.study.count = if map { 1000 } else { 240 };
+            }
+        });
+        if v == SimView::Bifurcation {
+            self.settings.inspector = true;
+            self.tab = InspectorTab::Analysis;
+        }
+        // La trayectoria de tres estados se ve en el espacio; el resto, en el plano.
+        let solid = v == SimView::Trajectory || v == SimView::Sweep;
+        let mode = self.doc.view.mode;
+        let want = match (solid && src.states().len() >= 3, mode) {
+            (_, ViewMode::Split) => ViewMode::Split,
+            (true, _) => ViewMode::D3,
+            (false, _) => ViewMode::D2,
+        };
+        if want != mode {
+            self.view(|v| v.mode = want);
+        }
+        self.viewer.fit = true;
+    }
+
+    fn look_from(&mut self, s: Side) {
+        let (yaw, pitch) = match s {
+            Side::Iso => (-52.0, 27.0),
+            Side::Xy => (-90.0, 90.0),
+            Side::Xz => (-90.0, 0.0),
+            Side::Yz => (0.0, 0.0),
+        };
+        self.viewer.turn = Some((yaw, pitch));
+        self.ctx.request_repaint();
+    }
+
+    // --- Fotograma ---------------------------------------------------------
+
+    /// Hay un campo de texto o una fórmula con el cursor.
+    pub fn is_typing(&self) -> bool {
+        self.editing.is_some() || self.ctx.text_edit_focused()
+    }
+
+    fn shortcuts(&mut self) {
+        let modal = self.dialog.is_some();
+        let text = self.ctx.text_edit_focused();
+        for (k, cmd) in actions::global() {
+            // En un campo de texto normal, deshacer y duplicar son del campo.
+            if text && matches!(cmd, Cmd::Undo | Cmd::Redo | Cmd::Duplicate) {
+                continue;
+            }
+            if self.ctx.input_mut(|i| i.consume_shortcut(&k)) && !modal {
+                self.exec(cmd);
+            }
+        }
+        if modal || self.palette.open || self.is_typing() {
+            return;
+        }
+        for (k, cmd) in actions::viewer() {
+            if self.ctx.input_mut(|i| i.consume_shortcut(&k)) && self.why(&cmd).is_none() {
+                self.exec(cmd);
+            }
+        }
+        let clipboard: Vec<egui::Event> = self.ctx.input(|i| {
+            i.events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)
+                    )
+                })
+                .cloned()
+                .collect()
+        });
+        for e in clipboard {
+            match e {
+                egui::Event::Paste(t) => {
+                    let rows: Vec<String> = t
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    if !rows.is_empty() {
+                        self.insert(rows, S::Paste);
+                    }
+                }
+                e if self.selected.is_some() => self.exec(if e == egui::Event::Cut {
+                    Cmd::Cut
+                } else {
+                    Cmd::Copy
+                }),
+                _ => {}
+            }
+        }
+    }
+
+    fn count_drawables(&self) -> usize {
+        let m = &self.engine.model;
+        m.rows
+            .iter()
+            .filter(|r| r.error.is_none() && r.missing.is_empty() && r.kind.dim().is_some())
+            .count()
+    }
+
+    /// Al dibujar el primer objeto se pasa a la vista que le corresponde.
+    fn follow_dimension(&mut self) {
+        let n = self.count_drawables();
+        if self.drawables == 0 && n > 0 && self.doc.view.mode != ViewMode::Split {
+            let dim = self
+                .engine
+                .model
+                .rows
+                .iter()
+                .filter(|r| r.error.is_none() && r.missing.is_empty())
+                .find_map(|r| r.kind.dim());
+            let mode = if dim == Some(3) {
+                ViewMode::D3
+            } else {
+                ViewMode::D2
+            };
+            if self.doc.view.mode != mode {
+                self.navigate(|v| v.mode = mode);
+                self.refresh();
+            }
+        }
+        self.drawables = n;
+    }
+
+    fn tick(&mut self) {
+        let ctx = self.ctx.clone();
+        let dt = ctx.input(|i| i.unstable_dt);
+        if dt < 0.25 {
+            self.frame_ms += (dt * 1000.0 - self.frame_ms) * 0.08;
+        }
+        let dt = f64::from(dt.min(0.1));
+        while let Ok(e) = self.events.try_recv() {
+            self.on_event(e);
+        }
+        // Soltar el ratón o dejar de escribir cierra el paso de deshacer.
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.seal();
+        }
+        if let Some(t) = self.typed {
+            if t.elapsed() >= PAUSE {
+                self.seal();
+                self.typed = None;
+            } else {
+                ctx.request_repaint_after(PAUSE - t.elapsed());
+            }
+        }
+        if self.hub.animate(dt) {
+            ctx.request_repaint();
+        }
+        self.refresh();
+        self.follow_dimension();
+        self.shortcuts();
+        self.advance(dt);
+        self.refresh();
+
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
+        if let Some(p) = dropped {
+            self.exec(Cmd::OpenPath(p));
+        }
+        let live: HashSet<&str> = self.doc.expressions.iter().map(|r| r.id.as_str()).collect();
+        self.editors.retain(|k, _| live.contains(k.as_str()));
+        self.shown
+            .retain(|k, _| k.starts_with('|') || live.contains(k.as_str()));
+        self.notices.retain(|n| n.at.elapsed() < NOTICE);
+        if !self.notices.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(400));
+        }
+        if self.engine.busy() > 0 {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if self.memory.0.elapsed() > Duration::from_secs(1) || self.memory.1 == 0 {
+            let used = memory_stats::memory_stats().map_or(0, |m| m.physical_mem);
+            self.memory = (Instant::now(), used);
+        }
+        if self.settings != self.saved_settings && !self.quiet {
+            if let Err(e) = self.settings.save() {
+                let t = self.tf(S::SettingsNotSaved, &[&e.to_string()]);
+                self.error(t);
+            }
+            self.saved_settings = self.settings.clone();
+        }
+        if self.settings.autosave {
+            let dirty = self.is_dirty();
+            if let Some(r) = &mut self.recovery {
+                if let Some(wait) = r.tick(&self.doc, dirty) {
+                    ctx.request_repaint_after(wait);
+                }
+            }
+        }
+        let title = self.title();
+        if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.is_dirty() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Unsaved(Pending::Quit, false));
+        }
+    }
+
+    /// Avanza las simulaciones, el flujo de los campos y las transformaciones.
+    fn advance(&mut self, dt: f64) {
+        let mut busy = false;
+        let keys: Vec<String> = self.engine.play.keys().cloned().collect();
+        for k in keys {
+            let span = self.engine.span(&k);
+            let speed = self.doc.simulation(&k).speed;
+            let Some(p) = self.engine.play.get_mut(&k) else {
+                continue;
+            };
+            let Some((from, to)) = span.filter(|_| p.playing) else {
+                continue;
+            };
+            p.time = (p.time + dt * speed).max(from);
+            if p.time >= to {
+                p.time = to;
+                p.playing = false;
+            }
+            busy = true;
+        }
+        if let Some((id, mut at)) = self.viewer.morph.take() {
+            at = (at + dt as f32 / 3.0).min(1.0);
+            // Suavizado al empezar y al terminar.
+            let s = at * at * (3.0 - 2.0 * at);
+            let ok = self.doc.row(&id).is_ok();
+            if ok {
+                self.hub.session.lock().transient(|d| {
+                    if let Some(r) = d.expressions.iter_mut().find(|r| r.id == id) {
+                        r.style.progress = s;
+                    }
+                });
+                if at < 1.0 {
+                    self.viewer.morph = Some((id, at));
+                }
+                busy = true;
+            }
+        }
+        if busy {
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Aplica la configuración del servidor.
+    pub fn restart_server(&mut self) {
+        *self.hub.server.lock() = mathaxis_mcp::ServerState::Off;
+    }
+
+    pub fn parse_ctx(&self) -> ParseCtx {
+        self.engine.model.ctx.clone()
+    }
+
+    pub fn animation_name(&self, a: Animation) -> &'static str {
+        self.t(match a {
+            Animation::Loop => S::AnimLoop,
+            Animation::Bounce => S::AnimBounce,
+            Animation::Once => S::AnimOnce,
+        })
+    }
+
+    pub fn coords_name(&self, c: Coords) -> &'static str {
+        self.t(Cmd::Coords(c).label())
+    }
+}
+
+/// Proyecto nuevo con una fila vacía.
+pub fn new_document() -> Document {
+    let mut s = Session::default();
+    // Añadir una fila vacía a un documento nuevo no puede fallar.
+    let _ = s.execute(Command::add(""), "");
+    (**s.doc()).clone()
+}
+
+/// Nombre de archivo válido en Windows a partir del nombre del proyecto.
+pub fn file_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let s = s.trim().trim_end_matches('.');
+    if s.is_empty() {
+        "mathaxis".into()
+    } else {
+        s.into()
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.tick();
+        self.panels(ui);
+        self.show_dialogs();
+        self.show_palette();
+        self.show_notices();
+    }
+
+    fn raw_input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
+        input.events.append(&mut self.inject);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        crate::theme::Tokens::get(self.settings.dark)
+            .canvas
+            .to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self) {
+        if let Some(r) = &mut self.recovery {
+            r.finish();
+        }
+    }
+}

@@ -40,6 +40,11 @@ use std::{
     time::Duration,
 };
 
+mod extent;
+mod trace;
+
+pub use trace::Hit;
+
 type Res<T> = Result<T, Msg>;
 
 /// Superficie lista para el sombreador, o el motivo por el que no cabe.
@@ -67,6 +72,8 @@ pub struct Engine {
     flats: Jobs<Res<Vec<Piece>>>,
     solids: Jobs<Res<Solid>>,
     meshes: Jobs<Option<Shape>>,
+    /// Mallas para encontrar el punto bajo el cursor.
+    traces: Jobs<Option<Mesh>>,
     runs: Jobs<Res<Run>>,
     portraits: Jobs<Res<Portrait>>,
     features: Jobs<Vec<Mark>>,
@@ -96,6 +103,7 @@ impl Engine {
             flats: Jobs::new(notify.clone(), sync),
             solids: Jobs::new(notify.clone(), sync),
             meshes: Jobs::new(notify.clone(), sync),
+            traces: Jobs::new(notify.clone(), sync),
             runs: Jobs::new(notify.clone(), sync),
             portraits: Jobs::new(notify.clone(), sync),
             features: Jobs::new(notify, sync),
@@ -153,6 +161,7 @@ impl Engine {
         self.answers.sweep();
         self.solids.sweep();
         self.meshes.sweep();
+        self.traces.sweep();
         self.runs.sweep();
         self.features.sweep();
         let live: HashSet<&str> = doc.expressions.iter().map(|r| r.id.as_str()).collect();
@@ -223,8 +232,37 @@ impl Engine {
         })
     }
 
+    /// Resultado de una orden que no está en el documento, para el inspector.
+    pub fn probe(&mut self, slot: &str, text: &str) -> Option<Arc<Option<Res<Answer>>>> {
+        let k = key(|k| {
+            k.add(self.text).add(self.values_key).add(text);
+        });
+        let (m, v, text) = (self.model.clone(), self.values.clone(), text.to_owned());
+        self.answers.get(
+            &format!("probe|{slot}"),
+            k,
+            &mut self.patience,
+            move |ctl| match m.classify_text(&text) {
+                Ok(kind) => answer(&kind, text.contains('.'), &value(&v), ctl),
+                Err(e) => Some(Err(e.msg)),
+            },
+        )
+    }
+
     pub fn answer_progress(&self, id: &str) -> Option<f32> {
         self.answers.progress(id)
+    }
+
+    pub fn cancel_answer(&mut self, id: &str) {
+        self.answers.cancel(id);
+    }
+
+    /// Parámetros del documento que usa la fila o su sistema.
+    pub fn params_of(&self, i: usize) -> Vec<String> {
+        self.row_uses(i)
+            .into_iter()
+            .filter(|n| self.values.contains_key(n))
+            .collect()
     }
 
     /// Sistema dinámico al que pertenece la fila `i`.
@@ -397,6 +435,37 @@ impl Engine {
             (false, _) if st.len() >= 2 => [name(0), name(1)],
             _ => ["𝑡".into(), name(0)],
         }
+    }
+
+    /// Qué es cada color en las series y los barridos: fila, nombre y tono.
+    pub fn legend(&self, doc: &Document) -> Vec<(usize, String, Tone)> {
+        let mut out = Vec::new();
+        for i in self.leaders(doc) {
+            let Some(src) = self.source(i) else { continue };
+            let sim = doc.simulation(&src.key());
+            let st = src.states();
+            let y = &sim.study;
+            match sim.view {
+                SimView::Series if st.len() > 1 => {
+                    for (k, s) in st.iter().enumerate() {
+                        out.push((i, italic(s), dynamics::tone(k)));
+                    }
+                }
+                SimView::Sweep if !y.param.is_empty() => {
+                    for (x, r) in [(y.from, 0.0), ((y.from + y.to) / 2.0, 0.5), (y.to, 1.0)] {
+                        let s = format!(
+                            "{} = {}",
+                            italic(&y.param),
+                            mathaxis_core::num::fmt_sig(x, 4)
+                        );
+                        out.push((i, s, Tone::Ramp(r)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.truncate(12);
+        out
     }
 
     /// Piezas del plano por fila, en el orden de dibujo.

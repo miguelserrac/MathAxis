@@ -6,7 +6,7 @@ use crate::{
     plane::{self, Map},
     theme::{self, Tokens},
 };
-use egui::{pos2, vec2, Align2, Color32, Painter, Rect, TextureId};
+use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, TextureId};
 use mathaxis_core::document::{Document, ViewMode};
 use mathaxis_render::{Eye, Quality, Renderer};
 
@@ -33,6 +33,37 @@ pub fn split(rect: Rect, mode: ViewMode) -> (Option<Rect>, Option<Rect>) {
 }
 
 /// Dibuja el plano completo.
+/// Leyenda de las series, en la esquina superior izquierda.
+fn legend(p: &Painter, rect: Rect, doc: &Document, e: &Engine, t: &Tokens) {
+    let items: Vec<_> = e
+        .legend(doc)
+        .into_iter()
+        .map(|(i, name, tone)| {
+            let own = plane::hex(&doc.expressions[i].color);
+            let g = p.layout_no_wrap(name, FontId::new(13.0, theme::math()), t.text);
+            (g, plane::tone_color(tone, own, t.is_dark()))
+        })
+        .collect();
+    let Some(w) = items.iter().map(|x| x.0.size().x).reduce(f32::max) else {
+        return;
+    };
+    let size = vec2(w + 42.0, 18.0 * items.len() as f32 + 10.0);
+    let b = Rect::from_min_size(rect.min + vec2(12.0, 12.0), size);
+    p.rect(
+        b,
+        theme::RADIUS,
+        t.panel,
+        Stroke::new(1.0, t.border),
+        StrokeKind::Inside,
+    );
+    for (k, (g, color)) in items.into_iter().enumerate() {
+        let y = b.top() + 14.0 + 18.0 * k as f32;
+        let x = b.left() + 10.0;
+        p.hline(x..=x + 16.0, y, Stroke::new(2.0, color));
+        p.galley(pos2(x + 23.0, y - g.size().y / 2.0), g, t.text);
+    }
+}
+
 pub fn paint_plane(
     p: &Painter,
     rect: Rect,
@@ -65,6 +96,7 @@ pub fn paint_plane(
         let r = &doc.expressions[i];
         plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
     }
+    legend(&p, rect, doc, e, t);
     for q in doc.view.pins.iter().filter(|q| q.flat) {
         pin(
             &p,
@@ -103,7 +135,8 @@ pub fn pin(p: &Painter, at: egui::Pos2, s: &str, t: &Tokens) {
 
 /// Prepara la imagen del espacio y dibuja encima los textos.
 ///
-/// `register` entrega la textura del renderizador a egui.
+/// `register` entrega la textura del renderizador a egui. `last` identifica la
+/// imagen anterior: si no cambia nada, no se vuelve a dibujar.
 pub fn paint_space(
     p: &Painter,
     rect: Rect,
@@ -113,6 +146,7 @@ pub fn paint_space(
     q: Quality,
     t: &Tokens,
     background: bool,
+    last: &mut Option<u64>,
     register: &mut dyn FnMut(&Renderer, bool) -> TextureId,
 ) -> Eye {
     let k = f64::from(p.pixels_per_point());
@@ -126,7 +160,15 @@ pub fn paint_space(
         // Lo que no se pudo compilar se rehace con su malla.
         s = e.space(doc, size, t, &|key| r.failed(key));
     }
-    let fresh = r.draw(&s.scene, size.map(|x| x as u32), k, q);
+    let now = crate::worker::key(|h| {
+        h.add(s.scene.key()).debug(&(size, k, q));
+    });
+    let fresh = if *last != Some(now) || r.pending() || r.view().is_none() {
+        *last = Some(now);
+        r.draw(&s.scene, size.map(|x| x as u32), k, q)
+    } else {
+        false
+    };
     let id = register(r, fresh);
     let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
     if background {
@@ -154,6 +196,7 @@ pub fn paint_space(
         }
         p.galley(r.min, gal, g.color);
     }
+    legend(&p, rect, doc, e, t);
     for q in doc.view.pins.iter().filter(|q| !q.flat) {
         if let Some(a) = at(q.at) {
             pin(&p, a, &coords_text(q.at, doc.view.coords), t);

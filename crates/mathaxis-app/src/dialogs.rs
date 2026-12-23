@@ -1,0 +1,793 @@
+//! Diálogos: guardar cambios, recuperar, ajustes, ayuda, MCP y exportaciones.
+
+use crate::{
+    actions::{self, keys_text, MeshFormat},
+    app::{App, Pending, Pick},
+    export::{MeshDraft, Solid},
+    icons::Icon,
+    recovery,
+    settings::GpuChoice,
+    theme::{self, Tokens},
+    widgets::{self, card, field, kv, section, segmented, Btn, Kind},
+};
+use egui::{vec2, Align, DragValue, Id, Label, Layout, Modal, RichText, ScrollArea, TextEdit, Ui};
+use mathaxis_core::{num::fmt_sig, project, Lang, S};
+use mathaxis_mcp::McpConfig;
+use std::path::PathBuf;
+
+pub enum Dialog {
+    /// Acción pendiente y si se está guardando antes de continuarla.
+    Unsaved(Pending, bool),
+    Recover(PathBuf),
+    Settings,
+    /// Texto buscado en la referencia.
+    Syntax(String),
+    Shortcuts,
+    Mcp(McpDraft),
+    /// Si se muestran las licencias de terceros.
+    About(bool),
+    Mesh(MeshDraft),
+    /// Escala y fondo transparente.
+    Image(u32, bool),
+}
+
+impl Dialog {
+    pub fn mcp(c: &McpConfig) -> Self {
+        Self::Mcp(McpDraft {
+            next: c.clone(),
+            copied: None,
+        })
+    }
+}
+
+pub struct McpDraft {
+    next: McpConfig,
+    /// Fragmento copiado por última vez.
+    copied: Option<usize>,
+}
+
+/// Resultado de mostrar un diálogo.
+enum Next {
+    Keep(Dialog),
+    Close,
+}
+
+const LICENSES: &str = include_str!("../../../assets/licenses.txt");
+const SITE: &str = "https://github.com/miguelserrac/MathAxis";
+
+/// Referencia de sintaxis: grupo y ejemplos con su explicación.
+const SYNTAX: &[(S, &[(&str, S)])] = &[
+    (
+        S::HelpBasics,
+        &[
+            ("a = 1.5", S::HelpParam),
+            ("f(x) = x^2 - 1", S::HelpFunction),
+            ("2(x + 1)(x - 1)/(x^2 + 1)", S::HelpProduct),
+            ("v_{max} = 3", S::HelpSubscript),
+            ("|x| + 5! + sqrt(2) + nthroot(3, 8)", S::HelpOperators),
+            ("log(100) + ln(e) + log2(8)", S::HelpLogs),
+        ],
+    ),
+    (
+        S::HelpPlane,
+        &[
+            ("y = sin(x)/x", S::ExplicitCurve),
+            ("x = y^2", S::HelpSideways),
+            ("r = 1 + cos(θ)", S::PolarCurve),
+            ("x^2 + y^2 = 4", S::ImplicitCurve),
+            ("y > x^2", S::HelpInequality),
+            ("y = {x < 0: -x, x}", S::HelpPiecewise),
+            ("y = x^2 {x > 0}", S::HelpRestriction),
+            ("(cos(t), sin(2t)), t = 0..2pi", S::ParamCurve),
+        ],
+    ),
+    (
+        S::HelpSpace,
+        &[
+            ("z = sin(x) cos(y)", S::ExplicitSurface),
+            ("z = r^2 cos(2θ)", S::HelpCylindrical),
+            ("ρ = 1 + cos(φ)/2", S::HelpSpherical),
+            ("x^2 + y^2 + z^2/4 = 1", S::ImplicitSurface),
+            ("(cos(t), sin(t), t/5), t = 0..6pi", S::ParamCurve),
+            (
+                "(cos(u) sin(v), sin(u) sin(v), cos(v)), u = 0..2pi, v = 0..pi",
+                S::ParamSurface,
+            ),
+        ],
+    ),
+    (
+        S::HelpObjects,
+        &[
+            ("P = (1, 2, 3)", S::Point),
+            ("vector((0, 0, 0), (1, 0, 1))", S::HelpVector),
+            ("plane((0, 0, 1), (0, 0, 1))", S::HelpPlaneObject),
+            ("F(x, y) = (-y, x)", S::Field),
+            ("A = [[2, 1], [1, 3]]", S::MatrixObject),
+            ("b = [1, 2]", S::HelpColumn),
+        ],
+    ),
+    (
+        S::TabCalculus,
+        &[
+            ("diff(x^2 sin(x), x)", S::Derivative),
+            ("diff(x^5, x, 2)", S::HelpHigher),
+            ("grad(x^2 y)", S::Gradient),
+            ("jacobian((x y, x + y))", S::Jacobian),
+            ("tangent(x^2, 1)", S::Tangent),
+            ("tangentplane(x^2 + y^2, 1, 1)", S::TangentPlane),
+            ("taylor(sin(x), x, 0, 7)", S::HelpTaylor),
+            ("integral(e^(-x^2), x, 0, inf)", S::DefiniteIntegral),
+            ("integral2(x y, y, 0, x, x, 0, 1)", S::HelpDouble),
+            ("integral3(1, z, 0, x, y, 0, 1, x, 0, 1)", S::HelpTriple),
+            ("roots(cos(x), 0, 10)", S::RootsTool),
+            ("extrema(x^3 - 3x, -3, 3)", S::ExtremaTool),
+            ("intersect(x^2, x + 1, -5, 5)", S::Intersections),
+            ("revolve(sqrt(x), 0, 4, x)", S::HelpRevolve),
+            ("contour(x^2 - y^2, 12)", S::HelpContour),
+        ],
+    ),
+    (
+        S::TabAlgebra,
+        &[
+            ("[[1, 2], [3, 4]] * [[0, 1], [1, 0]]", S::HelpMatrixProduct),
+            ("[[1, 2], [3, 4]]^-1", S::Inverse),
+            ("transpose([[1, 2], [3, 4]])", S::Transpose),
+            ("det([[1, 2], [3, 4]])", S::Determinant),
+            ("rank([[1, 2], [2, 4]])", S::Rank),
+            ("trace([[1, 2], [3, 4]])", S::Trace),
+            ("solve([[2, 1], [1, 3]], [3, 5])", S::SolveSystem),
+            ("eig([[2, 1], [1, 3]])", S::Eigenvalues),
+            ("lu([[2, 1], [1, 3]])", S::Lu),
+            ("qr([[2, 1], [1, 3]])", S::Qr),
+            ("svd([[2, 1], [1, 3]])", S::Svd),
+            ("transform([[2, 1], [1, 3]])", S::Transformation),
+        ],
+    ),
+    (
+        S::TabDynamics,
+        &[
+            ("x' = y", S::HelpOde),
+            ("θ'' = -sin(θ) - k θ'", S::HelpSecond),
+            ("x(0) = 1", S::HelpInitial),
+            ("map: x -> r x (1 - x)", S::MapSystem),
+        ],
+    ),
+];
+
+fn title(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(theme::strong(16.0)));
+    ui.add_space(4.0);
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    let c = Tokens::of(ui).text2;
+    ui.label(RichText::new(text).color(c));
+}
+
+fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(8.0);
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 30.0),
+        Layout::right_to_left(Align::Center),
+        add,
+    )
+    .inner
+}
+
+/// Botones inferiores, con el principal a la derecha.
+fn footer(ui: &mut Ui, cancel: &str, ok: &str, enabled: bool) -> (bool, bool) {
+    row(ui, |ui| {
+        let b = Btn::new(ok).kind(Kind::Primary).height(28.0);
+        let ok = ui.add_enabled_ui(enabled, |ui| b.show(ui)).inner;
+        let cancel = Btn::new(cancel).height(28.0).show(ui);
+        (cancel.clicked(), ok.clicked())
+    })
+}
+
+impl App {
+    pub fn show_dialogs(&mut self) {
+        let Some(d) = self.dialog.take() else { return };
+        let ctx = self.ctx.clone();
+        let width: f32 = match &d {
+            Dialog::Syntax(_) => 640.0,
+            Dialog::Mcp(_) => 540.0,
+            Dialog::About(true) => 640.0,
+            Dialog::Settings | Dialog::Shortcuts => 440.0,
+            _ => 400.0,
+        };
+        let width = width.min(ctx.content_rect().width() - 60.0);
+        let r = Modal::new(Id::unique("dialog"))
+            .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(20))
+            .show(&ctx, |ui| {
+                ui.set_width(width);
+                match d {
+                    Dialog::Unsaved(p, saving) => self.unsaved_dialog(ui, p, saving),
+                    Dialog::Recover(p) => self.recover_dialog(ui, p),
+                    Dialog::Settings => self.settings_dialog(ui),
+                    Dialog::Syntax(q) => self.syntax_dialog(ui, q),
+                    Dialog::Shortcuts => self.shortcuts_dialog(ui),
+                    Dialog::Mcp(m) => self.mcp_dialog(ui, m),
+                    Dialog::About(l) => self.about_dialog(ui, l),
+                    Dialog::Mesh(m) => self.mesh_dialog(ui, m),
+                    Dialog::Image(k, t) => self.image_dialog(ui, k, t),
+                }
+            });
+        let dismissed = r.should_close();
+        if let Next::Keep(d) = r.inner {
+            // Al confirmar pudo abrirse otro diálogo; la copia recuperada no se
+            // descarta por pulsar fuera.
+            let sticky = matches!(d, Dialog::Recover(_));
+            if (!dismissed || sticky) && self.dialog.is_none() {
+                self.dialog = Some(d);
+            }
+        }
+    }
+
+    fn unsaved_dialog(&mut self, ui: &mut Ui, p: Pending, saving: bool) -> Next {
+        title(ui, self.t(S::UnsavedChanges));
+        note(ui, self.t(S::UnsavedQuestion));
+        let (save, discard, cancel) = row(ui, |ui| {
+            let b = |ui: &mut Ui, s, k| Btn::new(s).kind(k).height(28.0).show(ui).clicked();
+            (
+                ui.add_enabled_ui(!saving, |ui| b(ui, self.t(S::Save), Kind::Primary))
+                    .inner,
+                b(ui, self.t(S::Discard), Kind::Normal),
+                b(ui, self.t(S::Cancel), Kind::Ghost),
+            )
+        });
+        if save {
+            self.save();
+            return Next::Keep(Dialog::Unsaved(p, true));
+        }
+        if discard {
+            self.resume(p);
+            return Next::Close;
+        }
+        if cancel {
+            return Next::Close;
+        }
+        Next::Keep(Dialog::Unsaved(p, saving))
+    }
+
+    fn recover_dialog(&mut self, ui: &mut Ui, p: PathBuf) -> Next {
+        title(ui, self.t(S::RecoverTitle));
+        note(ui, self.t(S::RecoverText));
+        match footer(ui, self.t(S::Discard), self.t(S::RecoverButton), true) {
+            (true, _) => {
+                recovery::discard(&p);
+                Next::Close
+            }
+            (_, true) => {
+                match project::load(&p) {
+                    Ok(doc) => {
+                        self.load(doc, None);
+                        self.hub.session.lock().mark_unsaved();
+                        self.notify(self.t(S::Recovered));
+                    }
+                    Err(e) => self.error(e.text(self.lang())),
+                }
+                recovery::discard(&p);
+                Next::Close
+            }
+            _ => Next::Keep(Dialog::Recover(p)),
+        }
+    }
+
+    fn settings_dialog(&mut self, ui: &mut Ui) -> Next {
+        let t = Tokens::of(ui);
+        title(ui, self.t(S::Preferences));
+        let mut s = self.settings.clone();
+        field(ui, self.t(S::Language), |ui| {
+            let items = [(Lang::Es, "Español"), (Lang::En, "English")];
+            segmented(ui, &mut s.lang, &items)
+        });
+        field(ui, self.t(S::Theme), |ui| {
+            let items = [(true, self.t(S::Dark)), (false, self.t(S::Light))];
+            segmented(ui, &mut s.dark, &items)
+        });
+        field(ui, self.t(S::UiScale), |ui| {
+            let items = [
+                (0.9, "90 %"),
+                (1.0, "100 %"),
+                (1.15, "115 %"),
+                (1.3, "130 %"),
+                (1.5, "150 %"),
+            ];
+            segmented(ui, &mut s.scale, &items)
+        });
+        field(ui, self.t(S::GpuPreference), |ui| {
+            let items = [
+                (GpuChoice::High, self.t(S::GpuHigh)),
+                (GpuChoice::Low, self.t(S::GpuLow)),
+            ];
+            segmented(ui, &mut s.gpu, &items)
+        });
+        let small = |ui: &mut Ui, s: &str| {
+            ui.label(RichText::new(s).size(11.0).color(t.muted));
+        };
+        small(ui, self.t(S::GpuRestart));
+        ui.add_space(4.0);
+        ui.checkbox(&mut s.autosave, self.t(S::Autosave));
+        small(ui, self.t(S::AutosaveNote));
+        if s != self.settings {
+            self.settings = s;
+            self.apply_theme();
+            self.ctx.set_zoom_factor(self.settings.scale);
+        }
+        self.close_row(ui, Dialog::Settings)
+    }
+
+    /// Pie con un solo botón de cerrar.
+    fn close_row(&self, ui: &mut Ui, d: Dialog) -> Next {
+        let close = row(ui, |ui| {
+            Btn::new(self.t(S::Close))
+                .kind(Kind::Primary)
+                .height(28.0)
+                .show(ui)
+                .clicked()
+        });
+        if close {
+            Next::Close
+        } else {
+            Next::Keep(d)
+        }
+    }
+
+    fn syntax_dialog(&mut self, ui: &mut Ui, mut query: String) -> Next {
+        let t = Tokens::of(ui);
+        title(ui, self.t(S::SyntaxHelp));
+        note(ui, self.t(S::SyntaxIntro));
+        ui.add(
+            TextEdit::singleline(&mut query)
+                .hint_text(self.t(S::Search))
+                .margin(egui::Margin::symmetric(8, 5))
+                .desired_width(f32::INFINITY),
+        );
+        let q = crate::palette::fold(query.trim());
+        let mut add = None;
+        let h = (ui.ctx().content_rect().height() - 260.0).clamp(160.0, 520.0);
+        ScrollArea::vertical()
+            .max_height(h)
+            .min_scrolled_height(h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut any = false;
+                for (group, list) in SYNTAX {
+                    let hits: Vec<_> = list
+                        .iter()
+                        .filter(|(e, s)| {
+                            crate::palette::fold(e).contains(&q)
+                                || crate::palette::fold(self.t(*s)).contains(&q)
+                        })
+                        .collect();
+                    if hits.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    section(ui, self.t(*group));
+                    for (e, s) in hits {
+                        ui.horizontal(|ui| {
+                            let w = ui.available_width() - 34.0;
+                            ui.allocate_ui(vec2(w * 0.6, 22.0), |ui| {
+                                ui.set_width(w * 0.6);
+                                let l = Label::new(RichText::new(*e).font(theme::mono(11.5)));
+                                ui.add(l.truncate());
+                            });
+                            ui.allocate_ui(vec2(w * 0.4 - 10.0, 22.0), |ui| {
+                                ui.set_width(w * 0.4 - 10.0);
+                                let l = Label::new(RichText::new(self.t(*s)).color(t.text2));
+                                ui.add(l.truncate());
+                            });
+                            if Btn::icon(Icon::Plus)
+                                .height(20.0)
+                                .hint(self.t(S::AddToList))
+                                .show(ui)
+                                .clicked()
+                            {
+                                add = Some((*e).to_owned());
+                            }
+                        });
+                    }
+                }
+                if !any {
+                    widgets::empty(ui, self.t(S::NothingFound));
+                }
+                if q.is_empty() {
+                    section(ui, self.t(S::HelpConventions));
+                    for s in [
+                        S::HelpCoordinates,
+                        S::HelpReserved,
+                        S::HelpFree,
+                        S::HelpPrecedence,
+                        S::HelpLimits,
+                    ] {
+                        note(ui, self.t(s));
+                    }
+                }
+            });
+        if let Some(e) = add {
+            let ids = self.insert(vec![e], S::AddRow);
+            self.selected = ids.first().cloned().or(self.selected.take());
+        }
+        self.close_row(ui, Dialog::Syntax(query))
+    }
+
+    fn shortcuts_dialog(&mut self, ui: &mut Ui) -> Next {
+        title(ui, self.t(S::Shortcuts));
+        let l = self.lang();
+        let h = (ui.ctx().content_rect().height() - 200.0).clamp(160.0, 520.0);
+        ScrollArea::vertical()
+            .max_height(h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (k, c) in actions::global() {
+                    kv(ui, self.t(c.label()), &keys_text(&k, l));
+                }
+                section(ui, self.t(S::ViewerFocused));
+                for (k, c) in actions::viewer() {
+                    kv(ui, self.t(c.label()), &keys_text(&k, l));
+                }
+                section(ui, self.t(S::MouseSection));
+                for (a, b) in [
+                    (S::MouseDrag, S::MouseDragDoes),
+                    (S::MouseRight, S::MouseRightDoes),
+                    (S::MouseWheel, S::MouseWheelDoes),
+                    (S::MouseClick, S::MouseClickDoes),
+                    (S::MouseDouble, S::MouseDoubleDoes),
+                ] {
+                    kv(ui, self.t(a), self.t(b));
+                }
+            });
+        self.close_row(ui, Dialog::Shortcuts)
+    }
+
+    fn mcp_dialog(&mut self, ui: &mut Ui, mut m: McpDraft) -> Next {
+        let t = Tokens::of(ui);
+        title(ui, self.t(S::McpServer));
+        note(ui, self.t(S::McpIntro));
+        let (color, state) = self.mcp_state(&t);
+        let n = &mut m.next;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                widgets::swatch(ui, color);
+                ui.label(RichText::new(state).font(theme::mono(11.5)));
+            });
+            ui.checkbox(&mut n.enabled, self.t(S::McpEnabled));
+            field(ui, self.t(S::McpPort), |ui| {
+                ui.add(DragValue::new(&mut n.port).range(1024..=65535))
+            });
+            field(ui, self.t(S::McpToken), |ui| {
+                let w = ui.available_width() - 92.0;
+                ui.add(
+                    TextEdit::singleline(&mut n.token)
+                        .font(theme::mono(11.5))
+                        .desired_width(w),
+                );
+                if Btn::new(self.t(S::Generate)).show(ui).clicked() {
+                    n.token = random_token();
+                }
+            });
+        });
+        section(ui, self.t(S::McpFolders));
+        card(ui, |ui| {
+            if n.folders.is_empty() {
+                note(ui, self.t(S::McpAnyFolder));
+            }
+            let mut del = None;
+            for (k, f) in n.folders.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if Btn::icon(Icon::Close)
+                        .height(18.0)
+                        .hint(self.t(S::Delete))
+                        .show(ui)
+                        .clicked()
+                    {
+                        del = Some(k);
+                    }
+                    let text = RichText::new(f.display().to_string()).font(theme::mono(11.0));
+                    ui.add(Label::new(text).truncate());
+                });
+            }
+            if let Some(k) = del {
+                n.folders.remove(k);
+            }
+            if crate::list::wide(ui, Icon::Plus, self.t(S::AddFolder)) {
+                self.pick(Pick::Folder);
+            }
+        });
+        section(ui, self.t(S::McpClientConfig));
+        let bridge = bridge_path();
+        let mut clean = n.clone();
+        clean.token = clean.token.trim().to_owned();
+        let snippets = [
+            ("Streamable HTTP", clean.http_snippet()),
+            ("stdio (mathaxis-mcp)", clean.stdio_snippet(&bridge)),
+        ];
+        for (i, (name, text)) in snippets.into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(name).font(theme::strong(12.0)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let done = m.copied == Some(i);
+                    let (icon, label) = if done {
+                        (Icon::Check, S::Copied)
+                    } else {
+                        (Icon::Copy, S::CopyConfig)
+                    };
+                    if Btn::new(self.t(label))
+                        .with(icon)
+                        .active(done)
+                        .height(24.0)
+                        .show(ui)
+                        .clicked()
+                    {
+                        ui.copy_text(text.clone());
+                        m.copied = Some(i);
+                    }
+                });
+            });
+        }
+        let changed = clean != self.mcp;
+        match footer(ui, self.t(S::Close), self.t(S::Apply), changed) {
+            (true, _) => return Next::Close,
+            (_, true) => {
+                self.mcp = clean;
+                if let Err(e) = self.mcp.save() {
+                    let t = self.tf(S::SettingsNotSaved, &[&e.to_string()]);
+                    self.error(t);
+                }
+                self.restart_server();
+            }
+            _ => {}
+        }
+        Next::Keep(Dialog::Mcp(m))
+    }
+
+    /// Carpeta elegida para el diálogo MCP abierto.
+    pub fn allow_folder(&mut self, p: PathBuf) {
+        if let Some(Dialog::Mcp(m)) = &mut self.dialog {
+            if !m.next.folders.contains(&p) {
+                m.next.folders.push(p);
+            }
+        }
+    }
+
+    fn about_dialog(&mut self, ui: &mut Ui, licenses: bool) -> Next {
+        let t = Tokens::of(ui);
+        if licenses {
+            title(ui, self.t(S::ThirdParty));
+            let h = (ui.ctx().content_rect().height() - 200.0).clamp(160.0, 520.0);
+            let lines: Vec<&str> = LICENSES.lines().collect();
+            ScrollArea::both()
+                .max_height(h)
+                .auto_shrink([false, false])
+                .show_rows(ui, 14.0, lines.len(), |ui, r| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for l in &lines[r] {
+                        ui.add(
+                            Label::new(RichText::new(*l).font(theme::mono(10.5)).color(t.text2))
+                                .extend(),
+                        );
+                    }
+                });
+            return self.close_row(ui, Dialog::About(true));
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(&self.icon).fit_to_exact_size(vec2(48.0, 48.0)));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("MathAxis").font(theme::strong(18.0)));
+                note(ui, self.t(S::AboutText));
+            });
+        });
+        ui.add_space(6.0);
+        card(ui, |ui| {
+            kv(ui, self.t(S::Version), env!("CARGO_PKG_VERSION"));
+            kv(ui, self.t(S::Author), "Miguel Serra Cortés");
+            kv(ui, self.t(S::License), "MIT");
+            kv(ui, "GPU", &self.gpu.adapter.get_info().name);
+        });
+        ui.hyperlink_to(SITE.trim_start_matches("https://"), SITE);
+        let (close, more) = row(ui, |ui| {
+            let c = Btn::new(self.t(S::Close)).kind(Kind::Primary).height(28.0);
+            let c = c.show(ui).clicked();
+            let m = Btn::new(self.t(S::ThirdParty)).height(28.0).show(ui);
+            (c, m.clicked())
+        });
+        if close {
+            Next::Close
+        } else {
+            Next::Keep(Dialog::About(more))
+        }
+    }
+
+    fn mesh_dialog(&mut self, ui: &mut Ui, mut d: MeshDraft) -> Next {
+        let t = Tokens::of(ui);
+        title(ui, self.t(S::ExportMesh));
+        if let Ok(i) = self.doc.index(&d.row) {
+            let text = RichText::new(&self.doc.expressions[i].input)
+                .font(theme::mono(11.5))
+                .color(t.text2);
+            ui.add(Label::new(text).truncate());
+        }
+        field(ui, self.t(S::Format), |ui| {
+            let items = [
+                (MeshFormat::StlBinary, "STL"),
+                (MeshFormat::StlAscii, self.t(S::StlAscii)),
+                (MeshFormat::Obj, "OBJ"),
+            ];
+            segmented(ui, &mut d.format, &items)
+        });
+        let o = &mut d.options;
+        field(ui, self.t(S::MmPerUnit), |ui| {
+            let w = DragValue::new(&mut o.scale)
+                .range(0.001..=10_000.0)
+                .speed(0.1)
+                .max_decimals(4)
+                .suffix(" mm");
+            ui.add_sized(vec2(ui.available_width(), 22.0), w)
+        });
+        field(ui, self.t(S::Detail), |ui| {
+            let items = [(64, "64"), (128, "128"), (192, "192"), (256, "256")];
+            segmented(ui, &mut o.cells, &items)
+        });
+        // Cerrarla solo tiene sentido si está abierta; se sabe tras calcularla.
+        let open = d
+            .done
+            .as_ref()
+            .is_none_or(|r| r.as_ref().is_ok_and(|p| p.open));
+        if open || o.solid != Solid::Open {
+            section(ui, self.t(S::OpenSurface));
+            let items = [
+                (Solid::Open, self.t(S::LeaveOpen)),
+                (Solid::Thick, self.t(S::GiveThickness)),
+                (Solid::Base, self.t(S::CloseWithBase)),
+            ];
+            segmented(ui, &mut o.solid, &items);
+            if o.solid != Solid::Open {
+                field(ui, self.t(S::Thickness), |ui| {
+                    let w = DragValue::new(&mut o.thickness)
+                        .range(0.01..=1000.0)
+                        .speed(0.05)
+                        .max_decimals(3)
+                        .suffix(" mm");
+                    ui.add_sized(vec2(ui.available_width(), 22.0), w)
+                });
+            }
+        }
+        // Al arrastrar un valor se espera a soltarlo para volver a calcular.
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.prepare_mesh(&mut d);
+        }
+        let mut ready = None;
+        card(ui, |ui| match &d.done {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    note(ui, self.t(S::Computing));
+                });
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e.text(self.lang())).color(t.alert_text()));
+            }
+            Some(Ok(p)) => {
+                let s = &p.summary;
+                let size = s.size.map(|x| fmt_sig(x, 4)).join(" × ");
+                kv(ui, self.t(S::Triangles), &s.triangles.to_string());
+                kv(ui, self.t(S::Dimensions), &format!("{size} mm"));
+                let (text, c) = if s.watertight {
+                    (S::Watertight, t.text)
+                } else {
+                    (S::NotWatertight, t.warn_text())
+                };
+                widgets::kv_color(ui, self.t(S::Mesh), self.t(text), c);
+                if s.watertight {
+                    kv(
+                        ui,
+                        self.t(S::Volume),
+                        &format!("{} cm³", fmt_sig(s.volume / 1000.0, 4)),
+                    );
+                }
+                ready = Some(p.clone());
+            }
+        });
+        match footer(
+            ui,
+            self.t(S::Cancel),
+            self.t(S::ChooseLocation),
+            ready.is_some(),
+        ) {
+            (true, _) => return Next::Close,
+            (_, true) => {
+                if let Some(p) = ready {
+                    self.write_mesh(&p, d.format);
+                }
+                return Next::Close;
+            }
+            _ => {}
+        }
+        Next::Keep(Dialog::Mesh(d))
+    }
+
+    fn image_dialog(&mut self, ui: &mut Ui, mut scale: u32, mut clear: bool) -> Next {
+        let t = Tokens::of(ui);
+        title(ui, self.t(S::ExportPng));
+        field(ui, self.t(S::Resolution), |ui| {
+            segmented(
+                ui,
+                &mut scale,
+                &[(1, "1×"), (2, "2×"), (3, "3×"), (4, "4×")],
+            )
+        });
+        ui.checkbox(&mut clear, self.t(S::TransparentBackground));
+        let px = self.viewer.size.map(|v| (v * scale as f32).round() as u32);
+        ui.label(
+            RichText::new(format!("{} × {} px", px[0], px[1]))
+                .font(theme::mono(11.0))
+                .color(t.text2),
+        );
+        match footer(ui, self.t(S::Cancel), self.t(S::ChooseLocation), true) {
+            (true, _) => return Next::Close,
+            (_, true) => {
+                let shot = self.viewer.shot(scale as f32, self.settings.dark, clear);
+                self.pick(Pick::Image(shot));
+                return Next::Close;
+            }
+            _ => {}
+        }
+        Next::Keep(Dialog::Image(scale, clear))
+    }
+}
+
+/// Ruta del puente stdio, junto al ejecutable de la aplicación.
+fn bridge_path() -> PathBuf {
+    let name = if cfg!(windows) {
+        "mathaxis-mcp.exe"
+    } else {
+        "mathaxis-mcp"
+    };
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| Some(p.parent()?.join(name)))
+        .unwrap_or_else(|| name.into())
+}
+
+/// Token de 192 bits con la entropía del sistema que ya usa la biblioteca estándar.
+fn random_token() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    (0..3u8)
+        .map(|i| format!("{:016x}", RandomState::new().hash_one(i)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mathaxis_core::{Command, Model, Session};
+
+    #[test]
+    fn tokens_are_long_and_distinct() {
+        let (a, b) = (random_token(), random_token());
+        assert_eq!(a.len(), 48);
+        assert_ne!(a, b);
+    }
+
+    /// Todos los ejemplos de la ayuda se pueden insertar tal cual.
+    #[test]
+    fn every_syntax_example_is_valid() {
+        for (_, list) in SYNTAX {
+            for (e, _) in *list {
+                let mut s = Session::default();
+                let mut add = |t: &str| s.execute(Command::add(t), "").unwrap();
+                add(e);
+                if *e == "x(0) = 1" {
+                    add("x' = -x");
+                }
+                if *e == "x' = y" {
+                    add("y' = -x");
+                }
+                s.define_missing(None);
+                let m = Model::build(s.doc());
+                assert!(m.rows[0].error.is_none(), "{e}: {:?}", m.rows[0].error);
+            }
+        }
+    }
+}

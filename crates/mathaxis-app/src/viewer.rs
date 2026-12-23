@@ -1,0 +1,844 @@
+//! Visor: navegación, trazado, puntos fijados y controles sobre el dibujo.
+
+use crate::{
+    actions::{Cmd, Side},
+    app::App,
+    capture::Shot,
+    dynamics::Source,
+    engine::{Hit, Play},
+    icons::Icon,
+    pieces::Window,
+    plane::{self, Map},
+    stage,
+    theme::{self, Tokens},
+    widgets::{self, Btn},
+};
+use egui::{
+    pos2, vec2, Color32, CornerRadius, Frame, Id, Margin, PointerButton, Pos2, Rect, RichText,
+    Sense, Stroke, StrokeKind, TextureId, Ui,
+};
+use mathaxis_core::{
+    document::{Mechanism, Pin, SimView, ViewMode, MAX_STARTS},
+    S,
+};
+use mathaxis_numeric::answer::{Mark, MarkKind};
+use mathaxis_render::{Eye, Quality};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub struct Viewer {
+    /// Encuadrar en cuanto terminen los cálculos.
+    pub fit: bool,
+    waiting: Option<Instant>,
+    /// Orientación a la que gira la cámara.
+    pub turn: Option<(f64, f64)>,
+    /// Fila que debe quedar a la vista en la lista.
+    pub reveal: Option<String>,
+    /// Transformación animada y su avance.
+    pub morph: Option<(String, f32)>,
+    texture: Option<TextureId>,
+    last: Option<u64>,
+    /// Hasta cuándo se dibuja con menos detalle.
+    moving: Option<Instant>,
+    /// Tamaño del visor en puntos.
+    pub size: [f32; 2],
+    /// Ventana de cálculo del plano, para los paneles que la necesitan.
+    pub window: Option<Window>,
+    window3: Option<Window>,
+    /// Punto bajo el cursor.
+    readout: String,
+}
+
+const SETTLE: Duration = Duration::from_millis(160);
+
+impl Viewer {
+    pub fn forget(&mut self) {
+        self.morph = None;
+        self.turn = None;
+        self.fit = false;
+        self.last = None;
+    }
+
+    pub fn shot(&self, scale: f32, dark: bool, transparent: bool) -> Shot {
+        Shot {
+            size: self.size.map(|x| x.round().max(64.0) as u32),
+            scale,
+            dark,
+            transparent,
+        }
+    }
+
+    fn touch(&mut self) {
+        self.moving = Some(Instant::now() + SETTLE);
+    }
+}
+
+impl App {
+    pub fn viewer(&mut self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        let full = ui.max_rect();
+        self.viewer.size = [full.width(), full.height()];
+        ui.painter().rect_filled(full, 0, t.border);
+        let (flat, solid) = stage::split(full, self.doc.view.mode);
+        self.viewer.readout.clear();
+        let dt = f64::from(ui.input(|i| i.stable_dt).min(0.1));
+        self.turn_camera(dt);
+        let flows = {
+            let w = self.viewer.window.filter(|_| flat.is_some());
+            self.engine.advance_flows(&self.doc, dt, w.as_ref())
+        };
+        if flows {
+            self.viewer.touch();
+            ui.ctx().request_repaint();
+        }
+        if let Some(r) = flat {
+            self.plane_view(ui, r, &t);
+        } else {
+            self.viewer.window = None;
+        }
+        if let Some(r) = solid {
+            self.space_view(ui, r, &t);
+        } else {
+            self.viewer.window3 = None;
+            self.release_texture();
+        }
+        self.apply_fit(ui);
+        self.overlays(ui, full, flat, solid, &t);
+    }
+
+    /// Al ocultar la vista 3D se devuelve su memoria de vídeo.
+    fn release_texture(&mut self) {
+        if let Some(id) = self.viewer.texture.take() {
+            self.gpu.renderer.write().free_texture(&id);
+            self.renderer.release();
+            self.viewer.last = None;
+        }
+    }
+
+    fn turn_camera(&mut self, dt: f64) {
+        let Some((yaw, pitch)) = self.viewer.turn else {
+            return;
+        };
+        let k = 1.0 - (-dt * 16.0).exp();
+        let mut done = false;
+        self.navigate(|v| {
+            let c = &mut v.camera;
+            let d = (yaw - c.yaw + 180.0).rem_euclid(360.0) - 180.0;
+            c.yaw += d * k;
+            c.pitch += (pitch - c.pitch) * k;
+            if d.abs() < 0.3 && (pitch - c.pitch).abs() < 0.3 {
+                (c.yaw, c.pitch) = (yaw, pitch);
+                done = true;
+            }
+        });
+        self.viewer.touch();
+        if done {
+            self.viewer.turn = None;
+        }
+        self.ctx.request_repaint();
+    }
+
+    // --- Plano -------------------------------------------------------------
+
+    fn plane_view(&mut self, ui: &mut Ui, rect: Rect, t: &Tokens) {
+        let r = ui.interact(rect, Id::unique("plane"), Sense::click_and_drag());
+        self.focus_viewer(&r);
+        let m = Map::new(rect, &self.doc.view.plane);
+        self.plane_input(ui, &r, &m);
+        let doc = self.doc.clone();
+        let m = stage::paint_plane(ui.painter(), rect, &doc, &mut self.engine, t, true);
+        let w = m.window(f64::from(ui.pixels_per_point()));
+        self.viewer.window = Some(w);
+        let p = ui.painter().with_clip_rect(rect);
+
+        // Puntos notables de la curva seleccionada.
+        let marks = match self.index() {
+            Some(i) => {
+                let v = m.range();
+                let mut n = self.engine.notable(&doc, i, &w);
+                n.retain(|k| k.at[0] >= v[0][0] && k.at[0] <= v[0][1]);
+                n
+            }
+            None => Vec::new(),
+        };
+        let cursor = r.hover_pos().filter(|_| !r.dragged());
+        let mut near: Option<(f32, &Mark)> = None;
+        for k in &marks {
+            let at = m.to_screen([k.at[0], k.at[1]]);
+            p.circle(at, 3.5, t.canvas, Stroke::new(1.5, t.text2));
+            let d = cursor.map_or(f32::MAX, |c| c.distance(at));
+            if d < 11.0 && near.is_none_or(|n| d < n.0) {
+                near = Some((d, k));
+            }
+        }
+        let Some(c) = cursor else { return };
+        let world = m.to_world(c);
+        self.viewer.readout = stage::pair(world[0], world[1]);
+        let spot = if let Some((_, k)) = near {
+            let at = [k.at[0], k.at[1]];
+            let name = match k.kind {
+                MarkKind::Root => S::Root,
+                MarkKind::Max => S::Maximum,
+                MarkKind::Min => S::Minimum,
+                MarkKind::Cross => S::Crossing,
+                MarkKind::Contact => S::Contact,
+            };
+            Some((at, self.t(name).to_owned(), t.text))
+        } else {
+            self.engine.trace_plane(&doc, &m, &w, c, 12.0).map(|h| {
+                let color = crate::engine::row_color(&doc.expressions[h.row], t.is_dark());
+                ([h.at[0], h.at[1]], String::new(), color)
+            })
+        };
+        if let Some((at, name, color)) = &spot {
+            let s = m.to_screen(*at);
+            plane::dot(&p, s, 5.0, *color, t.canvas);
+            let mut text = self.flat_text(*at);
+            if !name.is_empty() {
+                text = format!("{name}  {text}");
+            }
+            bubble(&p, rect, s, &text, t);
+        }
+        if r.clicked() {
+            self.click_plane(&m, c, spot.as_ref().map(|s| s.0));
+        }
+        if r.double_clicked() && spot.is_none() && !self.is_phase() {
+            self.viewer.fit = true;
+        }
+        let r2 = r;
+        egui::Popup::context_menu(&r2).show(|ui| self.viewer_menu(ui));
+    }
+
+    /// Coordenadas del plano en el sistema elegido.
+    fn flat_text(&self, p: [f64; 2]) -> String {
+        if self.doc.view.coords == mathaxis_core::document::Coords::Polar {
+            let a = p[1].atan2(p[0]).to_degrees();
+            return format!(
+                "r {}  θ {}°",
+                stage::short(p[0].hypot(p[1])),
+                stage::short(a)
+            );
+        }
+        stage::pair(p[0], p[1])
+    }
+
+    fn plane_input(&mut self, ui: &Ui, r: &egui::Response, m: &Map) {
+        let u = m.unit;
+        let d = r.drag_delta();
+        if r.dragged() && d != egui::Vec2::ZERO {
+            self.navigate(|v| {
+                v.plane.center[0] -= f64::from(d.x) * u[0];
+                v.plane.center[1] += f64::from(d.y) * u[1];
+            });
+            self.refresh();
+            self.viewer.touch();
+        }
+        let Some(c) = r.hover_pos() else { return };
+        let (scroll, pinch, shift) =
+            ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta(), i.modifiers.shift));
+        let k = f64::from(pinch) * (f64::from(scroll) / 220.0).exp();
+        if k != 1.0 && k.is_finite() {
+            let at = m.to_world(c);
+            self.navigate(|v| {
+                let q = &mut v.plane;
+                // Con Mayús solo cambia la escala vertical.
+                if shift {
+                    q.stretch /= k;
+                } else {
+                    q.width /= k;
+                    q.center[0] = at[0] + (q.center[0] - at[0]) / k;
+                }
+                q.center[1] = at[1] + (q.center[1] - at[1]) / k;
+            });
+            self.refresh();
+            self.viewer.touch();
+        }
+    }
+
+    /// Hay un retrato de fases donde cada clic añade una trayectoria.
+    fn is_phase(&self) -> bool {
+        self.engine.leaders(&self.doc).first().is_some_and(|i| {
+            self.engine.source(*i).is_some_and(|s| {
+                matches!(&s, Source::Ode(o) if o.states.len() == 2)
+                    && self.doc.simulation(&s.key()).view == SimView::Phase
+            })
+        })
+    }
+
+    fn click_plane(&mut self, m: &Map, c: Pos2, spot: Option<[f64; 2]>) {
+        // Un clic sobre un punto fijado lo quita.
+        let hit = self
+            .doc
+            .view
+            .pins
+            .iter()
+            .position(|p| p.flat && m.to_screen([p.at[0], p.at[1]]).distance(c) < 9.0);
+        if let Some(k) = hit {
+            self.view(|v| {
+                v.pins.remove(k);
+            });
+            return;
+        }
+        if self.is_phase() {
+            let leader = self.engine.leaders(&self.doc).first().copied();
+            if let Some(s) = leader.and_then(|i| self.engine.source(i)) {
+                let at = m.to_world(c);
+                let key = s.key();
+                if self.doc.simulation(&key).starts.len() + 1 >= MAX_STARTS {
+                    let t = self.tf(S::TooManyStarts, &[&MAX_STARTS.to_string()]);
+                    self.error(t);
+                    return;
+                }
+                let round = |x: f64, u: f64| {
+                    let s = 10f64.powf(u.log10().floor());
+                    (x / s).round() * s
+                };
+                let at = [round(at[0], m.unit[0]), round(at[1], m.unit[1])];
+                self.simulate(&key, |s| {
+                    // El resto de los ejes elegidos no cambia el orden de estados.
+                    let ax = crate::dynamics::axes(s, 2, 2);
+                    let mut y = vec![0.0; 2];
+                    y[ax[0]] = at[0];
+                    y[ax[1]] = at[1];
+                    s.starts.push(y);
+                });
+                return;
+            }
+        }
+        if let Some(at) = spot {
+            self.view(|v| {
+                v.pins.push(Pin {
+                    at: [at[0], at[1], 0.0],
+                    flat: true,
+                });
+            });
+        }
+    }
+
+    // --- Espacio -----------------------------------------------------------
+
+    fn space_view(&mut self, ui: &mut Ui, rect: Rect, t: &Tokens) {
+        let r = ui.interact(rect, Id::unique("space"), Sense::click_and_drag());
+        self.focus_viewer(&r);
+        self.space_input(ui, &r, rect);
+        let moving = self.viewer.moving.is_some_and(|m| m > Instant::now())
+            || self.engine.play.values().any(|p| p.playing)
+            || !self.hub.animated.lock().is_empty();
+        let q = if moving {
+            ui.ctx().request_repaint_after(SETTLE);
+            Quality::MOVING
+        } else {
+            Quality::STILL
+        };
+        let doc = self.doc.clone();
+        let (gpu, texture) = (&self.gpu, &mut self.viewer.texture);
+        let mut register = |s: &mathaxis_render::Renderer, fresh: bool| {
+            let Some(v) = s.view() else {
+                return texture.unwrap_or_default();
+            };
+            let f = wgpu::FilterMode::Linear;
+            let mut g = gpu.renderer.write();
+            match *texture {
+                Some(id) => {
+                    if fresh {
+                        g.update_egui_texture_from_wgpu_texture(&gpu.device, v, f, id);
+                    }
+                    id
+                }
+                None => {
+                    let id = g.register_native_texture(&gpu.device, v, f);
+                    *texture = Some(id);
+                    id
+                }
+            }
+        };
+        let eye = stage::paint_space(
+            ui.painter(),
+            rect,
+            &doc,
+            &mut self.engine,
+            &mut self.renderer,
+            q,
+            t,
+            true,
+            &mut self.viewer.last,
+            &mut register,
+        );
+        let b = doc.view.bounds.axes();
+        let k = f64::from(ui.pixels_per_point());
+        let px = 0.5 * eye.pixel_at([0.0; 3]).max(0.0015);
+        self.viewer.window3 = Some(Window {
+            range: b,
+            px: std::array::from_fn(|a| px * (b[a][1] - b[a][0]) / (2.0 * eye.half[a])),
+            solid: true,
+        });
+        let Some(c) = r.hover_pos().filter(|_| !r.dragged()) else {
+            return;
+        };
+        let at = |c: Pos2| {
+            [
+                f64::from(c.x - rect.left()) * k,
+                f64::from(c.y - rect.top()) * k,
+            ]
+        };
+        let hit = self.engine.trace_space(&doc, &eye, at(c), 11.0 * k);
+        if let Some(h) = &hit {
+            self.show_hit(ui, rect, &eye, h, k, t);
+        }
+        if r.clicked() {
+            let near = |p: &Pin| {
+                !p.flat
+                    && eye.project(p.at).is_some_and(|q| {
+                        let q = rect.min + vec2((q[0] / k) as f32, (q[1] / k) as f32);
+                        q.distance(c) < 9.0
+                    })
+            };
+            if let Some(i) = doc.view.pins.iter().position(near) {
+                self.view(|v| {
+                    v.pins.remove(i);
+                });
+            } else if let Some(h) = hit {
+                self.view(|v| {
+                    v.pins.push(Pin {
+                        at: h.at,
+                        flat: false,
+                    });
+                });
+            }
+        }
+        if r.double_clicked() && hit.is_none() {
+            self.viewer.fit = true;
+        }
+        // El botón derecho desplaza; solo un clic sin arrastre abre el menú.
+        egui::Popup::context_menu(&r).show(|ui| self.viewer_menu(ui));
+    }
+
+    fn show_hit(&mut self, ui: &Ui, rect: Rect, eye: &Eye, h: &Hit, k: f64, t: &Tokens) {
+        let Some(q) = eye.project(h.at) else { return };
+        let s = rect.min + vec2((q[0] / k) as f32, (q[1] / k) as f32);
+        let p = ui.painter().with_clip_rect(rect);
+        let color = crate::engine::row_color(&self.doc.expressions[h.row], t.is_dark());
+        plane::dot(&p, s, 4.5, color, t.canvas);
+        let text = stage::coords_text(h.at, self.doc.view.coords);
+        bubble(&p, rect, s, &text, t);
+        self.viewer.readout = text;
+    }
+
+    fn space_input(&mut self, ui: &Ui, r: &egui::Response, rect: Rect) {
+        let d = r.drag_delta();
+        if r.dragged() && d != egui::Vec2::ZERO {
+            let shift = ui.input(|i| i.modifiers.shift);
+            let pan = shift
+                || r.dragged_by(PointerButton::Secondary)
+                || r.dragged_by(PointerButton::Middle);
+            let size = [f64::from(rect.width()), f64::from(rect.height())];
+            self.viewer.turn = None;
+            self.navigate(|v| {
+                if pan {
+                    let eye = Eye::new(&v.camera, &v.bounds, v.equal, size);
+                    let px = eye.pixel_at(v.camera.target);
+                    for k in 0..3 {
+                        v.camera.target[k] +=
+                            px * (f64::from(d.y) * eye.up[k] - f64::from(d.x) * eye.right[k]);
+                    }
+                } else {
+                    v.camera.yaw = (v.camera.yaw - f64::from(d.x) * 0.45).rem_euclid(360.0);
+                    v.camera.pitch = (v.camera.pitch + f64::from(d.y) * 0.45).clamp(-90.0, 90.0);
+                }
+            });
+            self.refresh();
+            self.viewer.touch();
+        }
+        if r.hover_pos().is_none() {
+            return;
+        }
+        let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
+        let k = f64::from(pinch) * (f64::from(scroll) / 260.0).exp();
+        if k != 1.0 && k.is_finite() {
+            self.navigate(|v| v.camera.distance = (v.camera.distance / k).clamp(0.4, 60.0));
+            self.refresh();
+            self.viewer.touch();
+        }
+    }
+
+    /// Pulsar en el visor le da el foco: los atajos de una tecla van a él.
+    fn focus_viewer(&self, r: &egui::Response) {
+        if r.is_pointer_button_down_on() {
+            self.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
+    }
+
+    fn viewer_menu(&mut self, ui: &mut Ui) {
+        ui.set_width(220.0);
+        for c in [Cmd::Fit, Cmd::CopyImage, Cmd::Image] {
+            self.menu_item(ui, c);
+        }
+        if !self.doc.view.pins.is_empty()
+            && crate::list::item(ui, Icon::Pin, self.t(S::ClearPins), "").clicked()
+        {
+            self.view(|v| v.pins.clear());
+            ui.close();
+        }
+        if let Some((_, s)) = self.system() {
+            let key = s.key();
+            if !self.doc.simulation(&key).starts.is_empty()
+                && crate::list::item(ui, Icon::Trash, self.t(S::ClearStarts), "").clicked()
+            {
+                self.simulate(&key, |s| s.starts.clear());
+                ui.close();
+            }
+        }
+    }
+
+    // --- Encuadre ----------------------------------------------------------
+
+    fn apply_fit(&mut self, ui: &Ui) {
+        if !self.viewer.fit {
+            self.viewer.waiting = None;
+            return;
+        }
+        // Se espera a los cálculos en curso, pero no para siempre.
+        let since = *self.viewer.waiting.get_or_insert_with(Instant::now);
+        if self.engine.busy() > 0 && since.elapsed() < Duration::from_secs(3) {
+            ui.ctx().request_repaint_after(Duration::from_millis(40));
+            return;
+        }
+        self.viewer.fit = false;
+        self.viewer.waiting = None;
+        let doc = self.doc.clone();
+        let (flat, _) = stage::split(ui.max_rect(), doc.view.mode);
+        let plane = flat
+            .zip(self.viewer.window)
+            .map(|(r, w)| ([f64::from(r.width()), f64::from(r.height())], w));
+        let old = doc.view.bounds;
+        if let Some(v) = self.engine.fit(&doc, plane, self.viewer.window3) {
+            if v.bounds == old {
+                self.navigate(|x| *x = v);
+            } else {
+                // Los límites de la caja sí forman parte del documento.
+                self.view(|x| *x = v);
+                self.seal();
+            }
+        }
+        self.viewer.touch();
+        ui.ctx().request_repaint();
+    }
+
+    // --- Controles sobre el dibujo -----------------------------------------
+
+    fn overlays(
+        &mut self,
+        ui: &mut Ui,
+        full: Rect,
+        flat: Option<Rect>,
+        solid: Option<Rect>,
+        t: &Tokens,
+    ) {
+        self.mode_bar(ui, full);
+        if let Some(r) = solid {
+            self.side_bar(ui, r, full);
+        }
+        if !self.viewer.readout.is_empty() {
+            let g = ui.painter().layout_no_wrap(
+                self.viewer.readout.clone(),
+                theme::mono(11.0),
+                t.text2,
+            );
+            let r = Rect::from_min_size(
+                pos2(full.left() + 10.0, full.bottom() - 30.0),
+                g.size() + vec2(14.0, 6.0),
+            );
+            ui.painter()
+                .rect_filled(r, theme::RADIUS, t.panel.gamma_multiply(0.85));
+            ui.painter().galley(r.min + vec2(7.0, 3.0), g, t.text2);
+        }
+        self.transport(ui, full, t);
+        self.busy_note(ui, full, t);
+        let nothing = self
+            .doc
+            .expressions
+            .iter()
+            .all(|r| !r.is_expression() || r.input.trim().is_empty());
+        if nothing {
+            let r = flat.or(solid).unwrap_or(full);
+            let g = ui.painter().layout_no_wrap(
+                self.t(S::ViewerHint).into(),
+                egui::FontId::proportional(13.0),
+                t.text2,
+            );
+            let at = pos2(r.center().x, r.bottom() - 34.0);
+            let b = Rect::from_center_size(at, g.size() + vec2(24.0, 14.0));
+            let line = Stroke::new(1.0, t.border);
+            ui.painter()
+                .rect(b, theme::RADIUS, t.panel, line, StrokeKind::Inside);
+            ui.painter().galley(at - g.size() / 2.0, g, t.text2);
+        }
+    }
+
+    fn mode_bar(&mut self, ui: &mut Ui, full: Rect) {
+        let r = Rect::from_min_size(
+            pos2(full.right() - 206.0, full.top() + 10.0),
+            vec2(196.0, 26.0),
+        );
+        let mut c = ui.new_child(egui::UiBuilder::new().id_salt("mode").max_rect(r));
+        let mut m = self.doc.view.mode;
+        let items = [
+            (ViewMode::D2, "2D"),
+            (ViewMode::D3, "3D"),
+            (ViewMode::Split, self.t(S::ModeSplit)),
+        ];
+        if widgets::segmented(&mut c, &mut m, &items) {
+            self.exec(Cmd::Mode(m));
+        }
+    }
+
+    /// Orientaciones, proyección y encuadre de la vista 3D.
+    fn side_bar(&mut self, ui: &mut Ui, r: Rect, full: Rect) {
+        // En la vista única queda bajo el selector; en la dividida, en su lado.
+        let top = if r.right() == full.right() {
+            42.0
+        } else {
+            10.0
+        };
+        let area = Rect::from_min_size(pos2(r.right() - 206.0, r.top() + top), vec2(196.0, 24.0));
+        let mut c = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("side")
+                .max_rect(area)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        c.spacing_mut().item_spacing.x = 3.0;
+        let ortho = self.doc.view.camera.orthographic;
+        let hint = self.t(if ortho {
+            S::Orthographic
+        } else {
+            S::Perspective
+        });
+        if Btn::icon(Icon::Cube)
+            .active(ortho)
+            .height(22.0)
+            .hint(hint)
+            .show(&mut c)
+            .clicked()
+        {
+            self.navigate(|v| v.camera.orthographic ^= true);
+        }
+        for (s, text) in [
+            (Side::Yz, "YZ"),
+            (Side::Xz, "XZ"),
+            (Side::Xy, "XY"),
+            (Side::Iso, "Iso"),
+        ] {
+            let hint = self.t(Cmd::Side(s).label());
+            if Btn::new(text)
+                .kind(widgets::Kind::Ghost)
+                .height(22.0)
+                .hint(hint)
+                .show(&mut c)
+                .clicked()
+            {
+                self.exec(Cmd::Side(s));
+            }
+        }
+    }
+
+    /// Reproducción del sistema dinámico activo.
+    fn transport(&mut self, ui: &mut Ui, full: Rect, t: &Tokens) {
+        let Some(&i) = self.engine.leaders(&self.doc).first() else {
+            return;
+        };
+        let i = self.system().map_or(i, |s| s.0);
+        let Some(src) = self.engine.source(i) else {
+            return;
+        };
+        let key = src.key();
+        let sim = self.doc.simulation(&key);
+        if matches!(sim.view, SimView::Bifurcation | SimView::Sweep) {
+            return;
+        }
+        let Some((from, to)) = self.engine.span(&key) else {
+            return;
+        };
+        let w = (full.width() - 40.0).min(460.0);
+        let r = Rect::from_center_size(pos2(full.center().x, full.bottom() - 30.0), vec2(w, 36.0));
+        let p = ui.painter();
+        p.rect(
+            r,
+            CornerRadius::same(7),
+            t.panel,
+            Stroke::new(1.0, t.border),
+            StrokeKind::Inside,
+        );
+        let mut c = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("transport")
+                .max_rect(r.shrink2(vec2(8.0, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        c.spacing_mut().item_spacing.x = 6.0;
+        let now = self.engine.play.get(&key).copied();
+        let playing = now.is_some_and(|p| p.playing);
+        if Btn::icon(Icon::Restart)
+            .height(24.0)
+            .hint(self.t(S::Restart))
+            .show(&mut c)
+            .clicked()
+        {
+            self.exec(Cmd::Restart);
+        }
+        let (icon, hint) = if playing {
+            (Icon::Pause, S::Pause)
+        } else {
+            (Icon::Play, S::Play)
+        };
+        if Btn::icon(icon)
+            .active(playing)
+            .height(24.0)
+            .hint(self.t(hint))
+            .show(&mut c)
+            .clicked()
+        {
+            self.exec(Cmd::Play);
+        }
+        // Sin reproducir se ve la solución entera, salvo la de un mecanismo.
+        let still = if sim.mechanism != Mechanism::None && sim.view == SimView::Trajectory {
+            from
+        } else {
+            to
+        };
+        let time = now.map_or(still, |p| p.time);
+        let label = if src.is_map() {
+            format!("n = {} / {}", time as i64, to as i64)
+        } else {
+            format!("t = {time:.2} / {to:.0}")
+        };
+        let g = c
+            .painter()
+            .layout_no_wrap(label, theme::mono(11.0), t.text2);
+        let bar = (c.available_width() - 120.0 - 48.0 - 14.0).max(40.0);
+        let (rect, r) = c.allocate_exact_size(vec2(bar, 24.0), Sense::click_and_drag());
+        let u = ((time - from) / (to - from)).clamp(0.0, 1.0) as f32;
+        let (a, b, y) = (rect.left() + 5.0, rect.right() - 5.0, rect.center().y);
+        let x = egui::lerp(a..=b, u);
+        let q = c.painter();
+        let rail = |a: f32, b: f32| Rect::from_min_max(pos2(a, y - 1.5), pos2(b, y + 1.5));
+        q.rect_filled(rail(a, b), 2, t.border);
+        q.rect_filled(rail(a, x), 2, t.accent);
+        q.circle(
+            pos2(x, y),
+            5.5,
+            if r.hovered() || r.dragged() {
+                t.accent
+            } else {
+                t.panel
+            },
+            Stroke::new(1.5, t.accent),
+        );
+        if let Some(c) = r.interact_pointer_pos() {
+            let u = f64::from(((c.x - a) / (b - a)).clamp(0.0, 1.0));
+            self.engine.play.insert(
+                key.clone(),
+                Play {
+                    time: from + u * (to - from),
+                    playing: false,
+                },
+            );
+            ui.ctx().request_repaint();
+        }
+        let (rect, _) = c.allocate_exact_size(vec2(120.0, 24.0), Sense::hover());
+        c.painter().galley(
+            pos2(rect.left(), rect.center().y - g.size().y / 2.0),
+            g,
+            t.text2,
+        );
+        let mut speed = sim.speed;
+        let r = c.add_sized(
+            vec2(44.0, 20.0),
+            egui::DragValue::new(&mut speed)
+                .range(0.01..=1000.0)
+                .speed(0.05)
+                .max_decimals(2)
+                .suffix("×"),
+        );
+        if r.on_hover_text(self.t(S::Speed)).changed() {
+            self.simulate(&key, |s| s.speed = speed);
+        }
+    }
+
+    /// Cálculos largos del sistema activo, con su progreso y cancelación.
+    fn busy_note(&mut self, ui: &mut Ui, full: Rect, t: &Tokens) {
+        let running: Vec<(String, f32)> = self
+            .engine
+            .leaders(&self.doc)
+            .into_iter()
+            .filter_map(|i| {
+                let k = self.engine.source(i)?.key();
+                let p = self.engine.run_progress(&k)?;
+                Some((k, p))
+            })
+            .collect();
+        let compiling = self.renderer.pending();
+        if running.is_empty() && !compiling {
+            return;
+        }
+        let area = Rect::from_min_size(full.min + vec2(10.0, 10.0), vec2(230.0, 30.0));
+        let mut c = ui.new_child(egui::UiBuilder::new().id_salt("busy").max_rect(area));
+        Frame::new()
+            .fill(t.panel.gamma_multiply(0.92))
+            .stroke(Stroke::new(1.0, t.border))
+            .corner_radius(theme::RADIUS)
+            .inner_margin(Margin::symmetric(9, 5))
+            .show(&mut c, |ui| {
+                for (k, p) in running {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(self.t(S::Computing))
+                                .size(11.0)
+                                .color(t.text2),
+                        );
+                        ui.allocate_ui(vec2(80.0, 4.0), |ui| widgets::progress(ui, p));
+                        if Btn::icon(Icon::Close)
+                            .height(18.0)
+                            .hint(self.t(S::Cancel))
+                            .show(ui)
+                            .clicked()
+                        {
+                            self.engine.cancel_run(&k);
+                        }
+                    });
+                }
+                if compiling {
+                    ui.label(
+                        RichText::new(self.t(S::Compiling))
+                            .size(11.0)
+                            .color(t.text2),
+                    );
+                }
+            });
+    }
+}
+
+/// Etiqueta junto a un punto, siempre dentro de la vista.
+fn bubble(p: &egui::Painter, view: Rect, at: Pos2, text: &str, t: &Tokens) {
+    let g = p.layout_no_wrap(text.to_owned(), theme::mono(11.0), Color32::PLACEHOLDER);
+    let size = g.size() + vec2(12.0, 7.0);
+    let mut r = Rect::from_min_size(at + vec2(12.0, -12.0 - size.y), size);
+    if r.right() > view.right() - 4.0 {
+        r = r.translate(vec2(-size.x - 24.0, 0.0));
+    }
+    if r.top() < view.top() + 4.0 {
+        r = r.translate(vec2(0.0, size.y + 24.0));
+    }
+    p.rect(
+        r,
+        theme::RADIUS,
+        t.panel,
+        Stroke::new(1.0, t.border),
+        StrokeKind::Inside,
+    );
+    p.galley(r.min + vec2(6.0, 3.5), g, t.text);
+}

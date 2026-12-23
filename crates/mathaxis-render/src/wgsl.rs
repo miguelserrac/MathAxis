@@ -235,9 +235,15 @@ impl Gen<'_> {
                         "acos(clamp($, -1.0, 1.0))"
                     }
                     Func::Atan => "atan($)",
-                    Func::Sinh => "sinh(clamp($, -87.0, 87.0))",
-                    Func::Cosh => "cosh(clamp($, -87.0, 87.0))",
-                    Func::Tanh => "tanh(clamp($, -20.0, 20.0))",
+                    // Las hiperbólicas propias de algunos controladores pierden
+                    // casi toda la precisión; la exponencial es fiable en todos.
+                    Func::Sinh => {
+                        "(0.5 * (exp(clamp($, -87.0, 87.0)) - exp(-clamp($, -87.0, 87.0))))"
+                    }
+                    Func::Cosh => {
+                        "(0.5 * (exp(clamp($, -87.0, 87.0)) + exp(-clamp($, -87.0, 87.0))))"
+                    }
+                    Func::Tanh => "(1.0 - 2.0 / (exp(2.0 * clamp($, -20.0, 20.0)) + 1.0))",
                     Func::Asinh => "(sign($) * log(abs($) + sqrt($ * $ + 1.0)))",
                     Func::Acosh => {
                         need("$ >= 1.0");

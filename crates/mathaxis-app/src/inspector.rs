@@ -1,0 +1,1292 @@
+//! Inspector: análisis, estilo y ajustes del visor.
+
+use crate::{
+    actions::{Cmd, Side},
+    app::{App, InspectorTab},
+    dynamics::{self, Source},
+    engine::gradient_at,
+    icons::Icon,
+    list::{self, show_line},
+    stage,
+    theme::{self, Tokens},
+    tools::{self, Subject},
+    widgets::{self, card, field, segmented, Btn},
+};
+use egui::{vec2, DragValue, Id, Margin, RichText, ScrollArea, TextEdit, Ui};
+use mathaxis_core::{
+    document::{
+        Coords, Method, RowType, SectionKind, SimView, Simulation, Style, ViewMode, MAX_CLIPS,
+        MAX_KEEP, MAX_SWEEP,
+    },
+    model::{Curve, Kind, SurfaceForm},
+    num::fmt_sig,
+    Calc, S,
+};
+use mathaxis_numeric::{answer::MarkKind, ode::Stop, phase::Stability};
+
+/// Valores que se escriben en el inspector.
+pub struct Forms {
+    pub at: [String; 2],
+    pub limits: [[String; 2]; 3],
+    /// Resultados visibles, para copiarlos.
+    copied: Vec<String>,
+}
+
+impl Default for Forms {
+    fn default() -> Self {
+        let unit = || ["0".to_owned(), "1".to_owned()];
+        Self {
+            at: ["1".into(), "1".into()],
+            limits: [unit(), unit(), unit()],
+            copied: Vec::new(),
+        }
+    }
+}
+
+/// Descripción breve del objeto de una fila.
+pub fn kind_name(k: &Kind) -> S {
+    match k {
+        Kind::Empty | Kind::Error => S::Expression,
+        Kind::Param(..) => S::Parameter,
+        Kind::Value(_) => S::ScalarValue,
+        Kind::Matrix(_) => S::MatrixObject,
+        Kind::Curve(Curve::Y(_) | Curve::X(_)) => S::ExplicitCurve,
+        Kind::Curve(Curve::R(_) | Curve::Theta(_)) => S::PolarCurve,
+        Kind::Curve(Curve::Param { .. }) => S::ParamCurve,
+        Kind::Surface(s) => match s.form {
+            SurfaceForm::Param => S::ParamSurface,
+            _ => S::ExplicitSurface,
+        },
+        Kind::Implicit { dim: 2, .. } => S::ImplicitCurve,
+        Kind::Implicit { .. } => S::ImplicitSurface,
+        Kind::Region(_) => S::Region,
+        Kind::Point(_) => S::Point,
+        Kind::Vector { .. } => S::Vector,
+        Kind::Plane { .. } => S::PlaneObject,
+        Kind::Field(_) => S::Field,
+        Kind::Ode(_) => S::OdeSystem,
+        Kind::Init(_) | Kind::Start(_) => S::InitialValue,
+        Kind::Map { .. } => S::MapSystem,
+        Kind::Func => S::Function,
+        Kind::Calc(_) => S::Calculation,
+    }
+}
+
+pub fn stability_name(s: Stability) -> S {
+    match s {
+        Stability::StableNode => S::StableNode,
+        Stability::UnstableNode => S::UnstableNode,
+        Stability::StableFocus => S::StableFocus,
+        Stability::UnstableFocus => S::UnstableFocus,
+        Stability::Saddle => S::SaddlePoint,
+        Stability::Center => S::Center,
+        Stability::Degenerate => S::Degenerate,
+    }
+}
+
+/// Número complejo con pocas cifras.
+fn complex((re, im): (f64, f64)) -> String {
+    let s = |x| fmt_sig(x, 4);
+    if im.abs() <= 1e-12 * re.abs().max(1e-300) || im == 0.0 {
+        s(re)
+    } else if re.abs() <= 1e-12 * im.abs() {
+        format!("{}i", s(im))
+    } else {
+        format!(
+            "{} {} {}i",
+            s(re),
+            if im < 0.0 { "−" } else { "+" },
+            s(im.abs())
+        )
+    }
+}
+
+/// Control numérico a todo el ancho.
+fn number(ui: &mut Ui, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>) -> bool {
+    ui.add_sized(
+        vec2(ui.available_width(), 22.0),
+        DragValue::new(v).speed(speed).range(range).max_decimals(8),
+    )
+    .changed()
+}
+
+impl App {
+    pub fn inspector_panel(&mut self, ui: &mut Ui) {
+        let t = Tokens::of(ui);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(6, 0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let items = [
+                        (InspectorTab::Analysis, self.t(S::Analysis).to_owned()),
+                        (InspectorTab::Style, self.t(S::StyleTab).to_owned()),
+                        (InspectorTab::View, self.t(S::ViewerTab).to_owned()),
+                    ];
+                    widgets::tabs(ui, &mut self.tab, &items);
+                });
+            });
+        let r = ui.min_rect();
+        ui.painter().hline(
+            ui.max_rect().x_range(),
+            r.bottom(),
+            egui::Stroke::new(1.0, t.border),
+        );
+        ScrollArea::vertical()
+            .id_salt("inspector")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.set_width(ui.available_width());
+                        match self.tab {
+                            InspectorTab::Analysis => self.analysis(ui),
+                            InspectorTab::Style => self.style_tab(ui),
+                            InspectorTab::View => self.view_tab(ui),
+                        }
+                    });
+            });
+    }
+
+    fn row_title(&mut self, ui: &mut Ui, i: usize) {
+        let t = Tokens::of(ui);
+        let kind = self.t(kind_name(&self.engine.model.rows[i].kind));
+        let row = &self.doc.expressions[i];
+        ui.horizontal(|ui| {
+            widgets::swatch(ui, crate::engine::row_color(row, t.is_dark()));
+            ui.label(RichText::new(kind).font(theme::strong(13.0)));
+            ui.label(
+                RichText::new(format!("#{}", i + 1))
+                    .font(theme::mono(10.5))
+                    .color(t.muted),
+            );
+        });
+    }
+
+    // --- Análisis ----------------------------------------------------------
+
+    fn analysis(&mut self, ui: &mut Ui) {
+        self.forms.copied.clear();
+        let Some(i) = self
+            .index()
+            .filter(|i| self.doc.expressions[*i].kind == RowType::Expression)
+        else {
+            widgets::empty(ui, self.t(S::SelectRow));
+            return;
+        };
+        self.row_title(ui, i);
+        let row = self.doc.expressions[i].clone();
+        let m = self.engine.model.rows[i].clone();
+        if let Some(e) = &m.error {
+            if !row.input.trim().is_empty() {
+                let t = Tokens::of(ui);
+                ui.label(RichText::new(e.msg.text(self.lang())).color(t.alert_text()));
+            }
+            return;
+        }
+        if !m.missing.is_empty() {
+            widgets::empty(ui, self.t(S::MissingFirst));
+            return;
+        }
+        match &m.kind {
+            Kind::Empty | Kind::Error => widgets::empty(ui, self.t(S::EmptyHint)),
+            Kind::Param(n, _) => {
+                let p = self.doc.param(n).cloned();
+                if let Some(p) = p {
+                    if let Some(patch) = self.param_form(ui, &p) {
+                        self.set_param(n, patch);
+                    }
+                }
+            }
+            Kind::Ode(_) | Kind::Init(_) | Kind::Map { .. } | Kind::Start(_) => {
+                if let Some(s) = self.engine.source(i) {
+                    self.system_form(ui, i, &s);
+                }
+            }
+            Kind::Calc(_) | Kind::Value(_) => {
+                self.full_answer(ui, i);
+                if let Kind::Calc(c) = &m.kind {
+                    if matches!(**c, Calc::Transform(_)) {
+                        self.transform_form(ui, &row.id, &row.style);
+                    }
+                }
+            }
+            Kind::Point(p) => {
+                let v = &self.engine.values;
+                let at: Vec<f64> = p
+                    .iter()
+                    .filter_map(|e| {
+                        mathaxis_core::program::eval_const(e, &|n| v.get(n).copied()).ok()
+                    })
+                    .collect();
+                if at.len() == p.len() {
+                    self.point_card(ui, &at);
+                }
+            }
+            _ => {}
+        }
+        if let Some((s, o)) = tools::measure(&m.kind, m.decimals) {
+            self.probe_card(ui, s, "m", &[o]);
+        }
+        if let Some(g) = tools::target(&self.engine.model, &self.doc, i) {
+            self.operations(ui, i, &g.text, &g.subject);
+        }
+        if !self.forms.copied.is_empty() {
+            ui.add_space(4.0);
+            if list::wide(ui, Icon::Copy, self.t(S::CopyResults)) {
+                let text = self.forms.copied.join("\n");
+                ui.copy_text(text);
+                self.notify(self.t(S::ResultsCopied));
+            }
+        }
+    }
+
+    fn point_card(&mut self, ui: &mut Ui, at: &[f64]) {
+        let short = |x: f64| fmt_sig(x, 6);
+        let deg = |x: f64| format!("{}°", fmt_sig(x.to_degrees(), 5));
+        let (x, y) = (at[0], at[1]);
+        let mut rows = vec![(
+            self.t(S::Cartesian),
+            format!(
+                "({})",
+                at.iter().map(|x| short(*x)).collect::<Vec<_>>().join(", ")
+            ),
+        )];
+        if at.len() == 2 {
+            rows.push((
+                self.t(S::Polar),
+                format!("({}, {})", short(x.hypot(y)), deg(y.atan2(x))),
+            ));
+        } else {
+            for c in [Coords::Cylindrical, Coords::Spherical] {
+                rows.push((self.coords_name(c), stage::coords_text([x, y, at[2]], c)));
+            }
+        }
+        let n: f64 = at.iter().map(|x| x * x).sum::<f64>().sqrt();
+        rows.push((self.t(S::Norm), short(n)));
+        card(ui, |ui| {
+            for (k, v) in &rows {
+                widgets::kv(ui, k, v);
+            }
+        });
+        self.forms
+            .copied
+            .extend(rows.into_iter().map(|(k, v)| format!("{k}: {v}")));
+    }
+
+    /// Resultado completo de una fila.
+    fn full_answer(&mut self, ui: &mut Ui, i: usize) {
+        let id = self.doc.expressions[i].id.clone();
+        let a = self.engine.answer(i, &id);
+        if let Some(p) = self.engine.answer_progress(&id) {
+            widgets::progress(ui, p);
+        }
+        if let Some(a) = a {
+            self.answer_card(ui, &id, &a, None);
+        }
+    }
+
+    fn answer_card(
+        &mut self,
+        ui: &mut Ui,
+        slot: &str,
+        a: &std::sync::Arc<Option<Result<mathaxis_numeric::answer::Answer, mathaxis_core::Msg>>>,
+        title: Option<&str>,
+    ) {
+        let t = Tokens::of(ui);
+        if let Some(Err(e)) = &**a {
+            ui.label(RichText::new(e.text(self.lang())).size(11.5).color(t.text2));
+            return;
+        }
+        self.shown(slot, a, 15.0);
+        let Some(s) = self.shown.get(slot) else {
+            return;
+        };
+        for (k, l) in s.lines.iter().enumerate() {
+            show_line(ui, Id::unique("inspector").with((slot, k)), l);
+        }
+        for n in &s.notes {
+            ui.label(RichText::new(n).size(11.0).color(t.text2));
+        }
+        let head = title.map(|t| format!("{t}: ")).unwrap_or_default();
+        self.forms.copied.push(format!("{head}{}", s.text));
+    }
+
+    /// Tarjeta con el resultado de una orden y un botón para llevarla a la lista.
+    fn probe_card(&mut self, ui: &mut Ui, title: S, slot: &str, orders: &[String]) {
+        self.probes(ui, title, slot, orders, &[]);
+    }
+
+    /// Como `probe_card`, con un rótulo para cada orden.
+    fn probes(&mut self, ui: &mut Ui, title: S, slot: &str, orders: &[String], names: &[String]) {
+        let name = self.t(title);
+        let mut add = false;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                widgets::heading(ui, name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    add = Btn::icon(Icon::Plus)
+                        .height(18.0)
+                        .hint(self.t(S::AddToList))
+                        .show(ui)
+                        .clicked();
+                });
+            });
+            for (k, o) in orders.iter().enumerate() {
+                if let Some(n) = names.get(k) {
+                    let c = Tokens::of(ui).text2;
+                    let f = egui::FontId::new(13.0, theme::math());
+                    ui.label(RichText::new(n).font(f).color(c));
+                }
+                let slot = format!("|{slot}{k}");
+                match self.engine.probe(&slot, o) {
+                    Some(a) => self.answer_card(ui, &slot, &a, Some(o)),
+                    None => {
+                        let p = self.engine.answer_progress(&format!("probe|{slot}"));
+                        widgets::progress(ui, p.unwrap_or(0.0));
+                    }
+                }
+            }
+        });
+        if add {
+            self.insert(orders.to_vec(), title);
+        }
+    }
+
+    fn input(ui: &mut Ui, v: &mut String, w: f32) {
+        ui.add(
+            TextEdit::singleline(v)
+                .font(theme::mono(11.5))
+                .align(egui::Align2::LEFT_CENTER)
+                .min_size(vec2(0.0, 22.0))
+                .desired_width(w),
+        );
+    }
+
+    /// Límites editables de una integral.
+    fn limits(&mut self, ui: &mut Ui, vars: &[String]) {
+        let t = Tokens::of(ui);
+        for (k, v) in vars.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let w = (ui.available_width() - 72.0) / 2.0;
+                Self::input(ui, &mut self.forms.limits[k][0], w);
+                ui.label(RichText::new(format!("≤ {} ≤", crate::engine::italic(v))).color(t.text2));
+                Self::input(ui, &mut self.forms.limits[k][1], w);
+            });
+        }
+    }
+
+    fn operations(&mut self, ui: &mut Ui, i: usize, f: &str, subject: &Subject) {
+        let t = Tokens::of(ui);
+        match subject {
+            Subject::Scalar(v) if v.len() == 1 => {
+                let x = &v[0];
+                self.probe_card(ui, S::Derivative, "d", &[format!("diff({f}, {x})")]);
+                self.notable_card(ui, i);
+                self.section(ui, S::TangentAt);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} =", crate::engine::italic(x))).color(t.text2),
+                    );
+                    let w = ui.available_width() - 4.0;
+                    Self::input(ui, &mut self.forms.at[0], w);
+                });
+                let a = self.forms.at[0].trim().to_owned();
+                self.probe_card(ui, S::Tangent, "t", &[format!("tangent({f}, {a})")]);
+                self.section(ui, S::DefiniteIntegral);
+                self.limits(ui, v);
+                let [a, b] = self.forms.limits[0].clone();
+                self.probe_card(
+                    ui,
+                    S::IntegralValue,
+                    "i",
+                    &[format!("integral({f}, {x}, {a}, {b})")],
+                );
+            }
+            Subject::Scalar(v) if v.len() <= 3 => {
+                let d: Vec<String> = v.iter().map(|x| format!("diff({f}, {x})")).collect();
+                let names: Vec<String> = v
+                    .iter()
+                    .map(|x| format!("∂/∂{}", crate::engine::italic(x)))
+                    .collect();
+                self.probes(ui, S::PartialDerivatives, "p", &d, &names);
+                let kind = &self.engine.model.rows[i].kind;
+                // Integrar los dos lados de una ecuación no significa nada.
+                if matches!(kind, Kind::Implicit { .. }) {
+                    return;
+                }
+                if matches!(kind, Kind::Surface(s) if s.form == SurfaceForm::Z) {
+                    self.gradient_card(ui, i, f, v);
+                }
+                self.section(ui, S::DefiniteIntegral);
+                self.limits(ui, v);
+                let l = self.forms.limits[..v.len()]
+                    .iter()
+                    .zip(v)
+                    .map(|([a, b], x)| format!("{x}, {a}, {b}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.probe_card(
+                    ui,
+                    S::IntegralValue,
+                    "i",
+                    &[format!("integral{}({f}, {l})", v.len())],
+                );
+            }
+            Subject::Scalar(_) => {}
+            Subject::Field(v) => {
+                if v.len() == 1 {
+                    self.probe_card(ui, S::Derivative, "d", &[format!("diff({f}, {})", v[0])]);
+                } else {
+                    self.probe_card(ui, S::Jacobian, "j", &[format!("jacobian({f})")]);
+                }
+            }
+            Subject::Matrix(n, k) => {
+                ui.label(
+                    RichText::new(format!("{n} × {k}"))
+                        .font(theme::mono(11.0))
+                        .color(t.muted),
+                );
+                if n == k {
+                    self.probe_card(ui, S::Determinant, "det", &[format!("det({f})")]);
+                    self.probe_card(ui, S::Eigenvalues, "eig", &[format!("eig({f})")]);
+                    self.probe_card(ui, S::Inverse, "inv", &[format!("inv({f})")]);
+                }
+                self.probe_card(ui, S::Rank, "rank", &[format!("rank({f})")]);
+            }
+        }
+    }
+
+    fn section(&self, ui: &mut Ui, s: S) {
+        widgets::section(ui, self.t(s));
+    }
+
+    /// Gradiente y plano tangente en un punto editable.
+    fn gradient_card(&mut self, ui: &mut Ui, i: usize, f: &str, v: &[String]) {
+        let t = Tokens::of(ui);
+        self.section(ui, S::AtPoint);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let w = (ui.available_width() - 56.0) / 2.0;
+            for (k, x) in v.iter().enumerate() {
+                ui.label(RichText::new(crate::engine::italic(x)).color(t.text2));
+                Self::input(ui, &mut self.forms.at[k], w);
+            }
+        });
+        let at: Vec<f64> = self
+            .forms
+            .at
+            .iter()
+            .filter_map(|s| {
+                let e = self.engine.model.resolve_text(s).ok()?;
+                let v = &self.engine.values;
+                mathaxis_core::program::eval_const(&e, &|n| v.get(n).copied()).ok()
+            })
+            .collect();
+        let Kind::Surface(s) = self.engine.model.rows[i].kind.clone() else {
+            return;
+        };
+        if let [a, b] = at[..] {
+            if let Some([z, dx, dy]) = gradient_at(&s, &self.engine.values, [a, b]) {
+                let rows = [
+                    (self.t(S::Value), fmt_sig(z, 8)),
+                    (
+                        self.t(S::Gradient),
+                        format!("({}, {})", fmt_sig(dx, 6), fmt_sig(dy, 6)),
+                    ),
+                    (self.t(S::MaxSlope), fmt_sig(dx.hypot(dy), 6)),
+                ];
+                card(ui, |ui| {
+                    for (k, v) in &rows {
+                        widgets::kv(ui, k, v);
+                    }
+                });
+                self.forms
+                    .copied
+                    .extend(rows.iter().map(|(k, v)| format!("{k}: {v}")));
+            }
+        }
+        let [a, b] = self.forms.at.clone();
+        self.probe_card(
+            ui,
+            S::TangentPlane,
+            "tp",
+            &[format!("tangentplane({f}, {a}, {b})")],
+        );
+    }
+
+    /// Raíces, extremos y cortes visibles; cada uno se puede fijar en el dibujo.
+    fn notable_card(&mut self, ui: &mut Ui, i: usize) {
+        let Some(w) = self.viewer.window else { return };
+        let doc = self.doc.clone();
+        let marks = self.engine.notable(&doc, i, &w);
+        if marks.is_empty() {
+            return;
+        }
+        let t = Tokens::of(ui);
+        self.section(ui, S::NotablePoints);
+        let mut go = None;
+        card(ui, |ui| {
+            for m in marks.iter().take(14) {
+                let name = self.t(match m.kind {
+                    MarkKind::Root => S::Root,
+                    MarkKind::Max => S::Maximum,
+                    MarkKind::Min => S::Minimum,
+                    MarkKind::Cross => S::Crossing,
+                    MarkKind::Contact => S::Contact,
+                });
+                let v = stage::pair(m.at[0], m.at[1]);
+                let r = ui
+                    .scope(|ui| widgets::kv(ui, name, &v))
+                    .response
+                    .interact(egui::Sense::click());
+                if r.hovered() {
+                    ui.painter()
+                        .rect_filled(r.rect, 3, t.hover.gamma_multiply(0.6));
+                }
+                if r.on_hover_text(self.t(S::PinHint)).clicked() {
+                    go = Some([m.at[0], m.at[1]]);
+                }
+            }
+        });
+        let text = marks.iter().map(|m| {
+            let k = match m.kind {
+                MarkKind::Root => S::Root,
+                MarkKind::Max => S::Maximum,
+                MarkKind::Min => S::Minimum,
+                MarkKind::Cross => S::Crossing,
+                MarkKind::Contact => S::Contact,
+            };
+            format!("{}: ({}, {})", self.t(k), m.at[0], m.at[1])
+        });
+        let text: Vec<String> = text.collect();
+        self.forms.copied.extend(text);
+        if let Some([x, y]) = go {
+            self.view(|v| {
+                v.pins.push(mathaxis_core::document::Pin {
+                    at: [x, y, 0.0],
+                    flat: true,
+                });
+            });
+        }
+    }
+
+    fn transform_form(&mut self, ui: &mut Ui, id: &str, style: &Style) {
+        self.section(ui, S::Animation);
+        let mut s = style.clone();
+        let mut changed = field(ui, self.t(S::Progress), |ui| {
+            widgets::slider(ui, &mut s.progress, 0.0..=1.0, false).changed()
+        });
+        changed |= ui.checkbox(&mut s.svd, self.t(S::SvdSteps)).changed();
+        if changed {
+            self.viewer.morph = None;
+            self.style(id, |x| *x = s);
+        }
+        if list::wide(ui, Icon::Play, self.t(S::Animate)) {
+            self.exec(Cmd::Animate);
+        }
+    }
+
+    // --- Sistemas dinámicos ------------------------------------------------
+
+    fn system_form(&mut self, ui: &mut Ui, i: usize, src: &Source) {
+        let key = src.key();
+        let old = self.doc.simulation(&key);
+        let mut s = old.clone();
+        let states = src.states();
+        let map = src.is_map();
+        self.warnings(ui, &key);
+        let views = [
+            (SimView::Trajectory, S::Trajectory),
+            (SimView::Phase, S::Phases),
+            (SimView::Series, S::Series),
+            (SimView::Sweep, S::Sweep),
+            (SimView::Bifurcation, S::Bifurcation),
+        ];
+        let items: Vec<(SimView, String)> = views
+            .iter()
+            .filter(|v| self.why(&Cmd::SimView(v.0)).is_none())
+            .map(|(v, n)| (*v, self.t(*n).to_owned()))
+            .collect();
+        let mut view = s.view;
+        field(ui, self.t(S::ViewKind), |ui| {
+            let w = ui.available_width();
+            widgets::combo(ui, "sim-view", &mut view, &items, w)
+        });
+        if view != s.view {
+            self.sim_view(view);
+            return;
+        }
+        if map {
+            field(ui, self.t(S::Iterations), |ui| {
+                number(ui, &mut s.duration, 1.0, 2.0..=5000.0)
+            });
+            s.duration = s.duration.round();
+        } else {
+            self.section(ui, S::Integrator);
+            self.integrator_form(ui, &mut s);
+            field(ui, self.t(S::Duration), |ui| {
+                number(ui, &mut s.duration, 0.2, 1e-3..=1e6)
+            });
+            field(ui, self.t(S::Trail), |ui| {
+                number(ui, &mut s.trail, 0.1, 0.0..=1e6)
+            });
+            self.axes_form(ui, &mut s, &states);
+        }
+        if s.view == SimView::Phase {
+            ui.checkbox(&mut s.direction_field, self.t(S::DirectionField));
+            ui.checkbox(&mut s.nullclines, self.t(S::Nullclines));
+            ui.checkbox(&mut s.equilibria, self.t(S::Equilibria));
+        }
+        if matches!(s.view, SimView::Sweep | SimView::Bifurcation) {
+            self.study_form(ui, i, &mut s, &states, map);
+        }
+        if s != old {
+            // Los límites del barrido se corrigen antes de comprobarlos.
+            if s.study.from == s.study.to {
+                s.study.to += 1.0;
+            }
+            self.simulate(&key, |x| *x = s.clone());
+        }
+        if !map {
+            self.starts_form(ui, &key, &s, &states);
+        }
+        if s.view == SimView::Phase {
+            self.equilibria_card(ui, &key);
+        }
+        if map {
+            self.cycle_card(ui, &key);
+        }
+    }
+
+    /// Motivo por el que una solución se detuvo o puede no ser fiable.
+    fn warnings(&mut self, ui: &mut Ui, key: &str) {
+        let t = Tokens::of(ui);
+        let list = self.run_warnings(key);
+        for w in list {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(w).size(11.5).color(t.warn_text()));
+            });
+        }
+    }
+
+    pub fn run_warnings(&self, key: &str) -> Vec<String> {
+        let l = self.lang();
+        let mut out = Vec::new();
+        match self.engine.solution(key).map(|r| &**r) {
+            Some(Err(e)) => out.push(e.text(l)),
+            Some(Ok(r)) => {
+                for (k, x) in r.tracks.iter().enumerate() {
+                    let at = x.t.last().copied().unwrap_or(0.0);
+                    let s = match x.stop {
+                        Stop::End | Stop::Cancelled => None,
+                        Stop::Diverged => Some(S::StopDiverged),
+                        Stop::Undefined => Some(S::StopUndefined),
+                        Stop::MinStep => Some(S::StopMinStep),
+                        Stop::TooManySteps => Some(S::StopTooMany),
+                    };
+                    if let Some(s) = s {
+                        out.push(self.tf(s, &[&(k + 1).to_string(), &fmt_sig(at, 4)]));
+                    }
+                    if x.stiff {
+                        out.push(self.tf(S::StiffWarning, &[&(k + 1).to_string()]));
+                    }
+                }
+                if let Some(d) = &r.diagram {
+                    if d.diverged > 0 {
+                        out.push(self.tf(S::SweepDiverged, &[&d.diverged.to_string()]));
+                    }
+                    if d.partial {
+                        out.push(self.t(S::SweepPartial).into());
+                    }
+                }
+            }
+            None => {}
+        }
+        out.truncate(6);
+        out
+    }
+
+    pub fn integrator_form(&mut self, ui: &mut Ui, s: &mut Simulation) {
+        segmented(
+            ui,
+            &mut s.method,
+            &[
+                (Method::Dopri5, self.t(S::MethodDopri)),
+                (Method::Rk4, self.t(S::MethodRk4)),
+            ],
+        );
+        if s.method == Method::Rk4 {
+            field(ui, self.t(S::Step), |ui| {
+                ui.add_sized(
+                    vec2(ui.available_width(), 22.0),
+                    DragValue::new(&mut s.step)
+                        .speed(0.001)
+                        .range(1e-6..=10.0)
+                        .max_decimals(6),
+                )
+            });
+        } else {
+            for (l, v) in [
+                (S::RelTolerance, &mut s.rtol),
+                (S::AbsTolerance, &mut s.atol),
+            ] {
+                let items: Vec<(i32, String)> = (3..=13).map(|k| (-k, format!("1e-{k}"))).collect();
+                let mut e = v.log10().round() as i32;
+                field(ui, self.t(l), |ui| {
+                    let w = ui.available_width();
+                    if widgets::combo(ui, self.t(l), &mut e, &items, w) {
+                        *v = 10f64.powi(e);
+                    }
+                });
+            }
+        }
+    }
+
+    fn axes_form(&mut self, ui: &mut Ui, s: &mut Simulation, states: &[String]) {
+        if states.len() < 2 || matches!(s.view, SimView::Series | SimView::Bifurcation) {
+            return;
+        }
+        let flat = self.doc.view.mode == ViewMode::D2;
+        let n = states.len().min(if flat { 2 } else { 3 });
+        let mut ax = dynamics::axes(s, states.len(), n);
+        let items: Vec<(usize, String)> = states
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (k, crate::engine::italic(s)))
+            .collect();
+        let mut changed = false;
+        field(ui, self.t(S::Axes), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let w = (ui.available_width() - 4.0 * (n as f32 - 1.0)) / n as f32;
+            for (k, a) in ax.iter_mut().enumerate() {
+                changed |= widgets::combo(ui, &format!("axis{k}"), a, &items, w);
+            }
+        });
+        if changed {
+            s.axes = ax;
+            self.viewer.fit = true;
+        }
+    }
+
+    fn study_form(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        s: &mut Simulation,
+        states: &[String],
+        map: bool,
+    ) {
+        let bif = s.view == SimView::Bifurcation;
+        self.section(ui, if bif { S::Bifurcation } else { S::Sweep });
+        let params: Vec<(String, String)> = self
+            .engine
+            .params_of(i)
+            .into_iter()
+            .map(|p| (p.clone(), crate::engine::italic(&p)))
+            .collect();
+        let y = &mut s.study;
+        let mut param = y.param.clone();
+        let changed = field(ui, self.t(S::Parameter), |ui| {
+            let w = ui.available_width();
+            widgets::combo(ui, "study-param", &mut param, &params, w)
+        });
+        if changed {
+            if let Some(p) = self.doc.param(&param) {
+                (y.from, y.to) = (p.min, p.max);
+            }
+            y.param = param;
+            self.viewer.fit = true;
+        }
+        let span = (y.to - y.from).abs().max(1e-6);
+        for (l, v) in [(S::From, &mut y.from), (S::To, &mut y.to)] {
+            field(ui, self.t(l), |ui| number(ui, v, span / 200.0, -1e9..=1e9));
+        }
+        field(ui, self.t(S::ValuesCount), |ui| {
+            ui.add_sized(
+                vec2(ui.available_width(), 22.0),
+                DragValue::new(&mut y.count)
+                    .speed(1.0)
+                    .range(2..=if bif { MAX_SWEEP } else { dynamics::MAX_TRACKS }),
+            )
+        });
+        if !bif {
+            return;
+        }
+        let names: Vec<(usize, String)> = states
+            .iter()
+            .enumerate()
+            .map(|(k, s)| (k, crate::engine::italic(s)))
+            .collect();
+        if !map {
+            field(ui, self.t(S::Observe), |ui| {
+                let w = ui.available_width();
+                widgets::combo(ui, "observe", &mut y.observe, &names, w)
+            });
+            segmented(
+                ui,
+                &mut y.section,
+                &[
+                    (SectionKind::Maxima, self.t(S::LocalMaxima)),
+                    (SectionKind::Poincare, self.t(S::PoincareSection)),
+                ],
+            );
+            if y.section == SectionKind::Poincare {
+                field(ui, self.t(S::CrossState), |ui| {
+                    let w = ui.available_width();
+                    widgets::combo(ui, "cross", &mut y.cross, &names, w)
+                });
+                field(ui, self.t(S::Level), |ui| {
+                    number(ui, &mut y.level, 0.02, -1e9..=1e9)
+                });
+            }
+        }
+        let l = if map { S::DiscardSteps } else { S::DiscardTime };
+        field(ui, self.t(l), |ui| {
+            number(ui, &mut y.transient, 1.0, 0.0..=1e6)
+        });
+        field(ui, self.t(S::KeepPoints), |ui| {
+            ui.add_sized(
+                vec2(ui.available_width(), 22.0),
+                DragValue::new(&mut y.keep).speed(1.0).range(1..=MAX_KEEP),
+            )
+        });
+    }
+
+    /// Condiciones iniciales añadidas además de las escritas en la lista.
+    fn starts_form(&mut self, ui: &mut Ui, key: &str, s: &Simulation, states: &[String]) {
+        self.section(ui, S::MoreStarts);
+        let mut list = s.starts.clone();
+        let mut drop_ = None;
+        for (k, y) in list.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let color = crate::plane::tone_color(
+                    dynamics::tone(k + 1),
+                    crate::plane::palette(0),
+                    Tokens::of(ui).is_dark(),
+                );
+                widgets::swatch(ui, color);
+                let n = y.len().max(1) as f32;
+                let w = ((ui.available_width() - 28.0) / n - 4.0).max(28.0);
+                for (j, v) in y.iter_mut().enumerate() {
+                    ui.add_sized(vec2(w, 20.0), DragValue::new(v).speed(0.02).max_decimals(5))
+                        .on_hover_text(states.get(j).map_or("", String::as_str));
+                }
+                if Btn::icon(Icon::Close)
+                    .height(20.0)
+                    .hint(self.t(S::Delete))
+                    .show(ui)
+                    .clicked()
+                {
+                    drop_ = Some(k);
+                }
+            });
+        }
+        if let Some(k) = drop_ {
+            list.remove(k);
+        }
+        if list.len() + 1 < mathaxis_core::document::MAX_STARTS
+            && list::wide(ui, Icon::Plus, self.t(S::AddStart))
+        {
+            // Cerca de la primera, para comparar las dos soluciones.
+            let first = self
+                .engine
+                .solution(key)
+                .and_then(|r| r.as_ref().as_ref().ok())
+                .and_then(|r| r.tracks.first().map(|t| t.state(0).to_vec()));
+            let mut y = first.unwrap_or_else(|| vec![0.0; states.len()]);
+            let step = 0.1 * (list.len() + 1) as f64;
+            y[0] += step;
+            list.push(y);
+        }
+        if list != s.starts {
+            self.simulate(key, |s| s.starts = list);
+        }
+    }
+
+    fn equilibria_card(&mut self, ui: &mut Ui, key: &str) {
+        let t = Tokens::of(ui);
+        let Some(p) = self.engine.equilibria(key).cloned() else {
+            return;
+        };
+        let Ok(p) = &*p else { return };
+        self.section(ui, S::Equilibria);
+        if !p.autonomous {
+            ui.label(
+                RichText::new(self.t(S::NotAutonomous))
+                    .size(11.5)
+                    .color(t.text2),
+            );
+            return;
+        }
+        if p.equilibria.points.is_empty() {
+            ui.label(
+                RichText::new(self.t(S::NoEquilibria))
+                    .size(11.5)
+                    .color(t.text2),
+            );
+            return;
+        }
+        for e in p.equilibria.points.iter().take(20) {
+            let at =
+                e.at.iter()
+                    .map(|x| fmt_sig(*x, 5))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+            let name = self.t(stability_name(e.stability));
+            let values: Vec<String> = e.eigenvalues.iter().map(|v| complex(*v)).collect();
+            let values = values.join(",  ");
+            card(ui, |ui| {
+                ui.label(RichText::new(name).font(theme::strong(12.0)));
+                widgets::kv(ui, self.t(S::Point), &format!("({at})"));
+                widgets::kv(ui, "λ", &values);
+            });
+            self.forms
+                .copied
+                .push(format!("{name}: ({at}); λ = {values}"));
+        }
+        ui.label(
+            RichText::new(self.t(S::LinearizationNote))
+                .size(11.0)
+                .color(t.muted),
+        );
+    }
+
+    fn cycle_card(&mut self, ui: &mut Ui, key: &str) {
+        let Some(Ok(r)) = self.engine.solution(key).map(|r| &**r) else {
+            return;
+        };
+        let (n, list) = (
+            r.cycle.len(),
+            r.cycle
+                .iter()
+                .take(16)
+                .map(|x| fmt_sig(*x, 8))
+                .collect::<Vec<_>>(),
+        );
+        self.section(ui, S::LongRun);
+        card(ui, |ui| {
+            if n == 0 {
+                ui.label(self.t(S::NoCycle));
+                return;
+            }
+            widgets::kv(ui, self.t(S::Period), &n.to_string());
+            for x in &list {
+                ui.label(RichText::new(x).font(theme::mono(11.0)));
+            }
+        });
+        if n > 0 {
+            self.forms
+                .copied
+                .push(format!("{}: {n}\n{}", self.t(S::Period), list.join("\n")));
+        }
+    }
+
+    // --- Estilo ------------------------------------------------------------
+
+    fn style_tab(&mut self, ui: &mut Ui) {
+        let Some(i) = self
+            .index()
+            .filter(|i| self.doc.expressions[*i].kind == RowType::Expression)
+        else {
+            widgets::empty(ui, self.t(S::SelectRow));
+            return;
+        };
+        self.row_title(ui, i);
+        let row = self.doc.expressions[i].clone();
+        let kind = self.engine.model.rows[i].kind.clone();
+        let system = matches!(kind, Kind::Ode(_) | Kind::Map { .. });
+        if kind.dim().is_none() && !system {
+            widgets::empty(ui, self.t(S::NothingDrawn));
+            return;
+        }
+        self.section(ui, S::Color);
+        self.color_row(ui, &row);
+        let mut s = row.style.clone();
+        let solid = crate::engine::exportable(&kind).is_some();
+        let explicit = matches!(&kind, Kind::Surface(f) if f.form == SurfaceForm::Z);
+        if solid {
+            self.section(ui, S::Surface);
+            let fills = self.fills();
+            segmented(ui, &mut s.fill, &fills);
+            if s.fill == mathaxis_core::document::Fill::Translucent {
+                field(ui, self.t(S::Opacity), |ui| {
+                    widgets::slider(ui, &mut s.opacity, 0.05..=1.0, false)
+                });
+            }
+            ui.checkbox(&mut s.grid, self.t(S::SurfaceGrid));
+            ui.checkbox(&mut s.by_height, self.t(S::ColorByHeight));
+            self.section(ui, S::LevelCurves);
+            ui.checkbox(&mut s.contours, self.t(S::ContoursOn));
+            if explicit {
+                ui.checkbox(&mut s.projected, self.t(S::ContoursBase));
+            }
+            field(ui, self.t(S::LevelCount), |ui| {
+                widgets::slider(ui, &mut s.contour_count, 1..=60, false)
+            });
+        }
+        if let Kind::Field(_) = &kind {
+            self.section(ui, S::Field);
+            ui.checkbox(&mut s.arrows, self.t(S::Arrows));
+            field(ui, self.t(S::Density), |ui| {
+                widgets::slider(ui, &mut s.density, 3..=40, false)
+            });
+            ui.checkbox(&mut s.streamlines, self.t(S::Streamlines));
+            ui.checkbox(&mut s.flow, self.t(S::FlowAnimation));
+        }
+        if !solid {
+            self.section(ui, S::Line);
+            field(ui, self.t(S::Width), |ui| {
+                widgets::slider(ui, &mut s.width, 0.5..=12.0, false)
+            });
+            if !system && !matches!(kind, Kind::Field(_) | Kind::Point(_)) {
+                let d = self.dashes();
+                segmented(ui, &mut s.dash, &d);
+            }
+        }
+        if matches!(kind, Kind::Point(_) | Kind::Vector { .. }) {
+            ui.checkbox(&mut s.label, self.t(S::ShowLabel));
+        }
+        if s != row.style {
+            self.style(&row.id, |x| *x = s);
+        }
+        ui.add_space(4.0);
+        if row.style != Style::default() && list::wide(ui, Icon::Undo, self.t(S::ResetStyle)) {
+            self.style(&row.id, |x| *x = Style::default());
+        }
+    }
+
+    // --- Visor -------------------------------------------------------------
+
+    fn view_tab(&mut self, ui: &mut Ui) {
+        let old = self.doc.view.clone();
+        let mut v = old.clone();
+        self.section(ui, S::ViewKind);
+        segmented(
+            ui,
+            &mut v.mode,
+            &[
+                (ViewMode::D2, "2D"),
+                (ViewMode::D3, "3D"),
+                (ViewMode::Split, self.t(S::ModeSplit)),
+            ],
+        );
+        let coords = [
+            Coords::Cartesian,
+            Coords::Polar,
+            Coords::Cylindrical,
+            Coords::Spherical,
+        ]
+        .map(|c| (c, self.coords_name(c).to_owned()));
+        field(ui, self.t(S::Coordinates), |ui| {
+            let w = ui.available_width();
+            widgets::combo(ui, "coords", &mut v.coords, &coords, w)
+        });
+        ui.checkbox(&mut v.grid, self.t(S::Grid));
+        ui.checkbox(&mut v.axes, self.t(S::Axes));
+        if v.mode != ViewMode::D2 {
+            ui.checkbox(&mut v.show_box, self.t(S::BoundingBox));
+            ui.checkbox(&mut v.lighting, self.t(S::Lighting));
+            self.section(ui, S::Bounds);
+            for (k, name) in ["𝑥", "𝑦", "𝑧"].iter().enumerate() {
+                let mut r = v.bounds.axes()[k];
+                let speed = (r[1] - r[0]) / 200.0;
+                let mut moved = [false; 2];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(*name).font(egui::FontId::new(15.0, theme::math())));
+                    let w = (ui.available_width() - 6.0) / 2.0;
+                    for (j, x) in r.iter_mut().enumerate() {
+                        moved[j] = ui
+                            .add_sized(
+                                vec2(w, 22.0),
+                                DragValue::new(x).speed(speed).max_decimals(5),
+                            )
+                            .changed();
+                    }
+                });
+                // Un extremo no puede cruzar al otro.
+                let least = 1e-6 * r[0].abs().max(r[1].abs()).max(1.0);
+                if r[1] - r[0] < least {
+                    if moved[0] {
+                        r[0] = r[1] - least;
+                    } else {
+                        r[1] = r[0] + least;
+                    }
+                }
+                v.bounds.set(k, r);
+            }
+            ui.checkbox(&mut v.equal, self.t(S::EqualScale));
+            self.section(ui, S::CameraSection);
+            segmented(
+                ui,
+                &mut v.camera.orthographic,
+                &[
+                    (false, self.t(S::Perspective)),
+                    (true, self.t(S::Orthographic)),
+                ],
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (s, n) in [
+                    (Side::Iso, "Iso"),
+                    (Side::Xy, "XY"),
+                    (Side::Xz, "XZ"),
+                    (Side::Yz, "YZ"),
+                ] {
+                    if Btn::new(n).height(24.0).show(ui).clicked() {
+                        self.exec(Cmd::Side(s));
+                    }
+                }
+            });
+            self.clips(ui, &mut v);
+        }
+        if v.mode != ViewMode::D3 {
+            self.section(ui, S::PlaneSection);
+            let mut equal = v.plane.stretch == 1.0;
+            if ui.checkbox(&mut equal, self.t(S::EqualScale)).changed() {
+                v.plane.stretch = if equal { 1.0 } else { 0.5 };
+            }
+            field(ui, self.t(S::VisibleWidth), |ui| {
+                let speed = v.plane.width / 200.0;
+                number(ui, &mut v.plane.width, speed, 1e-9..=1e9)
+            });
+        }
+        if v != old {
+            self.view(|x| *x = v);
+        }
+        ui.add_space(4.0);
+        if list::wide(ui, Icon::Fit, self.t(S::Fit)) {
+            self.exec(Cmd::Fit);
+        }
+        if !old.pins.is_empty() {
+            self.section(ui, S::Pins);
+            let mut del = None;
+            card(ui, |ui| {
+                for (k, p) in old.pins.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let s = if p.flat {
+                            stage::pair(p.at[0], p.at[1])
+                        } else {
+                            stage::coords_text(p.at, old.coords)
+                        };
+                        let w = ui.available_width() - 28.0;
+                        ui.add_sized(
+                            vec2(w, 18.0),
+                            egui::Label::new(RichText::new(s).font(theme::mono(11.0)))
+                                .truncate()
+                                .halign(egui::Align::Min),
+                        );
+                        if Btn::icon(Icon::Close)
+                            .height(18.0)
+                            .hint(self.t(S::Delete))
+                            .show(ui)
+                            .clicked()
+                        {
+                            del = Some(k);
+                        }
+                    });
+                }
+            });
+            if let Some(k) = del {
+                self.view(|v| {
+                    v.pins.remove(k);
+                });
+            }
+        }
+    }
+
+    fn clips(&mut self, ui: &mut Ui, v: &mut mathaxis_core::document::View) {
+        self.section(ui, S::ClipPlanes);
+        let b = v.bounds.axes();
+        let mut del = None;
+        for (k, c) in v.clip_planes.iter_mut().enumerate() {
+            ui.push_id(("clip", k), |ui| {
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let name = format!("{} {}", self.t(S::CutPlane), k + 1);
+                        ui.checkbox(&mut c.enabled, name);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if Btn::icon(Icon::Trash)
+                                .height(20.0)
+                                .hint(self.t(S::Delete))
+                                .show(ui)
+                                .clicked()
+                            {
+                                del = Some(k);
+                            }
+                            if Btn::icon(Icon::Redo)
+                                .height(20.0)
+                                .hint(self.t(S::FlipSide))
+                                .show(ui)
+                                .clicked()
+                            {
+                                c.normal = c.normal.map(|x| -x);
+                                c.offset = -c.offset;
+                            }
+                        });
+                    });
+                    let n = c.normal;
+                    let axis = (0..3).find(|a| (0..3).all(|j| (j == *a) != (n[j] == 0.0)));
+                    let mut pick = axis;
+                    segmented(
+                        ui,
+                        &mut pick,
+                        &[
+                            (Some(0), "X"),
+                            (Some(1), "Y"),
+                            (Some(2), "Z"),
+                            (None, self.t(S::Oblique)),
+                        ],
+                    );
+                    if pick != axis {
+                        c.normal = match pick {
+                            Some(a) => std::array::from_fn(|j| if j == a { 1.0 } else { 0.0 }),
+                            None => [1.0, 1.0, 0.0],
+                        };
+                        c.offset = 0.0;
+                    }
+                    if pick.is_none() {
+                        field(ui, self.t(S::NormalVector), |ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let w = (ui.available_width() - 8.0) / 3.0;
+                            let mut n = c.normal;
+                            for x in &mut n {
+                                ui.add_sized(
+                                    vec2(w, 22.0),
+                                    DragValue::new(x).speed(0.02).max_decimals(3),
+                                );
+                            }
+                            if n.iter().any(|x| x.abs() > 1e-9) {
+                                c.normal = n;
+                            }
+                        });
+                    }
+                    // Recorrido del plano dentro de la caja.
+                    let (mut lo, mut hi) = (0.0, 0.0);
+                    for j in 0..3 {
+                        let (p, q) = (c.normal[j] * b[j][0], c.normal[j] * b[j][1]);
+                        lo += p.min(q);
+                        hi += p.max(q);
+                    }
+                    if hi > lo {
+                        field(ui, self.t(S::Position), |ui| {
+                            widgets::slider(ui, &mut c.offset, lo..=hi, false)
+                        });
+                    }
+                });
+            });
+        }
+        if let Some(k) = del {
+            v.clip_planes.remove(k);
+        }
+        if v.clip_planes.len() < MAX_CLIPS && list::wide(ui, Icon::Cut, self.t(S::AddClip)) {
+            self.exec(Cmd::Cut3);
+        }
+    }
+}

@@ -1,0 +1,403 @@
+//! Catálogo de acciones: la cinta, los menús, la paleta y los atajos usan el
+//! mismo nombre, el mismo icono y la misma comprobación de cada una.
+
+use crate::{icons::Icon, tools::Tool};
+use egui::{Key, KeyboardShortcut, Modifiers};
+use mathaxis_core::{
+    document::{Coords, Method, SimView, ViewMode},
+    S,
+};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshFormat {
+    StlBinary,
+    StlAscii,
+    Obj,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataFormat {
+    Csv,
+    Json,
+}
+
+/// Orientaciones fijas de la cámara.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Iso,
+    Xy,
+    Xz,
+    Yz,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BottomTab {
+    Results,
+    Table,
+    Log,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    New,
+    Open,
+    OpenPath(PathBuf),
+    Save,
+    SaveAs,
+    Example(&'static str),
+    Quit,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    Delete,
+    Settings,
+    Rows,
+    Inspector,
+    Bottom,
+    BottomTab(BottomTab),
+    Ribbon,
+    Mode(ViewMode),
+    Theme,
+    Language,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FullScreen,
+    Syntax,
+    Shortcuts,
+    Mcp,
+    About,
+    Palette,
+    NewRow,
+    Note,
+    Folder,
+    Point,
+    Vector,
+    Plane,
+    Field,
+    Matrix,
+    Column,
+    Coords(Coords),
+    Fit,
+    Side(Side),
+    Levels,
+    Cut3,
+    Animate,
+    Tool(Tool),
+    Ode,
+    Map,
+    Preset(&'static str),
+    Method(Method),
+    Play,
+    Restart,
+    SimView(SimView),
+    Mesh(MeshFormat),
+    Image,
+    CopyImage,
+    Data(DataFormat),
+    CopyTable,
+    /// Selecciona una fila.
+    Go(String),
+}
+
+pub fn key(m: Modifiers, k: Key) -> KeyboardShortcut {
+    KeyboardShortcut::new(m, k)
+}
+
+const CTRL: Modifiers = Modifiers::COMMAND;
+const NONE: Modifiers = Modifiers::NONE;
+
+/// Atajos que valen en cualquier parte de la ventana.
+pub fn global() -> Vec<(KeyboardShortcut, Cmd)> {
+    let shift = CTRL | Modifiers::SHIFT;
+    vec![
+        // Los que llevan más modificadores van primero.
+        (key(shift, Key::S), Cmd::SaveAs),
+        (key(shift, Key::Z), Cmd::Redo),
+        (key(CTRL, Key::N), Cmd::New),
+        (key(CTRL, Key::O), Cmd::Open),
+        (key(CTRL, Key::S), Cmd::Save),
+        (key(CTRL, Key::Z), Cmd::Undo),
+        (key(CTRL, Key::Y), Cmd::Redo),
+        (key(CTRL, Key::K), Cmd::Palette),
+        (key(CTRL, Key::D), Cmd::Duplicate),
+        (key(CTRL, Key::E), Cmd::Mesh(MeshFormat::StlBinary)),
+        (key(CTRL, Key::Num1), Cmd::Mode(ViewMode::D2)),
+        (key(CTRL, Key::Num2), Cmd::Mode(ViewMode::D3)),
+        (key(CTRL, Key::Num3), Cmd::Mode(ViewMode::Split)),
+        (key(CTRL, Key::B), Cmd::Rows),
+        (key(CTRL, Key::I), Cmd::Inspector),
+        (key(CTRL, Key::J), Cmd::Bottom),
+        (key(CTRL, Key::F1), Cmd::Ribbon),
+        (key(NONE, Key::F1), Cmd::Syntax),
+        (key(NONE, Key::F11), Cmd::FullScreen),
+    ]
+}
+
+/// Atajos del visor: solo cuando no se está escribiendo.
+pub fn viewer() -> Vec<(KeyboardShortcut, Cmd)> {
+    vec![
+        (key(NONE, Key::F), Cmd::Fit),
+        (key(NONE, Key::Space), Cmd::Play),
+        (key(NONE, Key::Delete), Cmd::Delete),
+    ]
+}
+
+impl Cmd {
+    pub fn shortcut(&self) -> Option<KeyboardShortcut> {
+        let fixed = match self {
+            Cmd::Cut => Some(Key::X),
+            Cmd::Copy => Some(Key::C),
+            Cmd::Paste => Some(Key::V),
+            _ => None,
+        };
+        fixed.map(|k| key(CTRL, k)).or_else(|| {
+            // El último: Ctrl+Y antes que Ctrl+Mayús+Z.
+            global()
+                .into_iter()
+                .chain(viewer())
+                .rfind(|(_, c)| c == self)
+                .map(|(k, _)| k)
+        })
+    }
+
+    pub fn icon(&self) -> Icon {
+        use Icon as I;
+        match self {
+            Cmd::New => I::New,
+            Cmd::Open | Cmd::OpenPath(_) => I::Open,
+            Cmd::Save | Cmd::SaveAs => I::Save,
+            Cmd::Example(_) => I::Library,
+            Cmd::Quit => I::Close,
+            Cmd::Undo => I::Undo,
+            Cmd::Redo => I::Redo,
+            Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::Duplicate | Cmd::CopyTable => I::Copy,
+            Cmd::Delete => I::Trash,
+            Cmd::Settings => I::Settings,
+            Cmd::Rows => I::Left,
+            Cmd::Inspector => I::Panel,
+            Cmd::Bottom | Cmd::BottomTab(_) => I::Table,
+            Cmd::Ribbon => I::Up,
+            Cmd::Mode(ViewMode::D2) => I::Curve,
+            Cmd::Mode(ViewMode::D3) => I::Cube,
+            Cmd::Mode(ViewMode::Split) => I::Split,
+            Cmd::Theme => I::Sun,
+            Cmd::Language => I::Text,
+            Cmd::ZoomIn => I::Plus,
+            Cmd::ZoomOut => I::Minus,
+            Cmd::ZoomReset | Cmd::FullScreen | Cmd::Fit | Cmd::Side(_) => I::Fit,
+            Cmd::Syntax | Cmd::About => I::Help,
+            Cmd::Shortcuts | Cmd::Palette | Cmd::Mcp => I::Command,
+            Cmd::NewRow => I::Curve,
+            Cmd::Note => I::Note,
+            Cmd::Folder => I::Folder,
+            Cmd::Point => I::Point,
+            Cmd::Vector => I::Vector,
+            Cmd::Plane => I::Plane,
+            Cmd::Field => I::Field,
+            Cmd::Matrix => I::Matrix,
+            Cmd::Column => I::Column,
+            Cmd::Coords(Coords::Cartesian) => I::Cartesian,
+            Cmd::Coords(Coords::Polar) => I::Polar,
+            Cmd::Coords(Coords::Cylindrical) => I::Cylinder,
+            Cmd::Coords(Coords::Spherical) => I::Sphere,
+            Cmd::Levels => I::Levels,
+            Cmd::Cut3 => I::Cut,
+            Cmd::Animate => I::Flow,
+            Cmd::Tool(t) => tool_icon(*t),
+            Cmd::Ode => I::Ode,
+            Cmd::Map => I::Map,
+            Cmd::Preset(_) => I::Library,
+            Cmd::Method(_) => I::Method,
+            Cmd::Play => I::Play,
+            Cmd::Restart => I::Restart,
+            Cmd::SimView(SimView::Trajectory) => I::Ode,
+            Cmd::SimView(SimView::Phase) => I::Phase,
+            Cmd::SimView(SimView::Series) => I::Series,
+            Cmd::SimView(SimView::Sweep) => I::Sweep,
+            Cmd::SimView(SimView::Bifurcation) => I::Bifurcation,
+            Cmd::Mesh(_) => I::Cube,
+            Cmd::Image | Cmd::CopyImage => I::Image,
+            Cmd::Data(_) => I::Table,
+            Cmd::Go(_) => I::Curve,
+        }
+    }
+
+    pub fn label(&self) -> S {
+        match self {
+            Cmd::New => S::New,
+            Cmd::Open | Cmd::OpenPath(_) => S::Open,
+            Cmd::Save => S::Save,
+            Cmd::SaveAs => S::SaveAs,
+            Cmd::Example(_) => S::Examples,
+            Cmd::Quit => S::Quit,
+            Cmd::Undo => S::Undo,
+            Cmd::Redo => S::Redo,
+            Cmd::Cut => S::CutText,
+            Cmd::Copy => S::Copy,
+            Cmd::Paste => S::Paste,
+            Cmd::Duplicate => S::Duplicate,
+            Cmd::Delete => S::Delete,
+            Cmd::Settings => S::Preferences,
+            Cmd::Rows => S::RowsPanel,
+            Cmd::Inspector => S::InspectorPanel,
+            Cmd::Bottom => S::BottomPanel,
+            Cmd::BottomTab(BottomTab::Results) => S::Results,
+            Cmd::BottomTab(BottomTab::Table) => S::ValueTable,
+            Cmd::BottomTab(BottomTab::Log) => S::McpLog,
+            Cmd::Ribbon => S::Ribbon,
+            Cmd::Mode(ViewMode::D2) => S::Mode2,
+            Cmd::Mode(ViewMode::D3) => S::Mode3,
+            Cmd::Mode(ViewMode::Split) => S::ModeSplit,
+            Cmd::Theme => S::SwitchTheme,
+            Cmd::Language => S::SwitchLanguage,
+            Cmd::ZoomIn => S::ZoomIn,
+            Cmd::ZoomOut => S::ZoomOut,
+            Cmd::ZoomReset => S::ZoomReset,
+            Cmd::FullScreen => S::FullScreen,
+            Cmd::Syntax => S::SyntaxHelp,
+            Cmd::Shortcuts => S::Shortcuts,
+            Cmd::Mcp => S::McpServer,
+            Cmd::About => S::About,
+            Cmd::Palette => S::Search,
+            Cmd::NewRow => S::Expression,
+            Cmd::Note => S::Note,
+            Cmd::Folder => S::FolderRow,
+            Cmd::Point => S::Point,
+            Cmd::Vector => S::Vector,
+            Cmd::Plane => S::PlaneObject,
+            Cmd::Field => S::Field,
+            Cmd::Matrix => S::MatrixObject,
+            Cmd::Column => S::Vector,
+            Cmd::Coords(Coords::Cartesian) => S::Cartesian,
+            Cmd::Coords(Coords::Polar) => S::Polar,
+            Cmd::Coords(Coords::Cylindrical) => S::Cylindrical,
+            Cmd::Coords(Coords::Spherical) => S::Spherical,
+            Cmd::Fit => S::Fit,
+            Cmd::Side(Side::Iso) => S::SideIso,
+            Cmd::Side(Side::Xy) => S::SideXy,
+            Cmd::Side(Side::Xz) => S::SideXz,
+            Cmd::Side(Side::Yz) => S::SideYz,
+            Cmd::Levels => S::LevelCurves,
+            Cmd::Cut3 => S::CutPlane,
+            Cmd::Animate => S::Animate,
+            Cmd::Tool(t) => tool_label(*t),
+            Cmd::Ode => S::OdeSystem,
+            Cmd::Map => S::MapSystem,
+            Cmd::Preset(_) => S::Presets,
+            Cmd::Method(Method::Rk4) => S::MethodRk4,
+            Cmd::Method(Method::Dopri5) => S::MethodDopri,
+            Cmd::Play => S::Play,
+            Cmd::Restart => S::Restart,
+            Cmd::SimView(SimView::Trajectory) => S::Trajectory,
+            Cmd::SimView(SimView::Phase) => S::Phases,
+            Cmd::SimView(SimView::Series) => S::Series,
+            Cmd::SimView(SimView::Sweep) => S::Sweep,
+            Cmd::SimView(SimView::Bifurcation) => S::Bifurcation,
+            Cmd::Mesh(MeshFormat::StlBinary) => S::ExportStl,
+            Cmd::Mesh(MeshFormat::StlAscii) => S::ExportStlText,
+            Cmd::Mesh(MeshFormat::Obj) => S::ExportObj,
+            Cmd::Image => S::ExportPng,
+            Cmd::CopyImage => S::CopyImage,
+            Cmd::Data(DataFormat::Csv) => S::ExportCsv,
+            Cmd::Data(DataFormat::Json) => S::ExportJson,
+            Cmd::CopyTable => S::CopyTable,
+            Cmd::Go(_) => S::Expression,
+        }
+    }
+
+    /// Texto breve de la cinta cuando difiere del nombre completo.
+    pub fn short(&self) -> S {
+        match self {
+            Cmd::Mesh(MeshFormat::StlBinary) => S::ShortStl,
+            Cmd::Mesh(_) => S::ShortObj,
+            Cmd::Image => S::ShortPng,
+            Cmd::Data(DataFormat::Csv) => S::ShortCsv,
+            Cmd::Data(DataFormat::Json) => S::ShortJson,
+            c => c.label(),
+        }
+    }
+}
+
+fn tool_icon(t: Tool) -> Icon {
+    use Icon as I;
+    match t {
+        Tool::Partials => I::Glyph("∂"),
+        Tool::Gradient => I::Glyph("∇"),
+        Tool::Jacobian => I::Glyph("𝐽"),
+        Tool::Tangent => I::Tangent,
+        Tool::TangentPlane => I::TangentPlane,
+        Tool::Taylor => I::Taylor,
+        Tool::Integral => I::Glyph("∫"),
+        Tool::Double => I::Glyph("∬"),
+        Tool::Triple => I::Glyph("∭"),
+        Tool::Roots => I::Roots,
+        Tool::Extrema => I::Extrema,
+        Tool::Intersect => I::Cross,
+        Tool::Revolve => I::Revolve,
+        Tool::Contour => I::Levels,
+        Tool::Det => I::Glyph("det"),
+        Tool::Inv => I::Glyph("𝐴⁻¹"),
+        Tool::Transpose => I::Glyph("𝐴ᵀ"),
+        Tool::Rank => I::Glyph("rg"),
+        Tool::Trace => I::Glyph("tr"),
+        Tool::Solve => I::Glyph("𝐴𝑥"),
+        Tool::Eig => I::Glyph("𝜆"),
+        Tool::Lu => I::Glyph("𝐿𝑈"),
+        Tool::Qr => I::Glyph("𝑄𝑅"),
+        Tool::Svd => I::Glyph("𝑈𝛴𝑉"),
+        Tool::Transform => I::Transform,
+    }
+}
+
+pub fn tool_label(t: Tool) -> S {
+    match t {
+        Tool::Partials => S::Partials,
+        Tool::Gradient => S::Gradient,
+        Tool::Jacobian => S::Jacobian,
+        Tool::Tangent => S::Tangent,
+        Tool::TangentPlane => S::TangentPlane,
+        Tool::Taylor => S::Taylor,
+        Tool::Integral => S::Simple,
+        Tool::Double => S::Double,
+        Tool::Triple => S::Triple,
+        Tool::Roots => S::RootsTool,
+        Tool::Extrema => S::ExtremaTool,
+        Tool::Intersect => S::Intersections,
+        Tool::Revolve => S::Revolution,
+        Tool::Contour => S::LevelCurves,
+        Tool::Det => S::Determinant,
+        Tool::Inv => S::Inverse,
+        Tool::Transpose => S::Transpose,
+        Tool::Rank => S::Rank,
+        Tool::Trace => S::Trace,
+        Tool::Solve => S::SolveSystem,
+        Tool::Eig => S::Eigenvalues,
+        Tool::Lu => S::Lu,
+        Tool::Qr => S::Qr,
+        Tool::Svd => S::Svd,
+        Tool::Transform => S::Transformation,
+    }
+}
+
+/// Texto de un atajo en el idioma de la interfaz.
+pub fn keys_text(k: &KeyboardShortcut, l: mathaxis_core::Lang) -> String {
+    let mut s = String::new();
+    if k.modifiers.command || k.modifiers.ctrl {
+        s.push_str("Ctrl+");
+    }
+    if k.modifiers.shift {
+        s.push_str(S::ShiftKey.text(l));
+        s.push('+');
+    }
+    s.push_str(match k.logical_key {
+        Key::Space => S::SpaceKey.text(l),
+        Key::Delete => S::DeleteKey.text(l),
+        k => k.name(),
+    });
+    s
+}

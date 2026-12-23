@@ -1214,6 +1214,13 @@ impl Session {
         self.seal();
     }
 
+    /// `doc` es lo que se acaba de escribir en el disco; puede haber cambios
+    /// posteriores.
+    pub fn mark_saved_as(&mut self, doc: Arc<Document>) {
+        self.saved = doc;
+        self.seal();
+    }
+
     /// Obliga a volver a guardar, como tras recuperar un cierre inesperado.
     pub fn mark_unsaved(&mut self) {
         self.saved = Arc::new(Document {

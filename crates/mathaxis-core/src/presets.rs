@@ -1,0 +1,295 @@
+//! Sistemas dinámicos preparados.
+
+use crate::{
+    document::{
+        Bounds, Command, Mechanism, ParamPatch, Plane2, SimView, Simulation, Study, ViewMode,
+    },
+    strings::S,
+    Document,
+};
+
+pub struct Preset {
+    pub id: &'static str,
+    pub name: S,
+    pub rows: &'static [&'static str],
+    /// Nombre, valor, mínimo y máximo.
+    params: &'static [(&'static str, f64, f64, f64)],
+    pub system: &'static str,
+    duration: f64,
+    speed: f64,
+    view: SimView,
+    axes: &'static [usize],
+    mechanism: Mechanism,
+    mode: ViewMode,
+    bounds: Option<[[f64; 2]; 3]>,
+    /// Centro, ancho y escala vertical del plano.
+    plane: ([f64; 2], f64, f64),
+}
+
+const BASE: Preset = Preset {
+    id: "",
+    name: S::SysHarmonic,
+    rows: &[],
+    params: &[],
+    system: "x",
+    duration: 40.0,
+    speed: 1.0,
+    view: SimView::Phase,
+    axes: &[],
+    mechanism: Mechanism::None,
+    mode: ViewMode::D2,
+    bounds: None,
+    plane: ([0.0, 0.0], 10.0, 1.0),
+};
+
+pub const ALL: &[Preset] = &[
+    Preset {
+        id: "lorenz",
+        name: S::SysLorenz,
+        rows: &[
+            "x' = σ (y - x)",
+            "y' = x (ρ - z) - y",
+            "z' = x y - β z",
+            "x(0) = 1",
+            "y(0) = 1",
+            "z(0) = 1",
+        ],
+        params: &[
+            ("σ", 10.0, 0.0, 20.0),
+            ("ρ", 28.0, 0.0, 60.0),
+            ("β", 8.0 / 3.0, 0.0, 8.0),
+        ],
+        system: "x,y,z",
+        duration: 50.0,
+        speed: 2.0,
+        view: SimView::Trajectory,
+        mode: ViewMode::D3,
+        bounds: Some([[-22.0, 22.0], [-28.0, 28.0], [0.0, 50.0]]),
+        plane: ([0.0, 12.0], 60.0, 1.0),
+        ..BASE
+    },
+    Preset {
+        id: "rossler",
+        name: S::SysRossler,
+        rows: &[
+            "x' = -y - z",
+            "y' = x + a y",
+            "z' = b + z (x - c)",
+            "x(0) = 1",
+            "y(0) = 1",
+            "z(0) = 0",
+        ],
+        params: &[("a", 0.2, 0.0, 0.5), ("b", 0.2, 0.0, 2.0), ("c", 5.7, 1.0, 18.0)],
+        system: "x,y,z",
+        duration: 200.0,
+        speed: 6.0,
+        view: SimView::Trajectory,
+        mode: ViewMode::D3,
+        bounds: Some([[-12.0, 14.0], [-13.0, 11.0], [0.0, 26.0]]),
+        plane: ([0.0, 0.0], 34.0, 1.0),
+        ..BASE
+    },
+    Preset {
+        id: "van-der-pol",
+        name: S::SysVanDerPol,
+        rows: &["x' = y", "y' = μ (1 - x^2) y - x", "x(0) = 0.5", "y(0) = 0"],
+        params: &[("μ", 1.5, 0.0, 6.0)],
+        system: "x,y",
+        plane: ([0.0, 0.0], 11.0, 1.0),
+        ..BASE
+    },
+    Preset {
+        id: "lotka-volterra",
+        name: S::SysLotkaVolterra,
+        rows: &["x' = a x - b x y", "y' = d x y - c y", "x(0) = 2", "y(0) = 1"],
+        params: &[
+            ("a", 1.1, 0.0, 3.0),
+            ("b", 0.4, 0.0, 2.0),
+            ("c", 0.4, 0.0, 2.0),
+            ("d", 0.1, 0.0, 1.0),
+        ],
+        system: "x,y",
+        duration: 60.0,
+        speed: 2.0,
+        plane: ([9.0, 4.0], 22.0, 0.75),
+        ..BASE
+    },
+    Preset {
+        id: "pendulum",
+        name: S::SysPendulum,
+        rows: &["θ'' = -(g/L) sin(θ)", "θ(0) = 1", "θ'(0) = 0"],
+        params: &[("g", 9.81, 0.0, 20.0), ("L", 1.0, 0.2, 4.0)],
+        system: "θ",
+        duration: 30.0,
+        plane: ([0.0, 0.0], 14.0, 1.4),
+        ..BASE
+    },
+    Preset {
+        id: "driven-pendulum",
+        name: S::SysDrivenPendulum,
+        rows: &["θ'' = -(g/L) sin(θ) - k θ' + F cos(ω t)", "θ(0) = 1", "θ'(0) = 0"],
+        params: &[
+            ("g", 9.81, 0.0, 20.0),
+            ("L", 9.81, 0.2, 20.0),
+            ("k", 0.5, 0.0, 3.0),
+            ("F", 1.15, 0.0, 3.0),
+            ("ω", 2.0 / 3.0, 0.0, 4.0),
+        ],
+        system: "θ",
+        duration: 120.0,
+        speed: 4.0,
+        view: SimView::Series,
+        plane: ([60.0, 0.0], 130.0, 0.25),
+        ..BASE
+    },
+    Preset {
+        id: "double-pendulum",
+        name: S::SysDoublePendulum,
+        rows: &[
+            "θ'' = (-g (2 m_1 + m_2) sin(θ) - m_2 g sin(θ - 2 φ) - 2 sin(θ - φ) m_2 (φ'^2 L_2 + θ'^2 L_1 cos(θ - φ))) / (L_1 (2 m_1 + m_2 - m_2 cos(2 θ - 2 φ)))",
+            "φ'' = (2 sin(θ - φ) (θ'^2 L_1 (m_1 + m_2) + g (m_1 + m_2) cos(θ) + φ'^2 L_2 m_2 cos(θ - φ))) / (L_2 (2 m_1 + m_2 - m_2 cos(2 θ - 2 φ)))",
+            "θ(0) = 2",
+            "φ(0) = 2.5",
+            "θ'(0) = 0",
+            "φ'(0) = 0",
+        ],
+        params: &[
+            ("g", 9.81, 0.0, 20.0),
+            ("m_{1}", 1.0, 0.1, 5.0),
+            ("m_{2}", 1.0, 0.1, 5.0),
+            ("L_{1}", 1.0, 0.2, 2.0),
+            ("L_{2}", 1.0, 0.2, 2.0),
+        ],
+        system: "θ,φ",
+        view: SimView::Trajectory,
+        mechanism: Mechanism::DoublePendulum,
+        plane: ([0.0, -0.3], 7.0, 1.0),
+        ..BASE
+    },
+    Preset {
+        id: "harmonic",
+        name: S::SysHarmonic,
+        rows: &["x'' = -ω^2 x", "x(0) = 1", "x'(0) = 0"],
+        params: &[("ω", 1.0, 0.1, 5.0)],
+        plane: ([0.0, 0.0], 5.0, 1.0),
+        duration: 20.0,
+        ..BASE
+    },
+    Preset {
+        id: "two-body",
+        name: S::SysTwoBody,
+        rows: &[
+            "x'' = -G M x / (x^2 + y^2)^(3/2)",
+            "y'' = -G M y / (x^2 + y^2)^(3/2)",
+            "x(0) = 1",
+            "y(0) = 0",
+            "x'(0) = 0",
+            "y'(0) = 1.2",
+        ],
+        params: &[("G", 1.0, 0.1, 5.0), ("M", 1.0, 0.1, 5.0)],
+        system: "x,y",
+        duration: 60.0,
+        speed: 3.0,
+        view: SimView::Trajectory,
+        // La órbita: x frente a y, sin las velocidades.
+        axes: &[0, 2],
+        plane: ([-0.8, 0.0], 7.0, 1.0),
+        ..BASE
+    },
+    Preset {
+        id: "sir",
+        name: S::SysSir,
+        rows: &[
+            "S' = -β S I",
+            "I' = β S I - γ I",
+            "R' = γ I",
+            "S(0) = 0.99",
+            "I(0) = 0.01",
+            "R(0) = 0",
+        ],
+        params: &[("β", 0.5, 0.0, 2.0), ("γ", 0.1, 0.0, 1.0)],
+        system: "S,I,R",
+        duration: 80.0,
+        speed: 5.0,
+        view: SimView::Series,
+        plane: ([40.0, 0.5], 92.0, 0.022),
+        ..BASE
+    },
+    Preset {
+        id: "logistic",
+        name: S::SysLogistic,
+        rows: &["map: x -> r x (1 - x)", "x(0) = 0.4"],
+        params: &[("r", 3.2, 0.0, 4.0)],
+        system: "map x",
+        duration: 60.0,
+        speed: 4.0,
+        view: SimView::Trajectory,
+        plane: ([0.5, 0.5], 1.9, 1.0),
+        ..BASE
+    },
+];
+
+pub fn find(id: &str) -> Option<&'static Preset> {
+    ALL.iter().find(|p| p.id == id)
+}
+
+impl Preset {
+    /// Cambios que añaden el sistema al documento y encuadran su dibujo.
+    pub fn commands(&self, doc: &Document) -> Command {
+        let mut list: Vec<Command> = self.rows.iter().map(|r| Command::add(*r)).collect();
+        let names = self.params.iter().map(|p| p.0.to_owned()).collect();
+        list.push(Command::AddParams(names));
+        for (name, value, min, max) in self.params {
+            list.push(Command::SetParam {
+                name: (*name).into(),
+                patch: ParamPatch {
+                    value: Some(*value),
+                    min: Some(*min),
+                    max: Some(*max),
+                    // Un paso de 0.01 redondearía 8/3 o 2/3.
+                    step: Some(if (value * 100.0).fract() == 0.0 {
+                        0.01
+                    } else {
+                        0.0
+                    }),
+                    ..Default::default()
+                },
+            });
+        }
+        let study = if self.system == "map x" {
+            Study {
+                param: "r".into(),
+                from: 2.4,
+                to: 4.0,
+                count: 1200,
+                transient: 400.0,
+                keep: 200,
+                ..Default::default()
+            }
+        } else {
+            Study::default()
+        };
+        list.push(Command::SetSimulation(Box::new(Simulation {
+            system: self.system.into(),
+            duration: self.duration,
+            speed: self.speed,
+            view: self.view,
+            axes: self.axes.to_vec(),
+            mechanism: self.mechanism,
+            study,
+            ..Default::default()
+        })));
+        let mut v = doc.view.clone();
+        v.mode = self.mode;
+        if let Some([x, y, z]) = self.bounds {
+            v.bounds = Bounds { x, y, z };
+        }
+        v.plane = Plane2 {
+            center: self.plane.0,
+            width: self.plane.1,
+            stretch: self.plane.2,
+        };
+        list.push(Command::SetView(Box::new(v)));
+        Command::Batch(list)
+    }
+}
