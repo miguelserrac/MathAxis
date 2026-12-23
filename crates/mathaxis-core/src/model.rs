@@ -2,7 +2,7 @@
 
 use crate::{
     calculus,
-    document::Document,
+    document::{Document, ViewMode},
     expr::{sym, Branch, CmpOp, Cond, Const, Expr, Func, OpKind, Sym},
     lexer::{lex, SynError, Tok},
     matrix::{self, Mat},
@@ -1954,6 +1954,22 @@ impl Model {
 
     pub fn row(&self, id: &str) -> Option<&RowModel> {
         self.rows.iter().find(|r| r.id == id)
+    }
+
+    /// Filas que dibujan algo.
+    pub fn drawable(&self) -> impl Iterator<Item = &RowModel> {
+        self.rows
+            .iter()
+            .filter(|r| r.error.is_none() && r.missing.is_empty() && r.kind.dim().is_some())
+    }
+
+    /// Vista que corresponde al primer objeto dibujado.
+    pub fn natural_mode(&self) -> ViewMode {
+        if self.drawable().next().and_then(|r| r.kind.dim()) == Some(3) {
+            ViewMode::D3
+        } else {
+            ViewMode::D2
+        }
     }
 
     /// Símbolos sin definir de todo el documento.

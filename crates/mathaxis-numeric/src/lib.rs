@@ -10,5 +10,6 @@ pub mod ode;
 pub mod phase;
 pub mod quad;
 pub mod roots;
+pub mod system;
 
 pub use control::Control;

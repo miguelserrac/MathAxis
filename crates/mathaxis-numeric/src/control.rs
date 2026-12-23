@@ -25,6 +25,15 @@ impl Control {
         }
     }
 
+    /// Comparte la cancelación y añade un límite de tiempo.
+    pub fn limited(&self, d: Duration) -> Control {
+        let end = Instant::now() + d;
+        Control {
+            deadline: Some(self.deadline.map_or(end, |x| x.min(end))),
+            ..self.clone()
+        }
+    }
+
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }

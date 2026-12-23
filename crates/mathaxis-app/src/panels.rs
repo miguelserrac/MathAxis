@@ -275,7 +275,7 @@ impl App {
             ui.add_space(4.0);
             let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
             ui.painter().galley(r.min, g, t.text2);
-            resp.on_hover_text(match (&self.path, dirty) {
+            resp.on_hover_text(match (self.path(), dirty) {
                 (Some(p), _) => p.display().to_string(),
                 (None, true) => self.t(S::UnsavedChanges).to_owned(),
                 (None, false) => name,
@@ -926,20 +926,17 @@ impl App {
                                 let (r, _) =
                                     ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
                                 icons::paint(ui.painter(), r, icon, c);
-                                let w = ui
+                                let size = ui
                                     .painter()
-                                    .layout_no_wrap(
+                                    .layout(
                                         n.text.clone(),
                                         FontId::proportional(12.5),
                                         t.text,
+                                        310.0,
                                     )
-                                    .size()
-                                    .x
-                                    .min(310.0);
-                                ui.allocate_ui(vec2(w + 2.0, 0.0), |ui| {
-                                    ui.set_width(w + 2.0);
-                                    ui.add(egui::Label::new(&n.text).wrap());
-                                });
+                                    .size();
+                                let text = RichText::new(&n.text).size(12.5);
+                                ui.add_sized(size + vec2(2.0, 0.0), egui::Label::new(text).wrap());
                                 if Btn::icon(Icon::Close)
                                     .height(18.0)
                                     .hint(self.t(S::Close))

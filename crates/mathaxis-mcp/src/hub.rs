@@ -17,6 +17,8 @@ pub struct Hub {
     pub server: Mutex<ServerState>,
     /// Últimas llamadas de los clientes, de la más antigua a la más reciente.
     pub log: Mutex<VecDeque<LogEntry>>,
+    /// Lo que la ventana debe hacer en el siguiente fotograma.
+    pub requests: Mutex<Vec<Request>>,
     /// Pide a la ventana que vuelva a dibujar.
     pub repaint: Arc<dyn Fn() + Send + Sync>,
 }
@@ -27,6 +29,15 @@ pub enum ServerState {
     Off,
     Running(SocketAddr),
     Failed(String),
+}
+
+/// Petición de un cliente externo que solo puede atender la ventana.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// Reproduce la simulación de un sistema desde el principio.
+    Play(String),
+    /// Avisa de un cambio hecho por un cliente.
+    Notice(String),
 }
 
 /// Llamada registrada de un cliente externo.
@@ -58,8 +69,25 @@ impl Hub {
             animated: Mutex::default(),
             server: Mutex::default(),
             log: Mutex::default(),
+            requests: Mutex::default(),
             repaint,
         }
+    }
+
+    pub fn ask(&self, r: Request) {
+        let mut q = self.requests.lock();
+        // Sin ventana que las atienda no se acumulan.
+        if q.len() < 100 {
+            q.push(r);
+        }
+    }
+
+    pub fn record(&self, e: LogEntry) {
+        let mut log = self.log.lock();
+        if log.len() >= MAX_LOG {
+            log.pop_front();
+        }
+        log.push_back(e);
     }
 
     /// Avanza los parámetros animados. Devuelve si alguno sigue en marcha.

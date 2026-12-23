@@ -8,7 +8,13 @@ use crate::{
     strings::{Msg, S},
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
+};
 
 /// Colores que se asignan por turno a las filas nuevas.
 pub const PALETTE: [&str; 6] = [
@@ -1157,13 +1163,32 @@ fn drop_orphans(doc: &mut Document) {
 struct Entry {
     doc: Arc<Document>,
     label: String,
+    origin: Arc<Origin>,
+}
+
+/// Archivo del que procede un documento y cómo se guardó por última vez. Lo
+/// comparten todos los pasos del historial de un mismo proyecto.
+#[derive(Debug)]
+struct Origin {
+    id: u64,
+    disk: Mutex<(Option<PathBuf>, Arc<Document>)>,
+}
+
+impl Origin {
+    fn new(file: Option<PathBuf>, saved: Arc<Document>) -> Arc<Origin> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Origin {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            disk: Mutex::new((file, saved)),
+        })
+    }
 }
 
 /// Pasos de deshacer que se conservan.
 const MAX_HISTORY: usize = 200;
 
 /// Documento abierto con su historial. Es la única fuente de verdad.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Session {
     doc: Arc<Document>,
     undo: Vec<Entry>,
@@ -1171,17 +1196,25 @@ pub struct Session {
     /// Clave del último cambio, mientras pueda agruparse con el siguiente.
     merging: Option<String>,
     revision: u64,
-    /// Revisión de la última vez que se guardó.
-    saved: Arc<Document>,
+    origin: Arc<Origin>,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session::new(Document::default())
+    }
 }
 
 impl Session {
     pub fn new(doc: Document) -> Session {
         let doc = Arc::new(doc);
         Session {
-            saved: doc.clone(),
+            origin: Origin::new(None, doc.clone()),
             doc,
-            ..Default::default()
+            undo: Vec::new(),
+            redo: Vec::new(),
+            merging: None,
+            revision: 0,
         }
     }
 
@@ -1206,24 +1239,74 @@ impl Session {
                 && a.view.mode == b.view.mode
                 && a.view.pins == b.view.pins
         };
-        !Arc::ptr_eq(&self.doc, &self.saved) && !same(&self.doc, &self.saved)
+        let saved = self.saved();
+        !Arc::ptr_eq(&self.doc, &saved) && !same(&self.doc, &saved)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (Option<PathBuf>, Arc<Document>)> {
+        self.origin
+            .disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn saved(&self) -> Arc<Document> {
+        self.lock().1.clone()
+    }
+
+    /// Archivo del proyecto abierto.
+    pub fn file(&self) -> Option<PathBuf> {
+        self.lock().0.clone()
+    }
+
+    pub fn set_file(&mut self, file: Option<PathBuf>) {
+        self.lock().0 = file;
+    }
+
+    /// Cambia cuando se pasa a otro proyecto, también al deshacer.
+    pub fn project(&self) -> u64 {
+        self.origin.id
+    }
+
+    /// Sustituye el proyecto por otro en un paso que se puede deshacer.
+    pub fn switch(
+        &mut self,
+        doc: Document,
+        file: Option<PathBuf>,
+        label: impl Into<String>,
+    ) -> Result<(), Msg> {
+        let mut doc = doc;
+        doc.validate()?;
+        self.undo.push(Entry {
+            doc: self.doc.clone(),
+            label: label.into(),
+            origin: self.origin.clone(),
+        });
+        if self.undo.len() > MAX_HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.doc = Arc::new(doc);
+        self.origin = Origin::new(file, self.doc.clone());
+        self.revision += 1;
+        self.seal();
+        Ok(())
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved = self.doc.clone();
-        self.seal();
+        self.mark_saved_as(self.doc.clone());
     }
 
     /// `doc` es lo que se acaba de escribir en el disco; puede haber cambios
     /// posteriores.
     pub fn mark_saved_as(&mut self, doc: Arc<Document>) {
-        self.saved = doc;
+        self.lock().1 = doc;
         self.seal();
     }
 
     /// Obliga a volver a guardar, como tras recuperar un cierre inesperado.
     pub fn mark_unsaved(&mut self) {
-        self.saved = Arc::new(Document {
+        self.lock().1 = Arc::new(Document {
             title: "\u{0}".into(),
             ..Default::default()
         });
@@ -1245,6 +1328,7 @@ impl Session {
             self.undo.push(Entry {
                 doc: self.doc.clone(),
                 label: label.into(),
+                origin: self.origin.clone(),
             });
             if self.undo.len() > MAX_HISTORY {
                 self.undo.remove(0);
@@ -1255,6 +1339,11 @@ impl Session {
         self.doc = Arc::new(next);
         self.revision += 1;
         Ok(created)
+    }
+
+    /// Retoca el último cambio sin añadir otro paso de deshacer.
+    pub fn amend(&mut self, f: impl FnOnce(&mut Document)) {
+        self.transient(f);
     }
 
     /// Cambio que no forma parte del historial: navegar o animar.
@@ -1282,6 +1371,7 @@ impl Session {
         self.redo.push(Entry {
             doc: now,
             label: e.label.clone(),
+            origin: std::mem::replace(&mut self.origin, e.origin),
         });
         self.revision += 1;
         self.seal();
@@ -1294,6 +1384,7 @@ impl Session {
         self.undo.push(Entry {
             doc: now,
             label: e.label.clone(),
+            origin: std::mem::replace(&mut self.origin, e.origin),
         });
         self.revision += 1;
         self.seal();
@@ -1308,9 +1399,10 @@ impl Session {
     }
 
     /// Abre otro documento y olvida el historial.
-    pub fn open(&mut self, doc: Document) {
+    pub fn open(&mut self, doc: Document, file: Option<PathBuf>) {
         let revision = self.revision + 1;
         *self = Session::new(doc);
+        self.set_file(file);
         self.revision = revision;
     }
 
@@ -1335,11 +1427,42 @@ impl Session {
             self.undo.push(Entry {
                 doc: self.doc.clone(),
                 label: String::new(),
+                origin: self.origin.clone(),
             });
         }
         self.redo.clear();
         self.doc = Arc::new(next);
         self.revision += 1;
         names
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undoing_a_project_switch_brings_back_its_file() {
+        let file = |s: &str| Some(PathBuf::from(s));
+        let mut s = Session::default();
+        s.execute(Command::add("y = x"), "").unwrap();
+        s.set_file(file("a"));
+        s.mark_saved();
+        let first = s.project();
+        let mut other = Document::default();
+        apply(&mut other, Command::add("y = 2")).unwrap();
+        s.switch(other, file("b"), "abrir").unwrap();
+        assert!(!s.is_dirty());
+        assert_ne!(s.project(), first);
+        s.execute(Command::add("y = 3"), "").unwrap();
+        assert!(s.is_dirty());
+        s.undo().unwrap();
+        assert_eq!((s.file(), s.is_dirty()), (file("b"), false));
+        s.undo().unwrap();
+        assert_eq!((s.file(), s.is_dirty()), (file("a"), false));
+        assert_eq!(s.project(), first);
+        assert_eq!(s.doc().expressions[0].input, "y = x");
+        s.redo().unwrap();
+        assert_eq!(s.file(), file("b"));
     }
 }

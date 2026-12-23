@@ -10,6 +10,7 @@ use crate::{
     list::Shown,
     palette::PaletteState,
     recovery::Recovery,
+    remote::Look,
     settings::Settings,
     tools,
     viewer::Viewer,
@@ -27,8 +28,9 @@ use mathaxis_core::{
     strings::fill,
     Command, Lang, Msg, Session, S,
 };
-use mathaxis_mcp::{Hub, McpConfig};
+use mathaxis_mcp::{Hub, McpConfig, McpServer};
 use mathaxis_render::Renderer;
+use parking_lot::Mutex;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -105,11 +107,14 @@ pub struct App {
     pub engine: Engine,
     pub renderer: Renderer,
     pub gpu: egui_wgpu::RenderState,
+    pub look: Arc<Mutex<Look>>,
+    pub server: Option<McpServer>,
     pub backend: String,
     pub settings: Settings,
     saved_settings: Settings,
     pub mcp: McpConfig,
-    pub path: Option<PathBuf>,
+    /// Proyecto al que pertenece el estado de la ventana.
+    project: u64,
     pub selected: Option<String>,
     /// Fila cuya fórmula tiene el cursor.
     pub editing: Option<String>,
@@ -143,6 +148,8 @@ pub struct App {
     quitting: bool,
     /// Pruebas de interfaz: los ajustes no se leen ni se guardan.
     quiet: bool,
+    /// Respuesta de las pruebas al próximo diálogo de archivos.
+    pub chosen: Option<PathBuf>,
 }
 
 /// Duración visible de un aviso.
@@ -192,7 +199,7 @@ impl App {
             saved_settings: settings.clone(),
             settings,
             mcp: McpConfig::load(),
-            path: None,
+            project: 0,
             selected: None,
             editing: None,
             focus: None,
@@ -219,17 +226,27 @@ impl App {
             drawables: 0,
             quitting: false,
             quiet: start.quiet,
+            chosen: None,
+            look: Arc::new(Mutex::new(Look {
+                device: gpu.device.clone(),
+                queue: gpu.queue.clone(),
+                play: Default::default(),
+                dark: true,
+                size: [1000.0, 700.0],
+            })),
+            server: None,
             gpu,
             ctx,
         };
         app.apply_theme();
         app.ctx.set_zoom_factor(app.settings.scale);
-        app.hub.session.lock().open(new_document());
+        app.hub.session.lock().open(new_document(), None);
         if !start.quiet {
             app.recovery = Recovery::start();
             if let Some(f) = app.recovery.as_mut().and_then(Recovery::take_lost) {
                 app.dialog = Some(Dialog::Recover(f));
             }
+            app.restart_server();
         }
         if let Some(p) = &start.open {
             app.open_path(p);
@@ -300,8 +317,16 @@ impl App {
 
     /// Relee el documento y pone al día el modelo.
     pub fn refresh(&mut self) {
-        self.doc = self.hub.session.lock().doc().clone();
+        let project = {
+            let s = self.hub.session.lock();
+            self.doc = s.doc().clone();
+            s.project()
+        };
         self.engine.update(&self.doc);
+        if project != self.project {
+            self.project = project;
+            self.new_project();
+        }
         if self
             .selected
             .as_ref()
@@ -486,8 +511,8 @@ impl App {
     // --- Archivos ----------------------------------------------------------
 
     pub fn name(&self) -> String {
-        let stem = self.path.as_ref().and_then(|p| p.file_stem());
-        match stem {
+        let file = self.path();
+        match file.as_ref().and_then(|p| p.file_stem()) {
             Some(s) => s.to_string_lossy().into_owned(),
             None if !self.doc.title.is_empty() => self.doc.title.clone(),
             None => self.t(S::Untitled).into(),
@@ -503,23 +528,29 @@ impl App {
         format!("{}{star} — MathAxis", self.name())
     }
 
-    /// Sustituye el documento abierto.
+    pub fn path(&self) -> Option<PathBuf> {
+        self.hub.session.lock().file()
+    }
+
+    /// Sustituye el proyecto abierto.
     pub fn load(&mut self, doc: Document, path: Option<PathBuf>) {
+        self.hub.session.lock().open(doc, path);
+        self.refresh();
+        if let Some(r) = &mut self.recovery {
+            r.clear();
+        }
+    }
+
+    /// Olvida lo que pertenecía al proyecto anterior.
+    fn new_project(&mut self) {
         self.hub.animated.lock().clear();
-        self.hub.session.lock().open(doc);
         self.engine.play.clear();
-        self.path = path;
-        self.selected = None;
+        self.selected = self.doc.expressions.first().map(|r| r.id.clone());
         self.editing = None;
         self.editors.clear();
         self.shown.clear();
         self.viewer.forget();
-        self.refresh();
-        self.selected = self.doc.expressions.first().map(|r| r.id.clone());
         self.drawables = self.count_drawables();
-        if let Some(r) = &mut self.recovery {
-            r.clear();
-        }
     }
 
     pub fn open_path(&mut self, p: &Path) {
@@ -542,14 +573,17 @@ impl App {
     }
 
     pub fn save(&mut self) {
-        match self.path.clone() {
+        match self.path() {
             Some(p) => self.save_to(p),
             None => self.pick(Pick::SaveAs),
         }
     }
 
     /// Abre un diálogo de archivo del sistema sin bloquear la interfaz.
-    pub fn pick(&self, what: Pick) {
+    pub fn pick(&mut self, what: Pick) {
+        if let Some(p) = self.chosen.take() {
+            return self.on_event(Event::Picked(what, p));
+        }
         let l = self.lang();
         let name = file_name(&self.name());
         self.spawn(move || {
@@ -616,7 +650,7 @@ impl App {
                 }
                 self.settings.remember(&p);
                 let t = self.tf(S::SavedTo, &[&p.display().to_string()]);
-                self.path = Some(p);
+                self.hub.session.lock().set_file(Some(p));
                 self.notify(t);
                 if let Some(Dialog::Unsaved(after, true)) = self.dialog.take() {
                     self.resume(after);
@@ -1184,29 +1218,14 @@ impl App {
     }
 
     fn count_drawables(&self) -> usize {
-        let m = &self.engine.model;
-        m.rows
-            .iter()
-            .filter(|r| r.error.is_none() && r.missing.is_empty() && r.kind.dim().is_some())
-            .count()
+        self.engine.model.drawable().count()
     }
 
     /// Al dibujar el primer objeto se pasa a la vista que le corresponde.
     fn follow_dimension(&mut self) {
         let n = self.count_drawables();
         if self.drawables == 0 && n > 0 && self.doc.view.mode != ViewMode::Split {
-            let dim = self
-                .engine
-                .model
-                .rows
-                .iter()
-                .filter(|r| r.error.is_none() && r.missing.is_empty())
-                .find_map(|r| r.kind.dim());
-            let mode = if dim == Some(3) {
-                ViewMode::D3
-            } else {
-                ViewMode::D2
-            };
+            let mode = self.engine.model.natural_mode();
             if self.doc.view.mode != mode {
                 self.navigate(|v| v.mode = mode);
                 self.refresh();
@@ -1241,6 +1260,7 @@ impl App {
             ctx.request_repaint();
         }
         self.refresh();
+        self.attend();
         self.follow_dimension();
         self.shortcuts();
         self.advance(dt);
@@ -1332,11 +1352,6 @@ impl App {
         }
     }
 
-    /// Aplica la configuración del servidor.
-    pub fn restart_server(&mut self) {
-        *self.hub.server.lock() = mathaxis_mcp::ServerState::Off;
-    }
-
     pub fn parse_ctx(&self) -> ParseCtx {
         self.engine.model.ctx.clone()
     }
@@ -1402,6 +1417,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.server = None;
         if let Some(r) = &mut self.recovery {
             r.finish();
         }

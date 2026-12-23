@@ -2,7 +2,7 @@
 //! Lo pesado va en segundo plano; lo usan la ventana, las capturas y el MCP.
 
 use crate::{
-    dynamics::{self, MapSystem, Portrait, Run, Source},
+    dynamics::{self, Portrait, Run, Source},
     pieces::{self, value, Piece, Prim, Tone, Values, Window},
     plane::{hex, visible, Map},
     space::{self, Tag},
@@ -267,23 +267,7 @@ impl Engine {
 
     /// Sistema dinámico al que pertenece la fila `i`.
     pub fn source(&self, i: usize) -> Option<Source> {
-        match &self.model.rows.get(i)?.kind {
-            Kind::Ode(k) | Kind::Init(k) => Some(Source::Ode(self.model.systems[*k].clone())),
-            Kind::Map { .. } => self.map_source(i),
-            Kind::Start(k) => self.map_source(*k),
-            _ => None,
-        }
-    }
-
-    fn map_source(&self, i: usize) -> Option<Source> {
-        match &self.model.rows.get(i)?.kind {
-            Kind::Map { var, rhs, start } => Some(Source::Map(MapSystem {
-                var: var.clone(),
-                rhs: rhs.clone(),
-                start: start.clone(),
-            })),
-            _ => None,
-        }
+        Source::of(&self.model, i)
     }
 
     /// Filas que encabezan un sistema: la primera visible de cada uno.
@@ -339,7 +323,7 @@ impl Engine {
         let (sim, v) = (sim.clone(), self.values.clone());
         self.runs
             .get(&src.key(), k, &mut self.patience, move |ctl| {
-                dynamics::run(&src, &sim, &v, ctl)
+                dynamics::run(&src, &sim, &value(&v), ctl)
             })
     }
 

@@ -1,0 +1,225 @@
+//! Un cliente externo trabaja sobre la ventana abierta.
+
+mod common;
+
+use base64::Engine as _;
+use common::Window;
+use egui::{Key, Modifiers};
+use mathaxis_app::actions::BottomTab;
+use mathaxis_core::document::ViewMode;
+use mathaxis_mcp::{McpConfig, ServerState};
+use serde_json::{json, Value};
+
+struct Client {
+    agent: ureq::Agent,
+    url: String,
+}
+
+impl Client {
+    fn new(w: &mut Window) -> Client {
+        let a = w.app();
+        a.mcp = McpConfig {
+            port: 0,
+            ..Default::default()
+        };
+        a.restart_server();
+        let ServerState::Running(addr) = a.hub.server.lock().clone() else {
+            panic!("el servidor no arranca");
+        };
+        let agent = ureq::Agent::config_builder().proxy(None).build().into();
+        Client {
+            agent,
+            url: format!("http://{addr}/mcp"),
+        }
+    }
+
+    fn raw(&self, tool: &str, args: Value) -> Value {
+        let m = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": tool, "arguments": args },
+        });
+        let mut r = self
+            .agent
+            .post(&self.url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .send(m.to_string())
+            .unwrap();
+        let text = r.body_mut().with_config().limit(64 << 20).read_to_string();
+        serde_json::from_str(&text.unwrap()).unwrap()
+    }
+
+    fn call(&self, tool: &str, args: Value) -> Value {
+        let v = self.raw(tool, args);
+        assert_eq!(v["result"]["isError"], false, "{tool}: {v}");
+        v["result"]["structuredContent"].clone()
+    }
+
+    /// Imagen de la vista: ancho, alto y colores distintos.
+    fn image(&self, args: Value) -> (u32, u32, usize) {
+        let v = self.raw("capture_view", args);
+        let part = &v["result"]["content"][0];
+        assert_eq!(part["mimeType"], "image/png", "{v}");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(part["data"].as_str().unwrap())
+            .unwrap();
+        let mut r = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut px = vec![0; r.output_buffer_size().unwrap()];
+        let i = r.next_frame(&mut px).unwrap();
+        let n = i.color_type.samples();
+        let set: std::collections::HashSet<&[u8]> = px.chunks_exact(n).collect();
+        (i.width, i.height, set.len())
+    }
+}
+
+#[test]
+fn a_client_works_on_the_open_window() {
+    let mut w = Window::open([1440.0, 900.0]);
+    w.settle();
+    let c = Client::new(&mut w);
+    let v = c.call(
+        "add_expression",
+        json!({ "inputs": ["z = 1.5 sin(x) cos(y)"] }),
+    );
+    let id = v["added"][0]["id"].as_str().unwrap().to_owned();
+    w.settle();
+    let a = w.app();
+    assert_eq!(a.doc.view.mode, ViewMode::D3);
+    assert!(a.doc.expressions.iter().any(|r| r.id == id));
+    assert!(a.notices.last().is_some_and(|n| n.mcp && !n.error));
+    let (x, y, colors) = c.image(json!({ "width": 640, "height": 400 }));
+    assert_eq!((x, y), (640, 400));
+    assert!(colors > 500, "{colors}");
+    c.call("set_view", json!({ "mode": "split", "fit": true }));
+    c.call("set_camera", json!({ "preset": "front" }));
+    w.settle();
+    let p = w.app().doc.view.plane;
+    c.call("set_view", json!({ "fit": true }));
+    w.settle();
+    let q = w.app().doc.view.plane;
+    assert!(
+        (p.width - q.width).abs() < 1e-9 && q.width < 30.0,
+        "{p:?} {q:?}"
+    );
+    let a = w.app();
+    a.bottom = BottomTab::Log;
+    a.settings.bottom = true;
+    w.settle();
+    w.settle();
+    w.shot("mcp-registro");
+    assert_eq!(w.app().doc.view.camera.pitch, 0.0);
+    let used = w.app().hub.log.lock().len();
+    assert_eq!(used, 5);
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = |n: &str| dir.path().join(n).to_str().unwrap().to_owned();
+    let v = c.call(
+        "export_mesh",
+        json!({ "id": id, "path": file("a.stl"), "solid": "base", "resolution": 32 }),
+    );
+    assert_eq!(v["watertight"], true);
+    let size = std::fs::metadata(file("a.stl")).unwrap().len();
+    assert_eq!(size, 84 + 50 * v["triangles"].as_u64().unwrap());
+    let v = c.call("export_data", json!({ "id": id, "path": file("a.csv") }));
+    assert_eq!(v["columns"], json!(["x", "y", "z"]));
+
+    // Los cambios se deshacen desde la ventana.
+    c.call("remove_expression", json!({ "ids": [id] }));
+    w.settle();
+    assert!(w.app().doc.row(&id).is_err());
+    w.key(Modifiers::COMMAND, Key::Z);
+    assert!(w.app().doc.row(&id).is_ok());
+
+    c.call("save_project", json!({ "path": file("a.mathaxis") }));
+    c.call("load_example", json!({ "id": "pendulo-doble" }));
+    w.settle();
+    assert!(w.app().path().is_none());
+    w.key(Modifiers::COMMAND, Key::Z);
+    assert_eq!(
+        w.app().path().unwrap().to_str().unwrap(),
+        file("a.mathaxis")
+    );
+    assert!(!w.app().is_dirty());
+}
+
+#[test]
+fn a_client_studies_systems() {
+    let mut w = Window::open([1440.0, 900.0]);
+    w.settle();
+    let c = Client::new(&mut w);
+    let set = json!({ "sigma": 10, "rho": 28, "beta": "8/3" });
+    let eq = json!([
+        "x' = sigma (y - x)",
+        "y' = x (rho - z) - y",
+        "z' = x y - beta z",
+        "x(0) = 1",
+        "y(0) = 1",
+        "z(0) = 1"
+    ]);
+    c.call(
+        "simulate_ode",
+        json!({ "equations": eq, "parameters": set, "duration": 30 }),
+    );
+    w.settle();
+    let a = w.app();
+    assert_eq!(a.doc.view.mode, ViewMode::D3);
+    // La caja contiene el atractor completo.
+    assert!(a.doc.view.bounds.z[1] > 40.0, "{:?}", a.doc.view.bounds);
+    assert!(a.engine.play["x,y,z"].time > 0.0);
+    w.shot("mcp-lorenz");
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("l.json");
+    let v = c.call("export_data", json!({ "path": p }));
+    assert_eq!(v["columns"], json!(["t", "x", "y", "z"]));
+
+    c.call(
+        "load_example",
+        json!({ "id": "helice", "discard_unsaved": true }),
+    );
+    let eq = json!(["u' = u - u v", "v' = u v - v"]);
+    let v = c.call(
+        "phase_portrait",
+        json!({ "equations": eq, "ranges": [[0, 4], [0, 4]], "initial_states": [[2, 1]] }),
+    );
+    assert_eq!(v["equilibria"].as_array().unwrap().len(), 2);
+    w.settle();
+    assert_eq!(w.app().doc.view.mode, ViewMode::D2);
+    w.shot("mcp-fases");
+
+    c.call(
+        "load_example",
+        json!({ "id": "bifurcacion-logistica", "discard_unsaved": true }),
+    );
+    c.call(
+        "bifurcation",
+        json!({ "parameter": "r", "from": 3, "to": 4, "count": 300 }),
+    );
+    w.settle();
+    w.shot("mcp-bifurcacion");
+    let p = &w.app().doc.view.plane;
+    assert!((p.center[0] - 3.5).abs() < 0.2, "{p:?}");
+}
+
+#[test]
+fn fitting_implicit_curves() {
+    let mut w = Window::open([1200.0, 800.0]);
+    w.settle();
+    let c = Client::new(&mut w);
+    // Acotada: cabe entera aunque empiece fuera de la vista.
+    let v = c.call("add_expression", json!({ "inputs": ["x^2 + y^2 = 144"] }));
+    let v2 = c.call("set_view", json!({ "fit": true }));
+    let k = v2["view"]["plane"]["width"].as_f64().unwrap();
+    assert!((24.0..60.0).contains(&k), "{k}");
+    // Sin acotar: encuadrar otra vez no se aleja más.
+    let id = &v["added"][0]["id"];
+    c.call(
+        "update_expression",
+        json!({ "id": id, "input": "x^2 - y^2 = 1" }),
+    );
+    let width = |v: Value| v["view"]["plane"]["width"].as_f64().unwrap();
+    let a = width(c.call("set_view", json!({ "fit": true })));
+    let b = width(c.call("set_view", json!({ "fit": true })));
+    assert!(b < 1.3 * a, "{a} {b}");
+}

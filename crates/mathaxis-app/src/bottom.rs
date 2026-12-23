@@ -3,19 +3,19 @@
 use crate::{
     actions::{BottomTab, Cmd, DataFormat},
     app::{App, Pick},
-    dynamics::{self, Source},
+    dynamics::Source,
     icons::Icon,
     list::show_line,
+    pieces::Values,
     theme::{self, Tokens},
     widgets::{self, Btn},
 };
 use egui::{pos2, vec2, DragValue, Id, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
 use mathaxis_core::{
-    document::SimView,
     model::{Curve, Kind},
     num::fmt_sig,
     table::Table,
-    Calc, Program, S,
+    Calc, Document, Program, S,
 };
 use std::sync::Arc;
 
@@ -30,10 +30,16 @@ pub struct TableForm {
 
 impl Default for TableForm {
     fn default() -> Self {
-        Self {
-            from: -5.0,
-            to: 5.0,
-            rows: 101,
+        Self::new(-5.0, 5.0, 101)
+    }
+}
+
+impl TableForm {
+    pub fn new(from: f64, to: f64, rows: usize) -> TableForm {
+        TableForm {
+            from,
+            to,
+            rows,
             cache: None,
         }
     }
@@ -50,20 +56,34 @@ pub fn has_table(app: &App) -> bool {
 
 /// Datos de la fila seleccionada; el sistema activo si no tiene.
 pub fn table(app: &mut App) -> Option<Table> {
-    let i = app.index();
-    let kind = app.kind().cloned();
-    let source = i.map_or_else(String::new, |i| app.doc.expressions[i].id.clone());
-    let f = app.table.clone();
-    let v = app.engine.values.clone();
+    if let Some(i) = app.index() {
+        let (kind, id) = (app.kind()?.clone(), &app.doc.expressions[i].id);
+        let r = row_table(&kind, id, &app.doc, &app.engine.values, &app.table);
+        if r.is_some() {
+            return r;
+        }
+    }
+    let (_, src) = app.system()?;
+    system_table(app, &src)
+}
+
+/// Tabla de una curva, una superficie o una matriz.
+pub fn row_table(
+    kind: &Kind,
+    source: &str,
+    doc: &Document,
+    v: &Values,
+    f: &TableForm,
+) -> Option<Table> {
     let kind = match kind {
-        Some(Kind::Calc(c)) => mathaxis_core::model::calc_view(&c),
-        k => k,
+        Kind::Calc(c) => mathaxis_core::model::calc_view(c)?,
+        k => k.clone(),
     };
     let line = |names: &[&str], var: &str, e: &[&mathaxis_core::expr::Expr], range: [f64; 2]| {
         let p = Program::new(e, &[var]).ok()?;
         let b = p.bind(&|n| v.get(n).copied());
         let mut ev = b.evaluator();
-        let mut t = Table::new(source.clone(), names);
+        let mut t = Table::new(source, names);
         let mut out = vec![0.0; e.len()];
         for k in 0..f.rows {
             let x = range[0] + (range[1] - range[0]) * k as f64 / (f.rows - 1) as f64;
@@ -76,7 +96,7 @@ pub fn table(app: &mut App) -> Option<Table> {
     };
     let whole = [f.from, f.to];
     match kind {
-        Some(Kind::Curve(c)) => match &c {
+        Kind::Curve(c) => match &c {
             Curve::Y(e) => line(&["x", "y"], "x", &[e], whole),
             Curve::X(e) => line(&["y", "x"], "y", &[e], whole),
             Curve::R(e) => line(&["θ", "r"], "θ", &[e], whole),
@@ -92,19 +112,19 @@ pub fn table(app: &mut App) -> Option<Table> {
                 )
             }
         },
-        Some(Kind::Surface(s)) => {
+        Kind::Surface(s) => {
             let p = mathaxis_geometry::surface::SurfaceProgram::new(&s).ok()?;
             let val = |n: &str| v.get(n).copied();
-            let d = p.domain(&app.doc.view.bounds, &val).ok()?;
+            let d = p.domain(&doc.view.bounds, &val).ok()?;
             let m = mathaxis_geometry::mesh::grid(&p.prog.bind(&val), d, 40, 40);
             let mut t = Table::new(source, &["x", "y", "z"]);
             t.rows = m.points.iter().map(|p| p.to_vec()).collect();
             Some(t)
         }
-        Some(Kind::Matrix(m)) => {
+        Kind::Matrix(m) => {
             let (_, k) = mathaxis_core::matrix::dims(&m);
             let mut t = Table {
-                source,
+                source: source.into(),
                 columns: (1..=k).map(|j| format!("c{j}")).collect(),
                 rows: Vec::new(),
             };
@@ -120,10 +140,7 @@ pub fn table(app: &mut App) -> Option<Table> {
             }
             Some(t)
         }
-        _ => {
-            let (_, src) = app.system()?;
-            system_table(app, &src)
-        }
+        _ => None,
     }
 }
 
@@ -132,59 +149,7 @@ pub fn system_table(app: &App, src: &Source) -> Option<Table> {
     let key = src.key();
     let sim = app.doc.simulation(&key);
     let r = app.engine.solution(&key)?;
-    run_table(&key, &sim, r.as_ref().as_ref().ok()?)
-}
-
-pub fn run_table(
-    key: &str,
-    sim: &mathaxis_core::document::Simulation,
-    r: &dynamics::Run,
-) -> Option<Table> {
-    let y = &sim.study;
-    if let (SimView::Bifurcation, Some(d)) = (sim.view, &r.diagram) {
-        let seen = r.states.get(y.observe).map_or("value", String::as_str);
-        let mut t = Table::new(key, &[&y.param, seen]);
-        t.rows = d
-            .points
-            .iter()
-            .map(|p| vec![f64::from(p[0]), f64::from(p[1])])
-            .collect();
-        return Some(t);
-    }
-    if !r.orbit.is_empty() {
-        let mut t = Table::new(key, &["n", &r.states[0]]);
-        t.rows = r
-            .orbit
-            .iter()
-            .enumerate()
-            .map(|(n, x)| vec![n as f64, *x])
-            .collect();
-        return Some(t);
-    }
-    if sim.view == SimView::Sweep && !r.sweep.is_empty() {
-        let mut t = Table::new(key, &[&y.param, "t"]);
-        t.columns.extend(r.states.iter().cloned());
-        for (p, track) in &r.sweep {
-            for j in 0..track.len() {
-                let mut row = vec![*p, track.t[j]];
-                row.extend(track.state(j));
-                t.rows.push(row);
-            }
-        }
-        return Some(t);
-    }
-    let many = r.tracks.len() > 1;
-    let mut t = Table::new(key, if many { &["run", "t"] } else { &["t"] });
-    t.columns.extend(r.states.iter().cloned());
-    for (k, track) in r.tracks.iter().enumerate() {
-        for j in 0..track.len() {
-            let mut row = if many { vec![(k + 1) as f64] } else { vec![] };
-            row.push(track.t[j]);
-            row.extend(track.state(j));
-            t.rows.push(row);
-        }
-    }
-    Some(t)
+    Some(r.as_ref().as_ref().ok()?.table(&key, &sim))
 }
 
 /// Prepara los datos y pide dónde guardarlos.
@@ -476,7 +441,7 @@ impl App {
                         ui.set_height(18.0);
                         let c = if e.ok { t.text } else { t.alert_text() };
                         ui.label(
-                            RichText::new(&e.time)
+                            RichText::new(format!("{} UTC", e.time))
                                 .font(theme::mono(10.5))
                                 .color(t.muted),
                         );

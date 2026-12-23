@@ -59,6 +59,23 @@ impl Engine {
         }
         let list = self.plane(doc, w);
         for (i, pieces) in &list {
+            match self.model.rows[*i].kind {
+                // Las curvas de nivel llenan el plano: se muestra la caja.
+                Kind::Surface(_) => {
+                    let b = doc.view.bounds;
+                    box2[0] = join(box2[0], Some(b.x));
+                    box2[1] = join(box2[1], Some(b.y));
+                    continue;
+                }
+                Kind::Implicit { .. } => {
+                    if let Some(e) = self.implicit_extent(doc, *i, w) {
+                        box2[0] = join(box2[0], Some(e[0]));
+                        box2[1] = join(box2[1], Some(e[1]));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             // Una curva explícita ocupa todo el ancho: solo se ajusta su altura.
             let open = matches!(
                 &self.model.rows[*i].kind,
@@ -212,6 +229,37 @@ impl Engine {
             out.set(k, r);
         }
         Some(out)
+    }
+
+    /// Zona que ocupa una curva implícita. Si no está acotada, la ventana actual:
+    /// de otro modo cada encuadre se alejaría más.
+    fn implicit_extent(&self, doc: &Document, i: usize, w: &Window) -> Option<[[f64; 2]; 2]> {
+        let (kind, style) = (&self.model.rows[i].kind, &doc.expressions[i].style);
+        let mut wide = *w;
+        for _ in 0..3 {
+            let mut b = [None; 3];
+            // Son pocos milisegundos y no deben desplazar lo que ya está dibujado.
+            for p in &pieces::build(kind, style, &self.values, &wide, &Control::default()).ok()? {
+                grow(&mut b, p);
+            }
+            let e = [b[0]?, b[1]?];
+            let inside = (0..2).all(|k| {
+                let r = wide.range[k];
+                let edge = 0.01 * (r[1] - r[0]);
+                e[k][0] > r[0] + edge && e[k][1] < r[1] - edge
+            });
+            if inside {
+                return Some(e);
+            }
+            wide.range = wide.range.map(|r| pad(r, 1.0, 1.0));
+            wide.px = wide.px.map(|x| 3.0 * x);
+        }
+        // Se descuenta el margen de cálculo para quedarse con lo visible.
+        let k = (1.0 - 1.0 / Window::MARGIN) / 2.0;
+        Some([w.range[0], w.range[1]].map(|r| {
+            let d = k * (r[1] - r[0]);
+            [r[0] + d, r[1] - d]
+        }))
     }
 
     /// Vista en la que cabe todo; `None` si no hay nada que encuadrar.
