@@ -1,0 +1,245 @@
+<p align="center">
+  <img src="assets/icon.png" width="96" alt="Icono de MathAxis">
+</p>
+
+<h1 align="center">MathAxis</h1>
+
+<p align="center">
+  Calculadora gráfica 2D y 3D de escritorio, con cálculo simbólico, álgebra lineal y sistemas dinámicos.
+</p>
+
+<p align="center">
+  <a href="https://github.com/miguelserrac/MathAxis/actions/workflows/ci.yml"><img src="https://github.com/miguelserrac/MathAxis/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/miguelserrac/MathAxis/releases/latest"><img src="https://img.shields.io/github/v/release/miguelserrac/MathAxis?color=B04F08&label=versi%C3%B3n" alt="Última versión"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licencia-MIT-B04F08" alt="Licencia MIT"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-B04F08" alt="Windows 10 y 11 x64">
+  <img src="https://img.shields.io/badge/Rust-100%25-B04F08" alt="100 % Rust">
+</p>
+
+![Atractor de Lorenz en MathAxis](docs/mathaxis-dark.png)
+
+Escribe una ecuación y se dibuja al momento: curvas, superficies, campos,
+matrices o sistemas de ecuaciones diferenciales. Las fórmulas se ven maquetadas y
+se editan en el sitio, cada letra libre se convierte en un slider y el panel de
+análisis muestra derivadas, integrales, autovalores o equilibrios. Es una
+aplicación nativa: funciona sin conexión, no incluye navegador embebido ni
+telemetría y los datos no salen del equipo.
+
+*MathAxis is a native 2D and 3D graphing calculator for Windows with symbolic
+calculus, linear algebra and dynamical systems. The whole interface is available
+in English: choose **Ver → Cambiar a inglés** to switch.*
+
+## Instalación
+
+Descarga la última versión desde
+[Releases](https://github.com/miguelserrac/MathAxis/releases/latest):
+
+| Archivo | Uso |
+| --- | --- |
+| [`MathAxis-Setup.exe`](https://github.com/miguelserrac/MathAxis/releases/latest/download/MathAxis-Setup.exe) | Instalador con acceso directo, asociación de `.mathaxis` y desinstalador |
+| [`MathAxis-windows-x64-portable.zip`](https://github.com/miguelserrac/MathAxis/releases/latest/download/MathAxis-windows-x64-portable.zip) | Versión portable |
+| `SHA256SUMS.txt` | Sumas de comprobación |
+
+Requisitos: Windows 10 u 11 de 64 bits y una GPU con DirectX 12 o Vulkan.
+Los binarios no están firmados digitalmente, por lo que SmartScreen puede pedir
+confirmación la primera vez que se ejecutan.
+
+## Primeros pasos
+
+1. Escribe `z = a sin(x) cos(y)` en la primera fila y pulsa `Intro`.
+2. Mueve el slider de `a`, o pulsa su botón de reproducir.
+3. Con la fila seleccionada, abre **Cálculo** y pulsa **Plano tangente**.
+4. Arrastra el visor para girar la escena y usa la rueda para acercarte.
+
+El menú **Archivo → Ejemplos** trae trece escenas listas para explorar, desde un
+toro paramétrico hasta un péndulo doble.
+
+## Qué se puede escribir
+
+Los decimales llevan punto y la coma separa argumentos. La multiplicación puede
+omitirse: `2x`, `x y`, `(x+1)(x-1)`. Los nombres griegos se convierten solos:
+`theta` pasa a `θ`.
+
+| Objeto | Ejemplo |
+| --- | --- |
+| Parámetro | `a = 1.5` |
+| Función | `f(x) = x^2 - 1` |
+| Curva | `y = sin(x)/x`, `x = y^2`, `r = 1 + cos(θ)` |
+| Superficie | `z = a sin(x) cos(y)`, `z = r cos(3θ)`, `ρ = 2 + cos(4θ) sin(φ)` |
+| Implícita | `x^2 + y^2 = 4`, `x^2 + y^2 + z^2/4 = 9` |
+| Inecuación | `y > x^2` |
+| Restricción y trozos | `z = x^2 {x^2+y^2 < 4}`, `y = {x < 0: -x, x}` |
+| Paramétrica | `(cos(t), sin(t), t/5), t = 0..6pi` |
+| Punto, vector y plano | `P = (1,2,3)`, `v = vector(P, (1,0,1))`, `plane(P, (0,0,1))` |
+| Campo vectorial | `F(x,y,z) = (-y, x, 0.2)` |
+| Matriz | `A = [[2,1],[1,3]]` |
+| Ecuaciones diferenciales | `x' = y`, `y' = -x`, `x(0) = 1` |
+| Segundo orden | `θ'' = -(g/L) sin(θ) - k θ'` |
+| Mapa discreto | `map: x -> r x (1 - x)` |
+
+Las coordenadas cilíndricas son `(r, θ, z)` y las esféricas `(ρ, θ, φ)`, con θ
+acimutal y φ medido desde el eje +z.
+
+**Órdenes de cálculo:** `diff`, `grad`, `jacobian`, `tangent`, `tangentplane`,
+`taylor`, `integral`, `integral2`, `integral3`, `roots`, `extrema`, `intersect`,
+`revolve` y `contour`. **De álgebra:** `transpose`, `det`, `inv`, `rank`,
+`trace`, `solve`, `eig`, `lu`, `qr`, `svd` y `transform`. La referencia completa,
+con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
+
+## Funciones
+
+### Gráficas
+
+- Vistas 2D, 3D y dividida, con perspectiva u ortográfica y caja editable.
+- Puntos notables pulsables, trazado con el ratón y puntos fijados.
+- Color por altura, curvas de nivel, transparencia y hasta tres planos de corte.
+- Campos con flechas, líneas de corriente y partículas animadas.
+- Mover un slider no recompila nada: los parámetros viajan a la GPU aparte.
+
+### Cálculo y álgebra
+
+- Derivadas exactas, simplificación que conserva el dominio y series de Taylor.
+- Integrales numéricas, también impropias, con error estimado y aviso si no
+  convergen. No hay integración simbólica.
+- Raíces, extremos e intersecciones en un intervalo.
+- Matrices de hasta 32 × 32: resultados exactos en 2 × 2, número de condición,
+  matrices no diagonalizables y sistemas incompatibles o indeterminados.
+- Visualización de una transformación lineal, de la identidad a la matriz o por
+  los pasos de su SVD.
+
+### Sistemas dinámicos
+
+- RK4 de paso fijo y Dormand-Prince 5(4) adaptativo, con aviso de rigidez o
+  divergencia.
+- Retratos de fase con nulclinas y equilibrios clasificados según la
+  linealización; un clic añade una trayectoria.
+- Series temporales, varias condiciones iniciales, barridos y bifurcaciones.
+- Lorenz, Rössler, Van der Pol, Lotka-Volterra, péndulos, dos cuerpos, SIR y mapa
+  logístico, listos para usar.
+
+![Retrato de fases en el tema claro](docs/mathaxis-light.png)
+
+### Exportación
+
+| Formato | Contenido |
+| --- | --- |
+| STL y OBJ | Superficies en milímetros. Las abiertas se pueden engrosar o cerrar con una base para imprimirlas en 3D |
+| PNG | De 1× a 4×, con fondo transparente opcional, o al portapapeles |
+| CSV y JSON | Tablas de valores, trayectorias, barridos y matrices |
+
+### Límites conocidos
+
+- Las superficies implícitas que tocan el cero sin cambiar de signo, como
+  `(x^2 + y^2 + z^2 - 1)^2 = 0`, no se dibujan.
+- No hay integrador implícito: los sistemas muy rígidos se avisan, pero pueden
+  necesitar tolerancias mayores o un intervalo más corto.
+- La GPU calcula en precisión simple; con un zoom muy profundo en 3D se nota.
+
+## Atajos
+
+| Atajo | Acción |
+| --- | --- |
+| `Ctrl+K` | Buscar acciones, expresiones y ejemplos |
+| `Ctrl+N` / `Ctrl+O` | Nuevo / abrir |
+| `Ctrl+S` / `Ctrl+Mayús+S` | Guardar / guardar como |
+| `Ctrl+Z` / `Ctrl+Y` | Deshacer / rehacer |
+| `Ctrl+D` | Duplicar la expresión |
+| `Ctrl+E` | Exportar la malla |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Vista 2D / 3D / dividida |
+| `Ctrl+B` / `Ctrl+I` / `Ctrl+J` | Expresiones / inspector / panel inferior |
+| `Ctrl+F1` | Plegar la cinta |
+| `F` / `Espacio` | Encuadrar / reproducir, con el visor enfocado |
+| `F1` / `F11` | Sintaxis / pantalla completa |
+
+## Servidor MCP
+
+MathAxis incluye un servidor [MCP](https://modelcontextprotocol.io) para que los
+clientes MCP compatibles calculen y controlen la ventana. Escucha solo en
+`127.0.0.1`; el puerto, un token opcional, las carpetas permitidas y su activación
+se configuran desde el indicador **MCP** de la barra superior, donde también se
+copia la configuración con un clic.
+
+**Streamable HTTP**
+
+```json
+{
+  "mcpServers": {
+    "mathaxis": {
+      "type": "http",
+      "url": "http://127.0.0.1:47851/mcp"
+    }
+  }
+}
+```
+
+**stdio**, mediante el puente `mathaxis-mcp.exe`. MathAxis debe estar abierto:
+
+```json
+{
+  "mcpServers": {
+    "mathaxis": {
+      "command": "C:\\Program Files\\MathAxis\\mathaxis-mcp.exe",
+      "args": []
+    }
+  }
+}
+```
+
+Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen con
+`Ctrl+Z`.
+
+| Grupo | Herramientas |
+| --- | --- |
+| Escena | `get_scene`, `add_expression`, `update_expression`, `remove_expression`, `set_visibility`, `set_parameter`, `animate_parameter` |
+| Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `find_features`, `linear_algebra` |
+| Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation` |
+| Vista | `set_view`, `set_camera`, `set_clip_plane`, `capture_view` |
+| Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `undo`, `redo` |
+
+## Compilar desde el código
+
+Necesitas [Rust](https://rustup.rs) estable y, en Windows, las Build Tools de
+Visual Studio con C++.
+
+```powershell
+git clone https://github.com/miguelserrac/MathAxis.git
+cd MathAxis
+cargo build --release --workspace
+```
+
+Los ejecutables quedan en `target\release`. Para generar el instalador, copia
+`MathAxis.exe`, `mathaxis-mcp.exe`, `LICENSE` y `README.md` en `dist` y compila
+`installer\MathAxis.iss` con Inno Setup 6.
+
+| Crate | Contenido |
+| --- | --- |
+| `mathaxis-core` | Lenguaje, cálculo simbólico, evaluación, documento y proyectos |
+| `mathaxis-numeric` | Integrales, raíces, álgebra lineal y ecuaciones diferenciales |
+| `mathaxis-geometry` | Curvas, superficies, contornos y mallas |
+| `mathaxis-render` | Dibujo con `wgpu` y sombreadores por expresión |
+| `mathaxis-mcp` | Estado compartido, servidor MCP y puente stdio |
+| `mathaxis-app` | Interfaz de escritorio |
+
+Comprobaciones previas a un cambio:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Un proyecto también se puede dibujar sin abrir la ventana:
+
+```powershell
+MathAxis.exe --captura proyecto.mathaxis imagen.png
+```
+
+## Privacidad y seguridad
+
+MathAxis no envía datos ni comprueba actualizaciones. El modelo de seguridad y la
+forma de comunicar vulnerabilidades están en [SECURITY.md](SECURITY.md).
+
+## Autor y licencia
+
+Creado por **Miguel Serra Cortés** ([@miguelserrac](https://github.com/miguelserrac)).
+Publicado con licencia [MIT](LICENSE). Para citarlo, usa [CITATION.cff](CITATION.cff).

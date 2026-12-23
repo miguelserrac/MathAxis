@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "Si utilizas MathAxis en un trabajo, cítalo con estos datos."
+title: "MathAxis"
+abstract: "Calculadora gráfica nativa 2D y 3D para Windows, con cálculo simbólico y numérico, álgebra lineal y sistemas dinámicos, acelerada por GPU."
+type: software
+authors:
+  - given-names: "Miguel"
+    family-names: "Serra Cortés"
+    email: "miseco.usa@gmail.com"
+    alias: "miguelserrac"
+version: 0.1.0
+date-released: 2026-12-23
+license: MIT
+repository-code: "https://github.com/miguelserrac/MathAxis"
+keywords:
+  - graphing-calculator
+  - mathematics
+  - calculus
+  - linear-algebra
+  - dynamical-systems
+  - rust
+  - wgpu
