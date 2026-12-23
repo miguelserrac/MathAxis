@@ -542,21 +542,25 @@ impl App {
         if let Some(r) = solid {
             self.side_bar(ui, r, full);
         }
+        let bar = self.transport(ui, full, t);
         if !self.viewer.readout.is_empty() {
             let g = ui.painter().layout_no_wrap(
                 self.viewer.readout.clone(),
                 theme::mono(11.0),
                 t.text2,
             );
-            let r = Rect::from_min_size(
+            let mut r = Rect::from_min_size(
                 pos2(full.left() + 10.0, full.bottom() - 30.0),
                 g.size() + vec2(14.0, 6.0),
             );
+            // En un visor estrecho sube para no quedar bajo el reproductor.
+            if let Some(b) = bar.filter(|b| b.intersects(r)) {
+                r = r.translate(vec2(0.0, b.top() - 6.0 - r.bottom()));
+            }
             ui.painter()
                 .rect_filled(r, theme::RADIUS, t.panel.gamma_multiply(0.85));
             ui.painter().galley(r.min + vec2(7.0, 3.0), g, t.text2);
         }
-        self.transport(ui, full, t);
         self.busy_note(ui, full, t);
         let nothing = self
             .doc
@@ -647,27 +651,22 @@ impl App {
     }
 
     /// Reproducción del sistema dinámico activo.
-    fn transport(&mut self, ui: &mut Ui, full: Rect, t: &Tokens) {
-        let Some(&i) = self.engine.leaders(&self.doc).first() else {
-            return;
-        };
+    fn transport(&mut self, ui: &mut Ui, full: Rect, t: &Tokens) -> Option<Rect> {
+        let i = *self.engine.leaders(&self.doc).first()?;
         let i = self.system().map_or(i, |s| s.0);
-        let Some(src) = self.engine.source(i) else {
-            return;
-        };
+        let src = self.engine.source(i)?;
         let key = src.key();
         let sim = self.doc.simulation(&key);
         if matches!(sim.view, SimView::Bifurcation | SimView::Sweep) {
-            return;
+            return None;
         }
-        let Some((from, to)) = self.engine.span(&key) else {
-            return;
-        };
+        let (from, to) = self.engine.span(&key)?;
         let w = (full.width() - 40.0).min(460.0);
-        let r = Rect::from_center_size(pos2(full.center().x, full.bottom() - 30.0), vec2(w, 36.0));
+        let area =
+            Rect::from_center_size(pos2(full.center().x, full.bottom() - 30.0), vec2(w, 36.0));
         let p = ui.painter();
         p.rect(
-            r,
+            area,
             CornerRadius::same(7),
             t.panel,
             Stroke::new(1.0, t.border),
@@ -676,7 +675,7 @@ impl App {
         let mut c = ui.new_child(
             egui::UiBuilder::new()
                 .id_salt("transport")
-                .max_rect(r.shrink2(vec2(8.0, 0.0)))
+                .max_rect(area.shrink2(vec2(8.0, 0.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         c.spacing_mut().item_spacing.x = 6.0;
@@ -719,7 +718,7 @@ impl App {
         let g = c
             .painter()
             .layout_no_wrap(label, theme::mono(11.0), t.text2);
-        let bar = (c.available_width() - 120.0 - 48.0 - 14.0).max(40.0);
+        let bar = (c.available_width() - 120.0 - 58.0 - 14.0).max(40.0);
         let (rect, r) = c.allocate_exact_size(vec2(bar, 24.0), Sense::click_and_drag());
         let u = ((time - from) / (to - from)).clamp(0.0, 1.0) as f32;
         let (a, b, y) = (rect.left() + 5.0, rect.right() - 5.0, rect.center().y);
@@ -757,7 +756,7 @@ impl App {
         );
         let mut speed = sim.speed;
         let r = c.add_sized(
-            vec2(44.0, 20.0),
+            vec2(56.0, 20.0),
             egui::DragValue::new(&mut speed)
                 .range(0.01..=1000.0)
                 .speed(0.05)
@@ -767,6 +766,7 @@ impl App {
         if r.on_hover_text(self.t(S::Speed)).changed() {
             self.simulate(&key, |s| s.speed = speed);
         }
+        Some(area)
     }
 
     /// Cálculos largos del sistema activo, con su progreso y cancelación.

@@ -73,6 +73,7 @@ pub fn shoot(
             .or_default()
             .native_pixels_per_point = Some(k);
         let mut full = ctx.run_ui(input, |ui| {
+            engine.begin_frame();
             engine.update(doc);
             let p = ui.ctx().layer_painter(egui::LayerId::background());
             let (flat, solid) = stage::split(rect, doc.view.mode);

@@ -18,6 +18,7 @@ pub mod pieces;
 pub mod plane;
 pub mod recovery;
 pub mod remote;
+pub mod revive;
 pub mod settings;
 pub mod space;
 pub mod stage;

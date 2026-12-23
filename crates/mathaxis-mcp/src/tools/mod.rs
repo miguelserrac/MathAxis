@@ -179,7 +179,7 @@ fn utc() -> String {
     format!("{:02}:{:02}:{:02}", s / 3600 % 24, s / 60 % 60, s % 60)
 }
 
-/// Número o expresión, como `2`, `"pi/2"` o `"inf"`.
+/// Number or expression, such as `2`, `"pi/2"` or `"inf"`.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub(crate) enum Scalar {

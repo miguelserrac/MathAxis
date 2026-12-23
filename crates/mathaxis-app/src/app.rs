@@ -11,6 +11,7 @@ use crate::{
     palette::PaletteState,
     recovery::Recovery,
     remote::Look,
+    revive::{Health, Slot},
     settings::Settings,
     tools,
     viewer::Viewer,
@@ -92,11 +93,13 @@ pub enum InspectorTab {
 }
 
 /// Opciones de arranque.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Start {
     pub open: Option<PathBuf>,
     /// Pruebas de interfaz: sin servidor ni recuperación.
     pub quiet: bool,
+    /// Trabajo de una ventana que perdió el dispositivo gráfico.
+    pub heir: Slot,
 }
 
 pub struct App {
@@ -138,7 +141,7 @@ pub struct App {
     pub icon: egui::TextureHandle,
     pub frame_ms: f32,
     pub memory: (Instant, usize),
-    recovery: Option<Recovery>,
+    pub recovery: Option<Recovery>,
     /// Acciones del menú Editar que se entregan al campo que tiene el cursor.
     pub inject: Vec<egui::Event>,
     /// Momento del último cambio de texto, para agrupar los de deshacer.
@@ -146,6 +149,11 @@ pub struct App {
     /// Filas dibujables del fotograma anterior.
     drawables: usize,
     quitting: bool,
+    /// Título que ya tiene la ventana.
+    shown_title: String,
+    pub health: Arc<Health>,
+    pub heir: Slot,
+    pub reviving: bool,
     /// Pruebas de interfaz: los ajustes no se leen ni se guardan.
     quiet: bool,
     /// Respuesta de las pruebas al próximo diálogo de archivos.
@@ -193,7 +201,7 @@ impl App {
         let mut app = Self {
             hub: Arc::new(Hub::new(repaint.clone())),
             doc: Arc::default(),
-            engine: Engine::new(repaint, start.quiet),
+            engine: Engine::new(repaint, false),
             renderer: Renderer::new(&gpu.device, &gpu.queue, move || r()),
             backend: backend.into(),
             saved_settings: settings.clone(),
@@ -225,6 +233,10 @@ impl App {
             typed: None,
             drawables: 0,
             quitting: false,
+            shown_title: String::new(),
+            health: Health::watch(&gpu.device, &ctx),
+            heir: start.heir.clone(),
+            reviving: false,
             quiet: start.quiet,
             chosen: None,
             look: Arc::new(Mutex::new(Look {
@@ -240,15 +252,27 @@ impl App {
         };
         app.apply_theme();
         app.ctx.set_zoom_factor(app.settings.scale);
-        app.hub.session.lock().open(new_document(), None);
+        let heir = start.heir.lock().take();
+        let revived = heir.is_some();
+        if let Some(h) = heir {
+            *app.hub.session.lock() = h.session;
+            *app.hub.log.lock() = h.log;
+            app.recovery = h.recovery;
+            let text = app.t(S::WindowRestored).to_owned();
+            app.push_notice(text, false, false);
+        } else {
+            app.hub.session.lock().open(new_document(), None);
+        }
         if !start.quiet {
-            app.recovery = Recovery::start();
+            if !revived {
+                app.recovery = Recovery::start();
+            }
             if let Some(f) = app.recovery.as_mut().and_then(Recovery::take_lost) {
                 app.dialog = Some(Dialog::Recover(f));
             }
             app.restart_server();
         }
-        if let Some(p) = &start.open {
+        if let Some(p) = start.open.as_ref().filter(|_| !revived) {
             app.open_path(p);
         }
         app.refresh();
@@ -1235,6 +1259,7 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.engine.begin_frame();
         let ctx = self.ctx.clone();
         let dt = ctx.input(|i| i.unstable_dt);
         if dt < 0.25 {
@@ -1283,6 +1308,11 @@ impl App {
         }
         if self.memory.0.elapsed() > Duration::from_secs(1) || self.memory.1 == 0 {
             let used = memory_stats::memory_stats().map_or(0, |m| m.physical_mem);
+            // En reposo no se redibuja: se vuelve a mirar hasta que se estabiliza,
+            // para no dejar a la vista una cifra antigua.
+            if used.abs_diff(self.memory.1) > 2 << 20 {
+                ctx.request_repaint_after(Duration::from_millis(1500));
+            }
             self.memory = (Instant::now(), used);
         }
         if self.settings != self.saved_settings && !self.quiet {
@@ -1301,8 +1331,10 @@ impl App {
             }
         }
         let title = self.title();
-        if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
-            ctx.send_viewport_cmd(ViewportCommand::Title(title));
+        // Enviar una orden pide otro fotograma: solo cuando cambia.
+        if title != self.shown_title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.shown_title = title;
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.is_dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1399,6 +1431,9 @@ pub fn file_name(name: &str) -> String {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        if self.check_device() {
+            return;
+        }
         self.tick();
         self.panels(ui);
         self.show_dialogs();

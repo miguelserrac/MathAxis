@@ -156,6 +156,8 @@ fn everything_is_exported() {
         if let Some(Dialog::Mesh(d)) = &mut w.app().dialog {
             d.options.solid = solid;
             d.options.cells = 32;
+            // Lo que hubiera era con las opciones de partida.
+            d.done = None;
         }
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
@@ -171,6 +173,8 @@ fn everything_is_exported() {
             assert!(std::time::Instant::now() < end);
         }
         let file = dir.path().join(name);
+        // El diálogo cambia de alto al llegar la malla.
+        w.settle();
         w.choose(&file, |w| {
             w.0.get_by_label("Elegir destino").click();
             w.0.step();

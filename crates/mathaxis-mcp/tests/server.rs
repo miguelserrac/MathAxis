@@ -137,6 +137,10 @@ fn handshake_and_catalog() {
     assert_eq!(tools.len(), 28);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
+    // Los clientes leen los esquemas en inglés.
+    let spanish = |c: char| "áéíóúñÁÉÍÓÚÑ¿¡".contains(c);
+    let text = v["result"].to_string().replace("Poincaré", "");
+    assert!(!text.contains(spanish), "{text}");
     let v = r.rpc("tools/call", json!({ "name": "nope", "arguments": {} }));
     assert!(v["error"]["message"].as_str().unwrap().contains("nope"));
     assert_ne!(r.post("{", &[]).0, 200);

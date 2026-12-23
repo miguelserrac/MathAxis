@@ -15,6 +15,27 @@ use mathaxis_core::{
 };
 use std::time::Duration;
 
+/// En reposo no se dibuja: ni la ventana vacía ni un ejemplo ya calculado.
+#[test]
+fn nothing_is_redrawn_at_rest() {
+    let mut w = Window::open([1280.0, 720.0]);
+    for example in [None, Some("silla-de-montar"), Some("atractor-de-lorenz")] {
+        if let Some(e) = example {
+            w.exec(Cmd::Example(e));
+        }
+        w.app().notices.clear();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        w.settle();
+        w.settle();
+        let wait = w.0.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(
+            wait > std::time::Duration::from_millis(500),
+            "{example:?}: {wait:?} {:?}",
+            w.0.ctx.repaint_causes()
+        );
+    }
+}
+
 #[test]
 fn every_example_opens_in_both_themes_and_sizes() {
     let mut w = Window::open([1440.0, 900.0]);

@@ -113,7 +113,7 @@ impl Engine {
         }
     }
 
-    /// Pone al día el modelo. Se llama al empezar cada fotograma.
+    /// Pone al día el modelo. Se puede llamar varias veces por fotograma.
     pub fn update(&mut self, doc: &Document) {
         let text = key(|k| {
             for r in &doc.expressions {
@@ -154,6 +154,15 @@ impl Engine {
                     .collect(),
             );
         }
+        let live: HashSet<&str> = doc.expressions.iter().map(|r| r.id.as_str()).collect();
+        self.converted
+            .retain(|k, _| live.contains(k.split('|').next().unwrap_or("")));
+        self.flows.retain(|k, _| live.contains(k.as_str()));
+    }
+
+    /// Empieza un fotograma: olvida los cálculos que nadie pidió en el anterior.
+    /// Una segunda llamada en el mismo fotograma cancelaría los que están en curso.
+    pub fn begin_frame(&mut self) {
         // Tiempo que un fotograma puede esperar a los cálculos rápidos.
         self.patience = Duration::from_millis(9);
         self.flats.sweep();
@@ -164,10 +173,6 @@ impl Engine {
         self.traces.sweep();
         self.runs.sweep();
         self.features.sweep();
-        let live: HashSet<&str> = doc.expressions.iter().map(|r| r.id.as_str()).collect();
-        self.converted
-            .retain(|k, _| live.contains(k.split('|').next().unwrap_or("")));
-        self.flows.retain(|k, _| live.contains(k.as_str()));
     }
 
     pub fn is_sync(&self) -> bool {

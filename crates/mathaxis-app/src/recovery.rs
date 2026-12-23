@@ -96,6 +96,13 @@ impl Recovery {
         None
     }
 
+    /// Guarda ya la copia, para ofrecerla en el próximo arranque.
+    pub fn keep(&mut self, doc: &Document) {
+        // Si tampoco se puede escribir no queda nada más que hacer.
+        let _ = project::save(&self.file, doc);
+        self.lock = None;
+    }
+
     /// El trabajo está a salvo: la copia sobra.
     pub fn clear(&mut self) {
         self.saved = None;

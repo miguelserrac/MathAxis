@@ -9,6 +9,7 @@ use mathaxis_app::{
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 fn options(gpu: GpuChoice) -> eframe::NativeOptions {
@@ -43,6 +44,42 @@ fn options(gpu: GpuChoice) -> eframe::NativeOptions {
     }
 }
 
+/// Abre la ventana y la vuelve a crear si falla o si se pierde el dispositivo
+/// gráfico.
+fn run(start: &Start) -> Result<(), String> {
+    let mut failures = 0;
+    loop {
+        let opened = Instant::now();
+        let s = start.clone();
+        let window = std::panic::AssertUnwindSafe(|| {
+            eframe::run_native(
+                "MathAxis",
+                options(Settings::load().gpu),
+                Box::new(|cc| Ok(Box::new(App::new(cc, s)?))),
+            )
+            .map_err(|e| e.to_string())
+        });
+        let end = std::panic::catch_unwind(window);
+        if start.heir.lock().is_none() {
+            return end.unwrap_or_else(|_| Err("Error interno / Internal error".into()));
+        }
+        // Si se pierde una y otra vez no tiene sentido insistir.
+        failures = if opened.elapsed() < Duration::from_secs(20) {
+            failures + 1
+        } else {
+            1
+        };
+        if failures > 3 {
+            let lost = start.heir.lock().take();
+            // La copia de recuperación se ofrece en el próximo arranque.
+            if let Some(mut r) = lost.and_then(|h| h.recovery.map(|r| (r, h.session))) {
+                r.0.keep(r.1.doc());
+            }
+            return Err("La ventana falla una y otra vez / The window keeps failing".into());
+        }
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "--captura") {
@@ -58,14 +95,9 @@ fn main() {
     }
     let start = Start {
         open: args.first().map(PathBuf::from),
-        quiet: false,
+        ..Default::default()
     };
-    let result = eframe::run_native(
-        "MathAxis",
-        options(Settings::load().gpu),
-        Box::new(|cc| Ok(Box::new(App::new(cc, start)?))),
-    );
-    if let Err(e) = result {
+    if let Err(e) = run(&start) {
         // Sin consola en Windows: el error debe verse en una ventana.
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)

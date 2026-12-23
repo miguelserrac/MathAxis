@@ -14,6 +14,10 @@ use std::{
 /// Aviso de que ha terminado un cálculo: pide redibujar.
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
+/// Lo que se deja terminar a un cálculo ya anticuado. Al arrastrar un slider la
+/// clave cambia en cada fotograma: sin este margen nunca acabaría ninguno.
+const GRACE: Duration = Duration::from_millis(300);
+
 struct Running<T> {
     key: u64,
     ctl: Control,
@@ -82,7 +86,10 @@ impl<T: Send + 'static> Jobs<T> {
             }
             return e.shown.as_ref().map(|s| s.1.clone());
         }
-        if e.running.as_ref().is_some_and(|r| r.key == key) {
+        if e.running
+            .as_ref()
+            .is_some_and(|r| r.key == key || r.since.elapsed() < GRACE)
+        {
             return e.shown.as_ref().map(|s| s.1.clone());
         }
         if let Some(r) = e.running.take() {
@@ -188,5 +195,52 @@ impl Key {
         // Escribir en un resumen no puede fallar.
         let _ = std::fmt::Write::write_fmt(&mut W(&mut self.0), format_args!("{x:?}"));
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn jobs() -> Jobs<u64> {
+        Jobs::new(Arc::new(|| {}), false)
+    }
+
+    /// Un cálculo que tarda varios fotogramas.
+    fn ask(j: &mut Jobs<u64>, key: u64) -> Option<u64> {
+        j.sweep();
+        let mut patience = Duration::ZERO;
+        let v = j.get("a", key, &mut patience, move |ctl| {
+            std::thread::sleep(Duration::from_millis(60));
+            if ctl.is_cancelled() {
+                0
+            } else {
+                key
+            }
+        });
+        std::thread::sleep(Duration::from_millis(5));
+        v.map(|v| *v)
+    }
+
+    #[test]
+    fn a_slow_job_survives_the_frames_it_takes() {
+        let mut j = jobs();
+        assert!((0..200).any(|_| ask(&mut j, 7) == Some(7)));
+    }
+
+    #[test]
+    fn a_value_that_never_stops_still_gives_results() {
+        let mut j = jobs();
+        assert!((1..200).any(|k| ask(&mut j, k).is_some_and(|v| v > 0)));
+    }
+
+    #[test]
+    fn what_nobody_asks_for_is_cancelled() {
+        let mut j = jobs();
+        ask(&mut j, 1);
+        let ctl = j.map["a"].running.as_ref().unwrap().ctl.clone();
+        j.sweep();
+        j.sweep();
+        assert!(ctl.is_cancelled() && j.busy() == 0);
     }
 }

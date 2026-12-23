@@ -29,6 +29,7 @@ impl Window {
                 let start = Start {
                     open: None,
                     quiet: true,
+                    ..Default::default()
                 };
                 App::new(cc, start).expect("adaptador gráfico")
             });
@@ -60,11 +61,12 @@ impl Window {
 
     /// Contesta al próximo diálogo de archivos con esta ruta y espera al aviso.
     pub fn choose(&mut self, p: &Path, act: impl FnOnce(&mut Window)) -> String {
-        let known = self.app().notices.len();
+        // Los avisos caducan: se busca uno posterior, no uno más.
+        let since = Instant::now();
         self.app().chosen = Some(p.to_owned());
         act(self);
         let end = Instant::now() + Duration::from_secs(20);
-        while self.app().notices.len() == known && Instant::now() < end {
+        while self.app().notices.last().is_none_or(|n| n.at < since) && Instant::now() < end {
             self.0.step();
             std::thread::sleep(Duration::from_millis(5));
         }
