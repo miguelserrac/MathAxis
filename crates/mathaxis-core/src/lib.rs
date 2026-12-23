@@ -11,6 +11,7 @@ pub mod matrix;
 pub mod model;
 pub mod num;
 pub mod parser;
+pub mod poly;
 pub mod presets;
 pub mod print;
 pub mod program;
@@ -19,6 +20,7 @@ pub mod scalar;
 pub mod simplify;
 pub mod strings;
 pub mod table;
+pub mod zeros;
 
 pub use document::{Command, Document, Session};
 pub use expr::Expr;

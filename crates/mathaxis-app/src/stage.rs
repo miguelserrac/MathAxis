@@ -6,7 +6,9 @@ use crate::{
     plane::{self, Map},
     theme::{self, Tokens},
 };
-use egui::{pos2, vec2, Align2, Color32, FontId, Painter, Rect, Stroke, StrokeKind, TextureId};
+use egui::{
+    pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2,
+};
 use mathaxis_core::document::{Document, ViewMode};
 use mathaxis_render::{Eye, Quality, Renderer};
 
@@ -32,9 +34,19 @@ pub fn split(rect: Rect, mode: ViewMode) -> (Option<Rect>, Option<Rect>) {
     }
 }
 
-/// Dibuja el plano completo.
-/// Leyenda de las series, en la esquina superior izquierda.
-fn legend(p: &Painter, rect: Rect, doc: &Document, e: &Engine, t: &Tokens) {
+/// Zona de la esquina superior derecha que ocupan los controles del visor.
+pub const CONTROLS: Vec2 = vec2(212.0, 40.0);
+
+/// Leyenda de las series, en la esquina con menos dibujo debajo.
+fn legend(
+    p: &Painter,
+    rect: Rect,
+    doc: &Document,
+    e: &Engine,
+    t: &Tokens,
+    reserve: Vec2,
+    drawn: &[Pos2],
+) {
     let items: Vec<_> = e
         .legend(doc)
         .into_iter()
@@ -48,7 +60,23 @@ fn legend(p: &Painter, rect: Rect, doc: &Document, e: &Engine, t: &Tokens) {
         return;
     };
     let size = vec2(w + 42.0, 18.0 * items.len() as f32 + 10.0);
-    let b = Rect::from_min_size(rect.min + vec2(12.0, 12.0), size);
+    let r = rect.shrink(12.0);
+    let low = r.bottom() - size.y - if reserve == Vec2::ZERO { 0.0 } else { 44.0 };
+    let right = r.right() - size.x;
+    let corners = [
+        r.min,
+        pos2(right, r.top() + reserve.y),
+        pos2(r.left(), low),
+        pos2(right, low),
+    ];
+    let b = corners
+        .map(|c| Rect::from_min_size(c, size))
+        .into_iter()
+        .min_by_key(|b| {
+            let b = b.expand(4.0);
+            drawn.iter().filter(|q| b.contains(**q)).count()
+        })
+        .unwrap_or(rect);
     p.rect(
         b,
         theme::RADIUS,
@@ -71,6 +99,7 @@ pub fn paint_plane(
     e: &mut Engine,
     t: &Tokens,
     background: bool,
+    reserve: Vec2,
 ) -> Map {
     let m = Map::new(rect, &doc.view.plane);
     let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
@@ -86,17 +115,26 @@ pub fn paint_plane(
         doc.view.axes,
         t,
         [&names[0], &names[1]],
+        reserve,
     );
+    let mut drawn: Vec<Pos2> = Vec::new();
     let w = m.window(f64::from(p.pixels_per_point()));
+    let series = !e.legend(doc).is_empty();
     for (i, list) in e.plane(doc, &w) {
         let r = &doc.expressions[i];
+        for k in list.iter().filter(|_| series) {
+            if let crate::pieces::Prim::Line(l) = &k.prim {
+                let step = (l.len() / 2000).max(1);
+                drawn.extend(l.iter().step_by(step).map(|q| m.to_screen([q[0], q[1]])));
+            }
+        }
         plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
     }
     for (i, list) in e.plane_flows(doc) {
         let r = &doc.expressions[i];
         plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
     }
-    legend(&p, rect, doc, e, t);
+    legend(&p, rect, doc, e, t, reserve, &drawn);
     for q in doc.view.pins.iter().filter(|q| q.flat) {
         pin(
             &p,
@@ -196,7 +234,7 @@ pub fn paint_space(
         }
         p.galley(r.min, gal, g.color);
     }
-    legend(&p, rect, doc, e, t);
+    legend(&p, rect, doc, e, t, Vec2::ZERO, &[]);
     for q in doc.view.pins.iter().filter(|q| !q.flat) {
         if let Some(a) = at(q.at) {
             pin(&p, a, &coords_text(q.at, doc.view.coords), t);

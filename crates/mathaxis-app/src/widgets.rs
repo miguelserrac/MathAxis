@@ -347,9 +347,16 @@ pub fn field<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let t = Tokens::of(ui);
     ui.horizontal(|ui| {
         let w = ui.available_width();
-        let label_w = (w * 0.4).min(118.0);
+        // Un rótulo largo ocupa lo que necesita, hasta algo más de la mitad.
+        let font = FontId::proportional(12.5);
+        let full = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), t.text2)
+            .size()
+            .x;
+        let label_w = (w * 0.4).min(118.0).max((full + 6.0).min(w * 0.58));
         let (rect, r) = ui.allocate_exact_size(vec2(label_w, 24.0), Sense::hover());
-        let g = elide(ui, label, FontId::proportional(12.5), t.text2, label_w);
+        let g = elide(ui, label, font, t.text2, label_w);
         ui.painter().galley(
             pos2(rect.left(), rect.center().y - g.size().y / 2.0),
             g,

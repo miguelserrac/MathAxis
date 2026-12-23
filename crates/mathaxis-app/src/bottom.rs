@@ -116,9 +116,20 @@ pub fn row_table(
             let p = mathaxis_geometry::surface::SurfaceProgram::new(&s).ok()?;
             let val = |n: &str| v.get(n).copied();
             let d = p.domain(&doc.view.bounds, &val).ok()?;
-            let m = mathaxis_geometry::mesh::grid(&p.prog.bind(&val), d, 40, 40);
+            const N: usize = 40;
+            let b = p.prog.bind(&val);
+            let mut ev = b.evaluator();
+            let mut out = vec![0.0; b.prog.outs.len()];
             let mut t = Table::new(source, &["x", "y", "z"]);
-            t.rows = m.points.iter().map(|p| p.to_vec()).collect();
+            let at = |r: [f64; 2], k: usize| r[0] + (r[1] - r[0]) * k as f64 / N as f64;
+            for j in 0..=N {
+                for i in 0..=N {
+                    ev.eval(&[at(d[0], i), at(d[1], j)], &mut out);
+                    if out[..3].iter().all(|x| x.is_finite()) {
+                        t.rows.push(out[..3].to_vec());
+                    }
+                }
+            }
             Some(t)
         }
         Kind::Matrix(m) => {

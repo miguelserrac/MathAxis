@@ -82,7 +82,7 @@ pub fn shoot(
                 p.rect_filled(rect, 0, t.border);
             }
             if let Some(r) = flat {
-                stage::paint_plane(&p, r, doc, &mut engine, &t, bg);
+                stage::paint_plane(&p, r, doc, &mut engine, &t, bg, egui::Vec2::ZERO);
             }
             if let Some(r) = solid {
                 let mut register = |s: &Renderer, _: bool| {

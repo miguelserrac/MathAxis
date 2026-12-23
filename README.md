@@ -129,8 +129,10 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 ### Límites conocidos
 
-- Las superficies implícitas que tocan el cero sin cambiar de signo, como
-  `(x^2 + y^2 + z^2 - 1)^2 = 0`, no se dibujan.
+- Las curvas y superficies implícitas que tocan el cero sin cambiar de signo se
+  dibujan cuando la causa se reconoce en la fórmula: potencias pares, valores
+  absolutos, cuadrados perfectos aunque estén desarrollados y `sin u = ±1` o
+  `cos u = ±1`. En otros casos hay que reescribir la ecuación.
 - No hay integrador implícito: los sistemas muy rígidos se avisan, pero pueden
   necesitar tolerancias mayores o un intervalo más corto.
 - La GPU calcula en precisión simple; con un zoom muy profundo en 3D se nota.

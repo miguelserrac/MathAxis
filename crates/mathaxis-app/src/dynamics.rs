@@ -228,8 +228,8 @@ impl<T: Default> First<T> for Vec<T> {
     }
 }
 
-/// Barras y masas de un péndulo en el instante dado, en metros.
-pub fn mechanism(kind: Mechanism, s: &[f64], v: &Values) -> Vec<Piece> {
+/// Longitudes de las barras de un mecanismo, desde el pivote.
+fn rods(kind: Mechanism, v: &Values) -> Vec<f64> {
     let len = |names: &[&str]| {
         names
             .iter()
@@ -238,23 +238,41 @@ pub fn mechanism(kind: Mechanism, s: &[f64], v: &Values) -> Vec<Piece> {
             .filter(|x| *x > 0.0)
             .unwrap_or(1.0)
     };
-    let (mut at, mut rods) = ([0.0; 3], Vec::new());
+    match kind {
+        Mechanism::None => Vec::new(),
+        Mechanism::Pendulum => vec![len(&["L", "l"])],
+        Mechanism::DoublePendulum => vec![
+            len(&["L_1", "L1", "l_1", "L"]),
+            len(&["L_2", "L2", "l_2", "L"]),
+        ],
+    }
+}
+
+/// Distancia máxima al pivote: lo que hay que ver siempre.
+pub fn reach(kind: Mechanism, v: &Values) -> f64 {
+    rods(kind, v).iter().sum()
+}
+
+/// Barras y masas de un péndulo en el instante dado, en metros.
+pub fn mechanism(kind: Mechanism, s: &[f64], v: &Values) -> Vec<Piece> {
+    let len = rods(kind, v);
+    let (mut at, mut bars) = ([0.0; 3], Vec::new());
     let mut add = |l: f64, a: f64| {
         let b = [at[0] + l * a.sin(), at[1] - l * a.cos(), 0.0];
-        rods.push((at, b));
+        bars.push((at, b));
         at = b;
     };
     match kind {
         Mechanism::None => return Vec::new(),
-        Mechanism::Pendulum if !s.is_empty() => add(len(&["L", "l"]), s[0]),
+        Mechanism::Pendulum if !s.is_empty() => add(len[0], s[0]),
         Mechanism::DoublePendulum if s.len() >= 4 => {
-            add(len(&["L_1", "L1", "l_1", "L"]), s[0]);
-            add(len(&["L_2", "L2", "l_2", "L"]), s[2]);
+            add(len[0], s[0]);
+            add(len[1], s[2]);
         }
         _ => return Vec::new(),
     }
     let mut out = vec![Piece::new(Prim::Point([0.0; 3])).tone(Tone::Muted)];
-    for (a, b) in rods {
+    for (a, b) in bars {
         out.push(
             Piece::new(Prim::Line(vec![a, b]))
                 .tone(Tone::Muted)

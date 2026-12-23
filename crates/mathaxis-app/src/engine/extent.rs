@@ -57,8 +57,29 @@ impl Engine {
                 stretch: (y[1] - y[0]) / (width * size[1] / size[0]),
             });
         }
+        // Un mecanismo necesita ver el pivote y todo su alcance; una telaraña, el
+        // cuadrado que recorre la órbita y no la función, que puede ser enorme.
+        let mut fixed = None;
+        if let Some((i, src)) = system.and_then(|i| Some((i, self.source(i)?))) {
+            let sim = doc.simulation(&src.key());
+            if sim.view == SimView::Trajectory {
+                let r = dynamics::reach(sim.mechanism, &self.values);
+                if r > 0.0 {
+                    fixed = Some((i, [[-r, r]; 2]));
+                } else if src.is_map() {
+                    let s = self.solution(&src.key())?.clone();
+                    let mut o = s.as_ref().as_ref().ok()?.orbit.clone();
+                    let r = pad(robust(&mut o, 0.0)?, 0.15, 1.0);
+                    fixed = Some((i, [r, r]));
+                }
+            }
+        }
         let list = self.plane(doc, w);
         for (i, pieces) in &list {
+            if let Some((_, r)) = fixed.filter(|f| f.0 == *i) {
+                box2 = [join(box2[0], Some(r[0])), join(box2[1], Some(r[1]))];
+                continue;
+            }
             match self.model.rows[*i].kind {
                 // Las curvas de nivel llenan el plano: se muestra la caja.
                 Kind::Surface(_) => {

@@ -130,6 +130,33 @@ fn implicit_curves_are_closed_and_exact() {
     );
 }
 
+/// Estas tocan el cero sin cambiar de signo.
+#[test]
+fn implicits_of_even_multiplicity_are_found() {
+    let b = [[-5.0, 5.0]; 3];
+    for s in [
+        "(x^2+y^2+z^2-4)^2 = 0",
+        "abs(x^2+y^2+z^2-4) = 0",
+        "x^4+y^4+z^4+2x^2y^2+2y^2z^2+2x^2z^2-8x^2-8y^2-8z^2+16 = 0",
+    ] {
+        check(
+            &mesh::implicit(&implicit(s, 3).bind(&none), &b, 64, false),
+            32.0 * PI / 3.0,
+            0.01,
+            s,
+        );
+    }
+    let lat = Lattice::new([-5.0, 5.0], [-5.0, 5.0], 1000.0, 6.0);
+    for (s, n) in [
+        ("(x^2+y^2-4)^2 = 0", 1),
+        ("cos(x) = 1", 1),
+        ("sin(y) = -1", 2),
+    ] {
+        let c = implicit2::contours(&implicit(s, 2).bind(&none), &lat, &[0.0]);
+        assert_eq!(c[0].len(), n, "{s}");
+    }
+}
+
 #[test]
 fn regions_have_the_right_area() {
     let lat = Lattice::new([-5.0, 5.0], [-5.0, 5.0], 1000.0, 3.0);

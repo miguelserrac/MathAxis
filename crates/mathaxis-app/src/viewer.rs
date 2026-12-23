@@ -149,7 +149,8 @@ impl App {
         let m = Map::new(rect, &self.doc.view.plane);
         self.plane_input(ui, &r, &m);
         let doc = self.doc.clone();
-        let m = stage::paint_plane(ui.painter(), rect, &doc, &mut self.engine, t, true);
+        let bar = stage::CONTROLS;
+        let m = stage::paint_plane(ui.painter(), rect, &doc, &mut self.engine, t, true, bar);
         let w = m.window(f64::from(ui.pixels_per_point()));
         self.viewer.window = Some(w);
         let p = ui.painter().with_clip_rect(rect);

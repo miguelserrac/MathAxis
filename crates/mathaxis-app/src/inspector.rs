@@ -90,15 +90,47 @@ fn complex((re, im): (f64, f64)) -> String {
     if im.abs() <= 1e-12 * re.abs().max(1e-300) || im == 0.0 {
         s(re)
     } else if re.abs() <= 1e-12 * im.abs() {
-        format!("{}i", s(im))
+        format!("{}{}", if im < 0.0 { "−" } else { "" }, imaginary(im))
     } else {
-        format!(
-            "{} {} {}i",
-            s(re),
-            if im < 0.0 { "−" } else { "+" },
-            s(im.abs())
-        )
+        let sign = if im < 0.0 { "−" } else { "+" };
+        format!("{} {sign} {}", s(re), imaginary(im))
     }
+}
+
+/// Módulo de la parte imaginaria seguido de `i`; el uno no se escribe.
+fn imaginary(im: f64) -> String {
+    let s = fmt_sig(im.abs(), 4);
+    if s == "1" {
+        "i".into()
+    } else {
+        format!("{s}i")
+    }
+}
+
+/// Lista de autovalores; una pareja conjugada se escribe `a ± bi`.
+pub fn eigenvalues(v: &[(f64, f64)]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut k = 0;
+    while k < v.len() {
+        let (re, im) = v[k];
+        let pair = v.get(k + 1).is_some_and(|w| {
+            let e = 1e-9 * (re.abs() + im.abs());
+            im != 0.0 && (w.0 - re).abs() <= e && (w.1 + im).abs() <= e
+        });
+        if pair {
+            let i = imaginary(im);
+            out.push(if re.abs() <= 1e-12 * im.abs() {
+                format!("±{i}")
+            } else {
+                format!("{} ± {i}", fmt_sig(re, 4))
+            });
+            k += 2;
+        } else {
+            out.push(complex((re, im)));
+            k += 1;
+        }
+    }
+    out.join(",  ")
 }
 
 /// Control numérico a todo el ancho.
@@ -939,8 +971,7 @@ impl App {
                     .collect::<Vec<_>>()
                     .join(", ");
             let name = self.t(stability_name(e.stability));
-            let values: Vec<String> = e.eigenvalues.iter().map(|v| complex(*v)).collect();
-            let values = values.join(",  ");
+            let values = eigenvalues(&e.eigenvalues);
             card(ui, |ui| {
                 ui.label(RichText::new(name).font(theme::strong(12.0)));
                 widgets::kv(ui, self.t(S::Point), &format!("({at})"));

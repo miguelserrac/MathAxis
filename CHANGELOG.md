@@ -3,6 +3,21 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+### Corregido
+
+- Las implícitas que tocan el cero sin cambiar de signo, como
+  `(x^2 + y^2 + z^2 - 1)^2 = 0`, `abs(x - y) = 0` o `cos(x) = 1`, se dibujan.
+- El encuadre de los péndulos y de los diagramas de telaraña ya no salta con la
+  animación ni corta el movimiento.
+- Los autovalores conjugados se escriben como `a ± bi`, sin `1i` ni signos dobles.
+- La tabla de una superficie sigue el orden de la rejilla.
+- Los controles del visor ya no tapan el nombre del eje ni la leyenda, que busca
+  la esquina con menos curvas.
+- Las etiquetas del inspector no se recortan y las fórmulas largas indican que
+  continúan.
+
 ## [0.1.0] - 2026-12-23
 
 ### Añadido

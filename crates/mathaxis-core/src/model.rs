@@ -10,6 +10,7 @@ use crate::{
     parser::{literal, parse_row, scan, ParseCtx, Range, RowAst},
     simplify::{canonical, simplify, tidy_expr},
     strings::{Msg, S},
+    zeros::zero_form,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -1154,7 +1155,7 @@ impl Classifier<'_> {
             }
             return Ok(Kind::Implicit {
                 dim: if dim3 { 3 } else { 2 },
-                f,
+                f: zero_form(&f),
                 only,
             });
         }
@@ -1162,6 +1163,7 @@ impl Classifier<'_> {
             return Err(S::NoCoordinates.into());
         }
         let dim = if f.has_var("z") { 3 } else { 2 };
+        let f = zero_form(&f);
         Ok(Kind::Implicit { dim, f, only })
     }
 

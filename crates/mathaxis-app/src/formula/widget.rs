@@ -441,6 +441,7 @@ impl Field<'_> {
             );
         } else if !s.editor.is_empty() {
             paint(&p, &l, o, t.text);
+            crate::list::fade_edge(ui, space, l.width + 4.0 - s.scroll - space.width());
         }
         if let Some(e) = self.error {
             if !s.editor.is_empty() {

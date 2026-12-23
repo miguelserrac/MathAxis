@@ -136,7 +136,13 @@ pub fn grid(
     show_axes: bool,
     t: &Tokens,
     names: [&str; 2],
+    reserve: Vec2,
 ) {
+    // Los controles de la esquina superior derecha tapan esta zona.
+    let bar = Rect::from_min_max(
+        pos2(m.rect.right() - reserve.x, m.rect.top()),
+        pos2(m.rect.right(), m.rect.top() + reserve.y),
+    );
     let [x, y] = m.range();
     let minor = t.border.gamma_multiply(0.55);
     let major = t.border;
@@ -233,7 +239,8 @@ pub fn grid(
     }
     for v in ticks::multiples(y[0], y[1], step[1]) {
         let q = m.to_screen([0.0, v]).y;
-        if v == 0.0 || q < m.rect.top() + 22.0 || q > m.rect.bottom() - 10.0 {
+        let hidden = bar.expand(4.0).contains(pos2(tx - 12.0, q));
+        if v == 0.0 || hidden || q < m.rect.top() + 22.0 || q > m.rect.bottom() - 10.0 {
             continue;
         }
         text(
@@ -264,11 +271,12 @@ pub fn grid(
         Align2::RIGHT_BOTTOM,
         names[0],
     );
-    name(
-        pos2(tx + 8.0, m.rect.top() + 4.0),
-        Align2::LEFT_TOP,
-        names[1],
-    );
+    let top = if tx + 28.0 > bar.left() {
+        bar.bottom()
+    } else {
+        m.rect.top()
+    };
+    name(pos2(tx + 8.0, top + 4.0), Align2::LEFT_TOP, names[1]);
 }
 
 /// Polilínea con el estilo pedido. Las muy largas se simplifican a la pantalla.

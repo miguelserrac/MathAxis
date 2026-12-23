@@ -125,7 +125,8 @@ pub fn show_line(ui: &mut Ui, id: Id, l: &ShownLine) -> egui::Response {
     let out = ScrollArea::horizontal()
         .id_salt(id)
         .auto_shrink([false, true])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .scroll_source(egui::scroll_area::ScrollSource::ALL)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -150,8 +151,27 @@ pub fn show_line(ui: &mut Ui, id: Id, l: &ShownLine) -> egui::Response {
                 }
             });
         });
+    let rest = out.content_size.x - out.state.clamped_offset().x - out.inner_rect.width();
+    fade_edge(ui, out.inner_rect, rest);
     let r = ui.interact(out.inner_rect, id.with("line"), Sense::click());
     r.on_hover_text(&l.text)
+}
+
+/// Difumina el borde derecho cuando `rest` puntos quedan ocultos.
+pub fn fade_edge(ui: &Ui, r: Rect, rest: f32) {
+    if rest <= 1.0 {
+        return;
+    }
+    let c = ui.visuals().panel_fill;
+    let x = r.right() - 26.0;
+    let mut m = egui::Mesh::default();
+    for (x, c) in [(x, Color32::TRANSPARENT), (r.right(), c)] {
+        m.colored_vertex(pos2(x, r.top()), c);
+        m.colored_vertex(pos2(x, r.bottom()), c);
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 2, 3);
+    ui.painter().add(m);
 }
 
 /// Nombre de un símbolo en la fuente matemática.
