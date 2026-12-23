@@ -223,3 +223,21 @@ fn fitting_implicit_curves() {
     let b = width(c.call("set_view", json!({ "fit": true })));
     assert!(b < 1.3 * a, "{a} {b}");
 }
+
+/// La segunda ventana dice por qué no puede atender a clientes.
+#[test]
+fn a_taken_port_is_explained() {
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    let mut w = Window::open([1280.0, 720.0]);
+    let a = w.app();
+    a.mcp = McpConfig {
+        port,
+        ..Default::default()
+    };
+    a.restart_server();
+    let taken = matches!(&*a.hub.server.lock(), ServerState::PortTaken(p) if *p == port);
+    assert!(taken);
+    w.exec(mathaxis_app::actions::Cmd::Mcp);
+    w.shot("mcp-ocupado");
+}

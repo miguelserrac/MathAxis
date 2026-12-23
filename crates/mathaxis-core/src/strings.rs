@@ -702,6 +702,7 @@ strings! {
     Apply = "Aplicar" | "Apply",
     McpRunning = "Activo en {0}" | "Running at {0}",
     McpFailed = "No se pudo iniciar: {0}" | "Could not start: {0}",
+    McpPortTaken = "El puerto {0} ya está en uso, quizá por otra ventana de MathAxis" | "Port {0} is already in use, maybe by another MathAxis window",
     McpOff = "Desactivado" | "Disabled",
     ThirdParty = "Licencias de terceros" | "Third-party licenses",
     AboutText = "Calculadora gráfica 2D y 3D, cálculo, álgebra lineal y sistemas dinámicos" | "2D and 3D graphing calculator, calculus, linear algebra and dynamic systems",

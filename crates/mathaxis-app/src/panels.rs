@@ -542,6 +542,9 @@ impl App {
             mathaxis_mcp::ServerState::Running(a) => {
                 (t.accent, self.tf(S::McpRunning, &[&a.to_string()]))
             }
+            mathaxis_mcp::ServerState::PortTaken(p) => {
+                (ALERT, self.tf(S::McpPortTaken, &[&p.to_string()]))
+            }
             mathaxis_mcp::ServerState::Failed(e) => (ALERT, self.tf(S::McpFailed, &[&e])),
             mathaxis_mcp::ServerState::Off => (t.muted, self.t(S::McpOff).to_owned()),
         }

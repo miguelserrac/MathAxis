@@ -2,7 +2,7 @@
 
 use crate::{
     host::Host,
-    hub::Hub,
+    hub::{Hub, ServerState},
     tools::{self, Ctx, Effect, Out},
     McpConfig,
 };
@@ -229,11 +229,17 @@ pub struct McpServer {
 
 impl McpServer {
     /// Escucha solo en `127.0.0.1`. El puerto 0 elige uno libre.
-    pub fn start(cfg: &McpConfig, hub: Arc<Hub>, host: Arc<dyn Host>) -> Result<Self, String> {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port))
-            .map_err(|e| format!("127.0.0.1:{}: {e}", cfg.port))?;
-        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    pub fn start(cfg: &McpConfig, hub: Arc<Hub>, host: Arc<dyn Host>) -> Result<Self, ServerState> {
+        let failed = |e: std::io::Error| ServerState::Failed(e.to_string());
+        let listener =
+            std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, cfg.port)).map_err(|e| {
+                match e.kind() {
+                    std::io::ErrorKind::AddrInUse => ServerState::PortTaken(cfg.port),
+                    _ => failed(e),
+                }
+            })?;
+        listener.set_nonblocking(true).map_err(failed)?;
+        let addr = listener.local_addr().map_err(failed)?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .max_blocking_threads(MAX_CALLS)
@@ -242,7 +248,7 @@ impl McpServer {
             .thread_stack_size(8 << 20)
             .enable_all()
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(failed)?;
         let shared = Arc::new(Shared {
             hub,
             host,
@@ -282,7 +288,7 @@ impl McpServer {
                 // No espera a cálculos en curso al cerrar o reiniciar.
                 rt.shutdown_background();
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(failed)?;
         Ok(Self {
             addr,
             stop,

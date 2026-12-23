@@ -28,6 +28,8 @@ pub enum ServerState {
     #[default]
     Off,
     Running(SocketAddr),
+    /// Otro programa, a menudo otra ventana de MathAxis, usa el puerto.
+    PortTaken(u16),
     Failed(String),
 }
 

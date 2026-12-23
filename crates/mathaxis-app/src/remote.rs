@@ -161,7 +161,7 @@ impl App {
                     self.server = Some(s);
                     ServerState::Running(a)
                 }
-                Err(e) => ServerState::Failed(e),
+                Err(e) => e,
             };
         }
         *self.hub.server.lock() = state;
