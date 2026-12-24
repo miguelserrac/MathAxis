@@ -1,6 +1,7 @@
 //! Lectura y escritura de proyectos `.mathaxis`.
 
 use crate::{
+    colormap::Colormap,
     document::{Bounds, Document, RowType, SpaceMode},
     lexer::protect,
     strings::{Msg, S},
@@ -63,6 +64,7 @@ pub fn from_json(s: &str) -> Result<Document, Msg> {
             SpaceMode::Box
         };
         for r in &mut doc.expressions {
+            r.style.colormap = Colormap::Relief;
             if r.kind == RowType::Expression {
                 r.input = protect(&r.input);
             }

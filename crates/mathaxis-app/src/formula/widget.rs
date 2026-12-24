@@ -128,7 +128,7 @@ fn powers_of_ten(s: &str) -> String {
 
 /// Una fracción sola no necesita paréntesis, salvo como base de una potencia o
 /// argumento de una función.
-fn bare_fractions(s: &mut Seq) {
+pub(crate) fn bare_fractions(s: &mut Seq) {
     for i in 0..s.len() {
         for k in 0..s[i].children() {
             bare_fractions(s[i].child_mut(k));

@@ -2,7 +2,8 @@
 //! la ventana, la exportación de imágenes y las capturas sin ventana.
 
 use crate::{
-    engine::{field::Reading, Engine},
+    caption,
+    engine::{field::Reading, section::Slice, Engine},
     plane::{self, Map},
     theme::{self, Tokens},
 };
@@ -150,6 +151,10 @@ pub fn paint_plane(
     if background {
         p.rect_filled(rect, 0, t.canvas);
     }
+    if let Some(s) = &doc.view.section {
+        paint_slice(&p, &m, doc, e, t, reserve, &Slice::of(s));
+        return m;
+    }
     let ctx = p.ctx().clone();
     let images = e.fields(doc, &m, f64::from(p.pixels_per_point()));
     let colored = !images.is_empty();
@@ -181,6 +186,7 @@ pub fn paint_plane(
         reserve,
     );
     let mut drawn: Vec<Pos2> = Vec::new();
+    let mut notes = Vec::new();
     let w = m.window(f64::from(p.pixels_per_point()));
     let series = !e.legend(doc).is_empty();
     for (i, list) in e.plane(doc, &w) {
@@ -192,18 +198,24 @@ pub fn paint_plane(
             }
         }
         plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
+        if !r.style.caption.is_empty() {
+            let whole = crate::pieces::is_finite(&e.model.rows[i].kind, &r.style);
+            notes.extend(caption::spot(&list, whole).map(|s| (i, s)));
+        }
     }
     for (i, list) in e.plane_flows(doc) {
         let r = &doc.expressions[i];
         plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
     }
+    let to = |q: [f64; 3]| Some(m.to_screen([q[0], q[1]]));
+    caption::paint(&p, rect, doc, e, t, &notes, &to);
     if hues {
         let raise = if reserve == Vec2::ZERO { 0.0 } else { 36.0 };
         wheel(&p, rect, raise, t);
     }
     legend(&p, rect, doc, e, t, reserve, &drawn);
     let raise = if reserve == Vec2::ZERO { 0.0 } else { 36.0 };
-    scales(&p, rect, doc, e, t, raise, false);
+    scales(&p, rect, doc, e, t, raise, None);
     for q in doc.view.pins.iter().filter(|q| q.flat) {
         pin(
             &p,
@@ -213,6 +225,50 @@ pub fn paint_plane(
         );
     }
     m
+}
+
+/// El corte de la sección, en las coordenadas de su plano.
+fn paint_slice(
+    p: &Painter,
+    m: &Map,
+    doc: &Document,
+    e: &mut Engine,
+    t: &Tokens,
+    reserve: Vec2,
+    s: &Slice,
+) {
+    let v = &doc.view;
+    let flat = mathaxis_core::document::Coords::Cartesian;
+    plane::grid(p, m, flat, v.grid, v.axes, t, s.names(), reserve);
+    let w = m.window(f64::from(p.pixels_per_point()));
+    for (i, list) in e.slice(doc, s, Some(&w)) {
+        let r = &doc.expressions[i];
+        if let Ok(list) = &*list {
+            plane::pieces(p, m, list, plane::hex(&r.color), &r.style, t);
+        }
+    }
+    slice_tag(p, m.rect, s, t);
+}
+
+/// Rótulo con la ecuación del plano de la sección; devuelve lo que ocupa.
+pub fn slice_tag(p: &Painter, rect: Rect, s: &Slice, t: &Tokens) -> Rect {
+    let font = FontId::new(14.0, theme::math());
+    let g = p.layout_no_wrap(s.equation(), font, t.text);
+    let size = vec2(g.size().x + 26.0, 24.0);
+    // Si no cabe junto a los controles, va debajo.
+    let narrow = size.x + 44.0 > rect.width() - CONTROLS.x;
+    let y = if narrow { CONTROLS.y + 6.0 } else { 10.0 };
+    let b = Rect::from_min_size(rect.min + vec2(10.0, y), size);
+    let line = Stroke::new(1.0, t.border);
+    p.rect(b, theme::RADIUS, t.panel, line, StrokeKind::Inside);
+    let bar = Rect::from_min_size(b.min + vec2(8.0, 6.0), vec2(3.0, 12.0));
+    p.rect_filled(bar, 1, t.accent);
+    p.galley(
+        pos2(b.left() + 17.0, b.center().y - g.size().y / 2.0),
+        g,
+        t.text,
+    );
+    b
 }
 
 /// Par de coordenadas con pocas cifras.
@@ -302,7 +358,7 @@ fn scales(
     e: &mut Engine,
     t: &Tokens,
     raise: f32,
-    solid: bool,
+    solid: Option<&Eye>,
 ) {
     if rect.width() < 260.0 || rect.height() < 220.0 {
         return;
@@ -498,11 +554,13 @@ pub fn paint_space(
         }
         p.galley(r.min, gal, g.color);
     }
+    let to = caption::screen_of(&s.eye, rect, k);
+    caption::paint(&p, rect, doc, e, t, &s.notes, &to);
     if s.eye.open && doc.view.axes {
         compass(&p, rect, &s.eye, raise, t);
     }
     legend(&p, rect, doc, e, t, Vec2::ZERO, &[]);
-    scales(&p, rect, doc, e, t, raise.max(36.0), true);
+    scales(&p, rect, doc, e, t, raise.max(36.0), Some(&s.eye));
     for q in doc.view.pins.iter().filter(|q| !q.flat) {
         if let Some(a) = at(q.at) {
             pin(&p, a, &coords_text(q.at, doc.view.coords), t);

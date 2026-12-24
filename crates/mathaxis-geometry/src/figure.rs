@@ -1,13 +1,20 @@
 //! Figuras geométricas con números: contornos, cuerpos y las intersecciones
 //! que no tienen forma cerrada.
 
-use crate::mesh::{cross, dot, sub, unit, Mesh};
+use crate::{
+    extent::{self, Extent},
+    mesh::{cross, dot, sub, unit, Mesh},
+    sheet::Sheet,
+    surface::SurfaceProgram,
+};
 use mathaxis_core::{
-    geo::{Geo, Span},
+    calculus::diff,
+    expr::CmpOp,
+    geo::{Geo, Skin, Span},
     program::{Bound, Evaluator},
     Expr, Msg, Program,
 };
-use std::{collections::HashMap, f64::consts::TAU};
+use std::{cell::RefCell, collections::HashMap, f64::consts::TAU};
 
 type P3 = [f64; 3];
 type Range3 = [[f64; 2]; 3];
@@ -193,7 +200,114 @@ fn area_vector(v: &[P3]) -> P3 {
 struct Patch<'a> {
     mesh: Mesh,
     level: Level<'a>,
-    keep: Keep,
+    keep: Keep<'a>,
+}
+
+/// Funciones de una superficie que no es una figura.
+#[derive(Default)]
+struct Source {
+    field: Option<Program>,
+    /// Una salida por condición, no negativa donde se cumple.
+    only: Option<Program>,
+    sheet: Option<SurfaceProgram>,
+}
+
+struct Ready<'a> {
+    field: Option<Bound<'a>>,
+    only: Option<Bound<'a>>,
+    value: Value<'a>,
+    sheet: Option<&'a SurfaceProgram>,
+    /// Salidas de `field`.
+    outs: usize,
+}
+
+const XYZ: [&str; 3] = ["x", "y", "z"];
+
+impl Source {
+    fn new(g: &Figure) -> Result<Source, Msg> {
+        let mut s = Source::default();
+        match g {
+            // En `z = f(x, y)` hacen falta las tres coordenadas de cada punto.
+            Geo::Graph { dim: 3, f } => {
+                let e = [&Expr::var("x"), &Expr::var("y"), f];
+                s.field = Some(Program::new(&e, &["x", "y"])?);
+            }
+            Geo::Graph { f, .. } => s.field = Some(Program::one(f, &["x"])?),
+            Geo::Skin(k) => match &**k {
+                Skin::Sheet(k) => s.sheet = Some(SurfaceProgram::new(k)?),
+                Skin::Level { f, only } => {
+                    let d: Vec<Expr> = XYZ.iter().map_while(|v| diff(f, v, 1).ok()).collect();
+                    let mut e = vec![f];
+                    if d.len() == 3 {
+                        e.extend(&d);
+                    }
+                    s.field = Some(Program::new(&e, &XYZ).or_else(|_| Program::one(f, &XYZ))?);
+                    if !only.is_empty() {
+                        let e: Vec<Expr> = only
+                            .iter()
+                            .map(|c| match c.op {
+                                CmpOp::Lt | CmpOp::Le => c.rhs.clone().sub(c.lhs.clone()),
+                                _ => c.lhs.clone().sub(c.rhs.clone()),
+                            })
+                            .collect();
+                        s.only = Some(Program::new(&e.iter().collect::<Vec<_>>(), &XYZ)?);
+                    }
+                }
+            },
+            _ => {}
+        }
+        Ok(s)
+    }
+
+    fn bind<'a>(&'a self, value: Value<'a>) -> Ready<'a> {
+        Ready {
+            field: self.field.as_ref().map(|p| p.bind(value)),
+            only: self.only.as_ref().map(|p| p.bind(value)),
+            sheet: self.sheet.as_ref(),
+            outs: self.field.as_ref().map_or(0, |p| p.outs.len()),
+            value,
+        }
+    }
+}
+
+impl<'a> Ready<'a> {
+    fn sheet(&self, zone: &Range3) -> Result<Option<Sheet<'a>>, Msg> {
+        self.sheet
+            .map(|p| Sheet::new(p, zone, &Default::default(), self.value))
+            .transpose()
+    }
+
+    /// Zona que ocupa la figura, si no es infinita.
+    fn extent(&self, g: &Figure) -> Option<Range3> {
+        let Geo::Skin(s) = g else { return extent(g) };
+        match &**s {
+            Skin::Sheet(_) if g.is_bounded() => self.sheet(&[[0.0; 2]; 3]).ok().flatten()?.extent(),
+            Skin::Sheet(_) => None,
+            Skin::Level { .. } => {
+                let f = self.field.as_ref()?;
+                let test = |r: &[mathaxis_core::interval::Interval]| {
+                    let i = f.interval(r)[0];
+                    let off = |i: &mathaxis_core::interval::Interval| i.is_empty() || i.hi < 0.0;
+                    !i.is_empty()
+                        && i.has_zero()
+                        && !self
+                            .only
+                            .as_ref()
+                            .is_some_and(|o| o.interval(r).iter().any(off))
+                };
+                match extent::extent(&test, &[None; 3]) {
+                    Extent::Bounded(r) => Some([r[0], r[1], r[2]]),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+/// Zona que ocupa una figura, también una superficie con ecuación; `None` si no
+/// se acaba.
+pub fn occupied(g: &Figure, value: Value) -> Option<Range3> {
+    Source::new(g).ok()?.bind(value).extent(g)
 }
 
 enum Level<'a> {
@@ -203,20 +317,24 @@ enum Level<'a> {
     /// Base, eje unitario, altura y radio.
     Cone(P3, P3, f64, f64),
     Graph(Bound<'a>),
+    /// Función de los tres ejes y, si se conocen, sus derivadas.
+    Field(Bound<'a>, usize),
 }
 
-enum Keep {
+enum Keep<'a> {
     All,
     /// Entre dos planos perpendiculares a un eje.
     Slab(P3, P3, f64),
     Disc(P3, f64),
     Face(Vec<P3>, P3),
+    /// Condiciones escritas, con el número de ellas.
+    Only(RefCell<Evaluator<'a>>, usize),
 }
 
 impl Level<'_> {
     fn evaluator(&self) -> Option<Evaluator<'_>> {
         match self {
-            Level::Graph(b) => Some(b.evaluator()),
+            Level::Graph(b) | Level::Field(b, _) => Some(b.evaluator()),
             _ => None,
         }
     }
@@ -242,6 +360,19 @@ impl Level<'_> {
                 }
                 p[2] - o[2]
             }
+            Level::Field(_, n) => {
+                let mut o = [f64::NAN; 4];
+                if let Some(e) = ev {
+                    e.eval(&p, &mut o[..*n]);
+                }
+                let slope = len([o[1], o[2], o[3]]);
+                // Así mide una distancia cerca de la superficie.
+                if slope.is_finite() && o[0] != 0.0 {
+                    o[0] / slope.max(1e-12 * o[0].abs())
+                } else {
+                    o[0]
+                }
+            }
         }
     }
 
@@ -250,11 +381,19 @@ impl Level<'_> {
     }
 }
 
-impl Keep {
+impl Keep<'_> {
     /// No negativo donde vale.
     fn margin(&self, p: P3) -> f64 {
         match self {
             Keep::All => 1.0,
+            Keep::Only(ev, n) => {
+                let mut o = vec![f64::NAN; *n];
+                ev.borrow_mut().eval(&p, &mut o);
+                o.into_iter().fold(
+                    f64::INFINITY,
+                    |a, b| if b.is_nan() { -1.0 } else { a.min(b) },
+                )
+            }
             Keep::Slab(a, n, h) => {
                 let t = dot(sub(p, *a), *n);
                 t.min(h - t)
@@ -291,7 +430,7 @@ fn strip(a: &[P3], b: &[P3]) -> Mesh {
     let n = a.len();
     let mut m = Mesh {
         points: a.iter().chain(b).copied().collect(),
-        triangles: Vec::new(),
+        ..Default::default()
     };
     for i in 0..n {
         let j = (i + 1) % n;
@@ -315,6 +454,7 @@ fn disc(rim: &[P3], c: P3, up: bool) -> Mesh {
                 }
             })
             .collect(),
+        ..Default::default()
     };
     m.points.push(c);
     m
@@ -324,6 +464,7 @@ fn face(v: &[P3]) -> Mesh {
     Mesh {
         points: v.to_vec(),
         triangles: triangulate(v),
+        ..Default::default()
     }
 }
 
@@ -355,7 +496,7 @@ fn sphere(c: P3, r: f64) -> Mesh {
 /// Cuerpo de una figura con las aristas sin suavizar; vacío si no lo tiene.
 pub fn body(g: &Figure) -> Mesh {
     let mut out = Mesh::default();
-    for p in patches(g, None, &[[0.0; 2]; 3]) {
+    for p in patches(g, None, &[[0.0; 2]; 3], true) {
         if p.mesh.points.iter().all(is_finite) {
             out.append(&p.mesh);
         }
@@ -363,7 +504,14 @@ pub fn body(g: &Figure) -> Mesh {
     out
 }
 
-fn patches<'a>(g: &Figure, graph: Option<Bound<'a>>, zone: &Range3) -> Vec<Patch<'a>> {
+/// `solid` pide además la malla de las superficies que hay que buscar.
+fn patches<'a>(
+    g: &Figure,
+    ready: Option<&Ready<'a>>,
+    zone: &Range3,
+    solid: bool,
+) -> Vec<Patch<'a>> {
+    let field = || ready.and_then(|r| r.field.clone());
     let one = |mesh, level, keep| Patch { mesh, level, keep };
     match g {
         Geo::Sphere { c, r } if *r > 0.0 => {
@@ -438,13 +586,32 @@ fn patches<'a>(g: &Figure, graph: Option<Bound<'a>>, zone: &Range3) -> Vec<Patch
             }
             out
         }
-        Geo::Graph { dim: 3, .. } => graph
+        Geo::Graph { dim: 3, .. } => field()
             .map(|b| {
                 let m = crate::mesh::grid(&b, [zone[0], zone[1]], 96, 96);
                 one(m, Level::Graph(b), Keep::All)
             })
             .into_iter()
             .collect(),
+        Geo::Skin(s) => {
+            let (Skin::Level { f, only }, Some(b)) = (&**s, field()) else {
+                return Vec::new();
+            };
+            let mesh = match Program::one(f, &XYZ) {
+                Ok(p) if solid => {
+                    let value = ready.map(|r| r.value);
+                    let v = |n: &str| value.and_then(|v| v(n));
+                    crate::mesh::implicit(&p.bind(&v), zone, 72, false)
+                }
+                _ => Mesh::default(),
+            };
+            let outs = ready.map_or(1, |r| r.outs);
+            let keep = match ready.and_then(|r| r.only.as_ref()) {
+                Some(b) => Keep::Only(RefCell::new(b.evaluator()), only.len()),
+                None => Keep::All,
+            };
+            vec![one(mesh, Level::Field(b, outs), keep)]
+        }
         _ => Vec::new(),
     }
 }
@@ -482,66 +649,87 @@ pub fn extent(g: &Figure) -> Option<Range3> {
 }
 
 /// Intersección numérica de dos figuras; las ilimitadas se buscan en `zone`.
-/// Las funciones de las gráficas usan los valores de `value`.
+/// Las funciones de las superficies usan los valores de `value`.
 pub fn meet(a: &Figure, b: &Figure, value: Value, zone: &Range3) -> Result<Met, Msg> {
-    let graph = |g: &Figure| match g {
-        Geo::Graph { dim, f } => {
-            // En `z = f(x, y)` hacen falta las tres coordenadas de cada punto.
-            if *dim == 3 {
-                Program::new(&[&Expr::var("x"), &Expr::var("y"), f], &["x", "y"]).map(Some)
-            } else {
-                Program::one(f, &["x"]).map(Some)
-            }
-        }
-        _ => Ok(None),
-    };
-    let (pa, pb) = (graph(a)?, graph(b)?);
+    let (sa, sb) = (Source::new(a)?, Source::new(b)?);
+    let (ra, rb) = (sa.bind(value), sb.bind(value));
     if a.dim() == 2 {
-        return Ok(match (&pa, &pb) {
-            (Some(p), _) => flat(b, &p.bind(value)),
-            (_, Some(p)) => flat(a, &p.bind(value)),
+        return Ok(match (&ra.field, &rb.field) {
+            (Some(p), _) => flat(b, p),
+            (_, Some(p)) => flat(a, p),
             _ => Met::default(),
         });
     }
     // Basta con buscar donde está la figura acotada.
     let mut zone = *zone;
-    for g in [a, b] {
-        if let Some(r) = extent(g) {
-            for k in 0..3 {
-                let e = 0.02 * (r[k][1] - r[k][0]).max(1e-3);
-                zone[k] = [r[k][0] - e, r[k][1] + e];
-            }
+    let found: Vec<Range3> = [ra.extent(a), rb.extent(b)].into_iter().flatten().collect();
+    for k in 0..3 {
+        for (n, r) in found.iter().enumerate() {
+            let e = 0.02 * (r[k][1] - r[k][0]).max(1e-3);
+            let r = [r[k][0] - e, r[k][1] + e];
+            zone[k] = match n {
+                0 => r,
+                _ => [zone[k][0].max(r[0]), zone[k][1].min(r[1])],
+            };
+        }
+        if !(zone[k][0] < zone[k][1]) {
+            return Ok(Met::default());
         }
     }
     let size = len(std::array::from_fn(|k| zone[k][1] - zone[k][0]));
     let mut out = Met::default();
-    if let (Geo::Line { p, d, span }, g, q) | (g, Geo::Line { p, d, span }, q) =
-        (a, b, pa.as_ref().or(pb.as_ref()))
-    {
+    let (ha, hb) = (ra.sheet(&zone)?, rb.sheet(&zone)?);
+    if let (Geo::Line { p, d, span }, g, r, h) | (g, Geo::Line { p, d, span }, r, h) = (
+        a,
+        b,
+        if hb.is_some() || rb.field.is_some() {
+            &rb
+        } else {
+            &ra
+        },
+        ha.as_ref().or(hb.as_ref()),
+    ) {
         let (p, d) = (p3(p), p3(d));
         let Some([lo, hi]) = reach(p, d, *span, &zone) else {
             return Ok(out);
         };
-        for s in patches(g, q.map(|q| q.bind(value)), &zone) {
+        let mut at = |t: f64| push(&mut out.points, add(p, t, d), 1e-7 * size);
+        if let Some(h) = h {
+            h.pierce(p, d, [lo, hi]).into_iter().for_each(at);
+            return Ok(out);
+        }
+        for s in patches(g, Some(r), &zone, false) {
             let mut ev = s.level.evaluator();
             let mut f = |t: f64| s.level.at(&mut ev, add(p, t, d));
             for t in zeros(&mut f, lo, hi, 400, size) {
-                let q = add(p, t, d);
-                if s.keep.margin(q) >= -1e-9 * size {
-                    push(&mut out.points, q, 1e-7 * size);
+                if s.keep.margin(add(p, t, d)) >= -1e-9 * size {
+                    at(t);
                 }
             }
         }
         return Ok(out);
     }
-    let (sa, sb) = (
-        patches(a, pa.as_ref().map(|q| q.bind(value)), &zone),
-        patches(b, pb.as_ref().map(|q| q.bind(value)), &zone),
-    );
     let mut parts: Vec<[P3; 2]> = Vec::new();
-    for p in &sa {
-        for q in &sb {
-            trace(p, q, size, &mut parts);
+    match (&ha, &hb) {
+        (Some(p), Some(q)) => p.common(q, size, &mut parts),
+        (Some(h), None) | (None, Some(h)) => {
+            let (g, r) = if ha.is_some() { (b, &rb) } else { (a, &ra) };
+            for s in patches(g, Some(r), &zone, false) {
+                let mut ev = s.level.evaluator();
+                let mut f = |p: P3| s.level.at(&mut ev, p);
+                h.cut(&mut f, &|p| s.keep.margin(p), size, &mut parts);
+            }
+        }
+        _ => {
+            let (sa, sb) = (
+                patches(a, Some(&ra), &zone, true),
+                patches(b, Some(&rb), &zone, true),
+            );
+            for p in &sa {
+                for q in &sb {
+                    trace(p, q, size, &mut parts);
+                }
+            }
         }
     }
     out.curves = chain(parts, 1e-6 * size);
@@ -641,7 +829,7 @@ fn flat(g: &Figure, f: &Bound) -> Met {
 }
 
 /// Tramos comunes a dos partes de superficie.
-fn trace(a: &Patch, b: &Patch, size: f64, out: &mut Vec<[P3; 2]>) {
+fn trace<'a>(a: &'a Patch<'a>, b: &'a Patch<'a>, size: f64, out: &mut Vec<[P3; 2]>) {
     // Se recorre la malla de la curva, que ya es fina; la plana es exacta.
     let (a, b) = if a.level.is_flat() && !b.level.is_flat() {
         (b, a)
@@ -661,6 +849,10 @@ fn trace(a: &Patch, b: &Patch, size: f64, out: &mut Vec<[P3; 2]>) {
         .map(|p| b.level.at(&mut eb, *p))
         .collect();
     let curved = !a.level.is_flat() || !b.level.is_flat();
+    // Un nudo sobre la otra superficie no puede quedarse a los dos lados; en lo
+    // curvo, el punto se afina después.
+    let shift = if curved { 1e-12 * size } else { 0.0 };
+    let y: Vec<f64> = y.into_iter().map(|y| y - shift).collect();
     // Un extremo de la curva está además en el borde de una de las partes.
     let mut corner = |x: P3| {
         let mut f = |p: P3| {
@@ -865,7 +1057,7 @@ fn clip(
 }
 
 /// Une tramos sueltos en líneas quebradas.
-fn chain(parts: Vec<[P3; 2]>, tol: f64) -> Vec<Vec<P3>> {
+pub fn chain(parts: Vec<[P3; 2]>, tol: f64) -> Vec<Vec<P3>> {
     let cell = |p: P3| p.map(|x| (x / tol).round() as i64);
     // Los extremos que coinciden pueden caer en celdas vecinas.
     let mut ids: HashMap<[i64; 3], usize> = HashMap::new();

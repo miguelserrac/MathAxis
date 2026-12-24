@@ -22,6 +22,7 @@ pub(super) struct Sheet {
 }
 
 /// Escala de colores de una imagen.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Scale {
     pub name: String,
     pub map: Colormap,
@@ -132,13 +133,16 @@ impl Engine {
     }
 
     /// Escalas de color de lo que se dibuja con ellas.
-    pub fn scales(&mut self, doc: &Document, solid: bool) -> Vec<Scale> {
-        let mut out = Vec::new();
+    pub fn scales(&mut self, doc: &Document, solid: Option<&Eye>) -> Vec<Scale> {
+        let mut out = match solid {
+            Some(eye) => self.tint_scales(doc, eye),
+            None => Vec::new(),
+        };
         for i in self.leaders(doc) {
             let Some(Source::Pde(s)) = self.source(i) else {
                 continue;
             };
-            let flat = if solid {
+            let flat = if solid.is_some() {
                 self.surface_sheet(doc, i)
             } else {
                 self.sheet(doc, i)

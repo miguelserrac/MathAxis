@@ -72,7 +72,7 @@ fn vs_line(@builtin(vertex_index) i: u32, s: Seg) -> LineOut {
     let dz = b.z / b.w - a.z / a.w;
     let tip = dz * min(r / max(len, 1e-3), 4.0);
     let z = c.z / c.w + select(-tip, tip, end > 0.5) - closer(0.0055, c.w);
-    out.clip = vec4f(p / half_size, max(z, 0.0), 1.0);
+    out.clip = framed(vec4f(p / half_size, max(z, 0.0), 1.0));
     out.at = vec3f(select(-r, len + r, end > 0.5), y * r, len);
     out.width = w;
     out.color = s.color;
@@ -129,25 +129,30 @@ fn vs_mesh(
     @location(3) color: vec4f,
 ) -> MeshOut {
     let p = placed(q);
-    return MeshOut(g.vp * vec4f(p, 1.0), p, normal, color, flags);
+    return MeshOut(framed(g.vp * vec4f(p, 1.0)), p, normal, color, flags);
 }
 struct MeshColor {
     @location(0) color: vec4f,
     @builtin(sample_mask) mask: u32,
 }
-@fragment
-fn fs_mesh(in: MeshOut) -> MeshColor {
+fn mesh_color(in: MeshOut) -> vec3f {
     let p = to_world(in.q);
     if ((in.flags & 1u) != 0u && (outside_box(p) || clipped(p))) { discard; }
-    var c = in.color.rgb;
-    if ((in.flags & 2u) != 0u) { c = shade(c, in.normal, in.q); }
-    let fade = fade_at(in.q, place.offset.w);
-    if (in.color.a < 0.999) {
-        return MeshColor(vec4f(c * in.color.a, in.color.a) * fade, 15u);
-    }
-    let mask = coverage(fade, in.clip.xy);
+    if ((in.flags & 2u) == 0u) { return in.color.rgb; }
+    return shade(in.color.rgb, in.normal, in.q);
+}
+@fragment
+fn fs_mesh(in: MeshOut) -> MeshColor {
+    let c = mesh_color(in);
+    let mask = coverage(fade_at(in.q, place.offset.w), in.clip.xy);
     if (mask == 0u) { discard; }
     return MeshColor(vec4f(c, 1.0), mask);
+}
+@fragment
+fn fs_mesh_peel(in: MeshOut) -> Peeled {
+    let c = mesh_color(in);
+    let fade = fade_at(in.q, place.offset.w);
+    return peeled(vec4f(c * in.color.a, in.color.a) * fade, in.clip);
 }
 
 // Puntas de flecha.
@@ -181,5 +186,5 @@ fn vs_cone(@builtin(vertex_index) i: u32, c: Cone) -> MeshOut {
         n = -z;
         if (k == 5u) { q = base; }
     }
-    return MeshOut(g.vp * vec4f(q, 1.0), q, n, c.color, 2u);
+    return MeshOut(framed(g.vp * vec4f(q, 1.0)), q, n, c.color, 2u);
 }

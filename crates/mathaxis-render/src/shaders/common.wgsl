@@ -12,13 +12,19 @@ struct Globals {
     // Ancho, alto y escala de píxeles; w = tema oscuro.
     viewport: vec4f,
     // n · p ≤ d en unidades del usuario; w = d.
-    clip: array<vec4f, 3>,
+    clip: array<vec4f, 4>,
     // x = número de planos de corte; y = escala vertical; z = 1 si no hay caja;
     // w = radio de la zona de los objetos infinitos.
     counts: vec4f,
+    // Parte de la imagen que se dibuja: escala y desplazamiento.
+    tile: vec4f,
 }
 @group(0) @binding(0) var<uniform> g: Globals;
 
+// Posición en la tesela de un punto de la imagen entera.
+fn framed(c: vec4f) -> vec4f {
+    return vec4f(c.xy * g.tile.xy + g.tile.zw * c.w, c.zw);
+}
 fn to_norm(p: vec3f) -> vec3f {
     return (p - g.center.xyz) / g.unit.xyz;
 }
@@ -74,13 +80,4 @@ fn shade(base: vec3f, normal: vec3f, q: vec3f) -> vec3f {
     let h = normalize(l1 + v);
     let s = 0.16 * pow(max(dot(n, h), 0.0), 40.0);
     return clamp(base * (0.34 + d) + vec3f(s), vec3f(0.0), vec3f(1.0));
-}
-fn ramp(t: f32) -> vec3f {
-    let c = array<vec3f, 5>(
-        vec3f(0.141, 0.255, 0.475), vec3f(0.263, 0.576, 0.765),
-        vec3f(0.800, 0.843, 0.835), vec3f(0.965, 0.643, 0.357),
-        vec3f(0.780, 0.263, 0.067));
-    let x = clamp(t, 0.0, 1.0) * 4.0;
-    let i = min(i32(x), 3);
-    return mix(c[i], c[i + 1], x - f32(i));
 }

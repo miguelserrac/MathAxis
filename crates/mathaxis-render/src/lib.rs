@@ -4,6 +4,7 @@ pub mod camera;
 pub mod capture;
 pub mod field;
 pub mod gpu;
+pub mod post;
 pub mod scene;
 pub mod wgsl;
 

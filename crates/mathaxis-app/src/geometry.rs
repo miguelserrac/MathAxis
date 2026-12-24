@@ -133,7 +133,7 @@ impl Sight<'_> {
         matches!(self, Sight::Solid(..))
     }
 
-    fn screen(&self, p: P3) -> Option<Pos2> {
+    pub fn screen(&self, p: P3) -> Option<Pos2> {
         match self {
             Sight::Flat(m, _) => Some(m.to_screen([p[0], p[1]])),
             Sight::Solid(e, r, k) => e
@@ -142,7 +142,7 @@ impl Sight<'_> {
         }
     }
 
-    fn pixel(&self, c: Pos2) -> [f64; 2] {
+    pub fn pixel(&self, c: Pos2) -> [f64; 2] {
         match self {
             Sight::Flat(..) => [f64::from(c.x), f64::from(c.y)],
             Sight::Solid(_, r, k) => [f64::from(c.x - r.left()) * k, f64::from(c.y - r.top()) * k],
@@ -150,7 +150,7 @@ impl Sight<'_> {
     }
 
     /// Lo que mide un punto de pantalla junto a `p`.
-    fn unit(&self, p: P3) -> f64 {
+    pub fn unit(&self, p: P3) -> f64 {
         match self {
             Sight::Flat(m, _) => m.unit[0].min(m.unit[1]),
             Sight::Solid(e, _, k) => {
@@ -441,7 +441,7 @@ fn is_line(c: &Chosen) -> bool {
 
 /// Distancia entre un rayo y una recta, y lo que se avanza por la recta hasta
 /// el punto más próximo.
-fn gap(from: P3, dir: P3, p: P3, d: P3) -> Option<(f64, f64)> {
+pub fn gap(from: P3, dir: P3, p: P3, d: P3) -> Option<(f64, f64)> {
     use mathaxis_geometry::mesh::{cross, dot, sub};
     let w = sub(p, from);
     let n = cross(dir, d);
@@ -926,6 +926,14 @@ impl App {
 
     /// El objeto de una fila, si sirve para este paso.
     fn aim_object(&self, d: &Draft, want: Want, v: Sight, h: Hit, g: &Geo) -> Option<Chosen> {
+        // Una ecuación solo se puede escribir dentro de una intersección.
+        let equation = matches!(
+            self.engine.model.rows[h.row].kind,
+            mathaxis_core::Kind::Implicit { .. }
+        );
+        if equation && d.make != Make::Intersect {
+            return None;
+        }
         let dim = if v.solid() { 3 } else { 2 };
         let first = d
             .picks

@@ -99,6 +99,8 @@ pub enum Cmd {
     Side(Side),
     Levels,
     Cut3,
+    /// Sección: el corte con un plano, visto en 2D.
+    Slice,
     Animate,
     Tool(Tool),
     /// Herramienta que construye pulsando en el visor.
@@ -245,6 +247,7 @@ impl Cmd {
             Cmd::Coords(Coords::Spherical) => I::Sphere,
             Cmd::Levels => I::Levels,
             Cmd::Cut3 => I::Cut,
+            Cmd::Slice => I::Slice,
             Cmd::Animate => I::Flow,
             Cmd::Tool(t) => tool_icon(*t),
             Cmd::Make(m) => m.icon(),
@@ -345,6 +348,7 @@ impl Cmd {
             Cmd::Side(Side::Yz) => S::SideYz,
             Cmd::Levels => S::LevelCurves,
             Cmd::Cut3 => S::CutPlane,
+            Cmd::Slice => S::Slice,
             Cmd::Animate => S::Animate,
             Cmd::Tool(t) => tool_label(*t),
             Cmd::Make(m) => m.label(),

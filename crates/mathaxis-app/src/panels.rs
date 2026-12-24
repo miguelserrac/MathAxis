@@ -82,7 +82,7 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
             ),
             (
                 S::ViewerTab,
-                [Cmd::Fit, Cmd::Levels, Cmd::Cut3, Cmd::Animate]
+                [Cmd::Fit, Cmd::Levels, Cmd::Slice, Cmd::Cut3, Cmd::Animate]
                     .map(Do)
                     .into(),
             ),

@@ -143,7 +143,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 47);
+    assert_eq!(tools.len(), 48);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -213,6 +213,7 @@ fn scene_changes_are_single_undo_steps() {
             "set_clip_plane",
             json!({ "normal": [1, 0, 0], "offset": 1 }),
         ),
+        ("set_section", json!({ "normal": [0, 1, 0], "offset": 0.5 })),
         ("remove_expression", json!({ "ids": [id] })),
         (
             "load_example",
@@ -713,7 +714,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 47);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 48);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -769,7 +770,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 47);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 48);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();
@@ -1155,4 +1156,30 @@ fn sequences_as_systems() {
         v["points"].as_u64().is_some_and(|n| n > 100) || v["points"].is_array(),
         "{v}"
     );
+}
+
+#[test]
+fn surfaces_are_cut_by_a_section_and_by_each_other() {
+    let r = start(McpConfig::default());
+    let v = r.ok(
+        "add_expression",
+        json!({ "inputs": ["x^2 + y^2 + z^2 = 9", "z = x y / 3"] }),
+    );
+    let id = |k: usize| v["added"][k]["id"].as_str().unwrap().to_owned();
+    let e = r.bad("set_section", json!({ "offset": 1 }));
+    assert!(e.contains("normal"), "{e}");
+    let s = r.ok(
+        "set_section",
+        json!({ "normal": [1, 0, 0], "offset": 1.5, "hide_side": true }),
+    );
+    assert_eq!(s["mode"], "split");
+    let s = r.ok("set_section", json!({ "offset": 0.5 }));
+    assert_eq!(s["section"]["normal"], json!([1.0, 0.0, 0.0]));
+    assert_eq!(s["section"]["hide_side"], true);
+    assert!(r.ok("set_section", json!({ "remove": true }))["section"].is_null());
+    let c = r.ok(
+        "construct",
+        json!({ "steps": [{ "object": "intersect", "from": [id(0), id(1)], "name": "C" }] }),
+    );
+    assert!(!c.to_string().contains("error"), "{c}");
 }

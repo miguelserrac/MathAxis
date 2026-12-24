@@ -25,6 +25,7 @@ use mathaxis_geometry::{
     field::{typical_speed, Field, Flow},
     figure,
     mesh::{self, Mesh},
+    net::Net,
     surface::SurfaceProgram,
     ticks,
 };
@@ -36,7 +37,7 @@ use mathaxis_numeric::{
     Control,
 };
 use mathaxis_render::{
-    scene::{mesh_shape, Look, Place},
+    scene::{mesh_painted, Look, Place},
     Eye, Item, Scene, Shader, Shape,
 };
 use std::{
@@ -48,6 +49,8 @@ use std::{
 mod extent;
 pub mod field;
 pub mod pde;
+pub mod section;
+pub mod tint;
 mod trace;
 mod zone;
 
@@ -128,6 +131,9 @@ pub struct Engine {
     /// Lo que ocupa cada superficie o conjunto por sí mismo.
     bodies: Jobs<Res<zone::Body>>,
     heights: Jobs<Option<[f64; 2]>>,
+    nets: Jobs<mathaxis_render::scene::Grid>,
+    /// Color de cada fila que lo saca de una expresión.
+    tints: Vec<Option<Res<Expr>>>,
     domains: Jobs<[[f64; 2]; 2]>,
     /// Piezas ya convertidas, con la clave de lo que las determina.
     converted: HashMap<String, Converted>,
@@ -156,6 +162,8 @@ pub struct Space {
     pub more: bool,
     pub scene: Scene,
     pub tags: Vec<Tag>,
+    /// Sitio del texto de cada fila que lo tiene.
+    pub notes: Vec<(usize, crate::caption::Spot)>,
     pub eye: Eye,
 }
 
@@ -191,6 +199,8 @@ impl Engine {
             features: Jobs::new(notify.clone(), sync),
             bodies: Jobs::new(notify.clone(), sync),
             heights: Jobs::new(notify.clone(), sync),
+            nets: Jobs::new(notify.clone(), sync),
+            tints: Vec::new(),
             domains: Jobs::new(notify, sync),
             converted: HashMap::new(),
             zones: HashMap::new(),
@@ -207,6 +217,7 @@ impl Engine {
             for r in &doc.expressions {
                 k.add(&r.id).add(&r.input).add(r.kind as u8);
                 k.add(r.data.as_ref().map(|d| d.stamp()));
+                k.add(r.style.paint());
             }
             for p in &doc.parameters {
                 k.add(&p.name);
@@ -216,13 +227,15 @@ impl Engine {
         if text != self.text || self.model.rows.len() != doc.expressions.len() {
             self.text = text;
             self.model = Arc::new(Model::build(doc));
+            self.read_tints(doc);
             self.kinds = self
                 .model
                 .rows
                 .iter()
-                .map(|r| {
+                .zip(&self.tints)
+                .map(|(r, tint)| {
                     key(|k| {
-                        k.debug(&r.kind).add(r.decimals);
+                        k.debug(&r.kind).add(r.decimals).debug(tint);
                         if let Kind::Ode(i) | Kind::Init(i) = r.kind {
                             k.debug(&self.model.systems[i]);
                         }
@@ -378,6 +391,7 @@ impl Engine {
         self.features.sweep();
         self.bodies.sweep();
         self.heights.sweep();
+        self.nets.sweep();
         self.domains.sweep();
     }
 
@@ -401,6 +415,7 @@ impl Engine {
             + self.features.busy()
             + self.bodies.busy()
             + self.heights.busy()
+            + self.nets.busy()
             + self.domains.busy()
     }
 
@@ -458,6 +473,10 @@ impl Engine {
                     v.extend(x.uses.iter().map(|s| s.to_string()));
                 }
             }
+        }
+        if let Some(e) = self.tint(i) {
+            let known = |s: &Sym| self.values.contains_key(&**s);
+            v.extend(e.vars().iter().filter(|s| known(s)).map(|s| s.to_string()));
         }
         v.sort();
         v.dedup();
@@ -660,6 +679,17 @@ impl Engine {
     }
 
     fn pieces(&mut self, doc: &Document, i: usize, w: &Window) -> Option<Arc<Res<Vec<Piece>>>> {
+        self.pieces_as(doc, i, w, if w.solid { "|3" } else { "|2" })
+    }
+
+    /// Como [`Engine::pieces`], guardado con otro nombre.
+    fn pieces_as(
+        &mut self,
+        doc: &Document,
+        i: usize,
+        w: &Window,
+        slot: &str,
+    ) -> Option<Arc<Res<Vec<Piece>>>> {
         let row = &doc.expressions[i];
         let k = key(|k| {
             k.add(self.row_key(i)).debug(w);
@@ -671,14 +701,18 @@ impl Engine {
                 s.streamlines,
                 s.projected,
             ));
-            k.add((s.grid, s.label, s.svd, s.join, s.residuals))
+            let named = s.label && s.caption.is_empty();
+            k.add((s.grid, named, s.svd, s.join, s.residuals))
                 .num(s.progress.into());
             k.debug(&s.domain);
         });
-        let id = format!("{}{}", row.id, if w.solid { "|3" } else { "|2" });
+        let id = format!("{}{slot}", row.id);
         let (kind, style) = (self.model.rows[i].kind.clone(), row.style.clone());
         let (v, w) = (self.values_of(doc, i), *w);
-        let name = self.model.rows[i].name.clone().filter(|_| style.label);
+        let name = self.model.rows[i]
+            .name
+            .clone()
+            .filter(|_| style.label && style.caption.is_empty());
         self.flats.get(&id, k, &mut self.patience, move |ctl| {
             let mut list = pieces::build(&kind, &style, &v, &w, ctl)?;
             // Los puntos con nombre lo llevan al lado.
@@ -1075,17 +1109,18 @@ impl Engine {
     pub fn solid(&mut self, i: usize, id: &str) -> Option<Arc<Res<Solid>>> {
         let kind = Self::solid_kind(&self.model.rows[i].kind)?;
         let k = self.kinds[i];
+        let tint = self.tint(i).cloned();
         self.solids
             .get(id, k, &mut self.patience, move |_| match &kind {
                 Kind::Surface(s) => {
-                    let p = SurfaceProgram::new(s)?;
+                    let p = SurfaceProgram::painted(s, tint.as_ref())?;
                     Ok(Solid {
                         shader: Shader::surface(&p).ok().map(Arc::new),
                         program: Some(p),
                     })
                 }
                 Kind::Implicit { f, only, .. } => Ok(Solid {
-                    shader: Shader::implicit(f, only).ok().map(Arc::new),
+                    shader: Shader::implicit(f, only, tint.as_ref()).ok().map(Arc::new),
                     program: None,
                 }),
                 _ => Ok(Solid {
@@ -1106,7 +1141,7 @@ impl Engine {
     ) -> Look {
         let row = &doc.expressions[i];
         let s: &Style = &row.style;
-        let heights = if s.by_height || s.contours {
+        let heights = if s.contours {
             self.heights(doc, i, eye)
         } else {
             [0.0, 1.0]
@@ -1138,6 +1173,11 @@ impl Engine {
             0.0
         };
         let c = visible(hex(&row.color), dark);
+        let map = self.tint(i).map(|_| s.colormap);
+        let scale = match map {
+            Some(_) => self.tint_scale(doc, i, eye),
+            None => [0.0, 1.0],
+        };
         // Lo que se estudia sobre la superficie debe verse a través de ella.
         let glass = s.fill == Fill::Solid
             && matches!(&self.model.rows[i].kind, Kind::Calc(c)
@@ -1150,10 +1190,10 @@ impl Engine {
             color: [c.r(), c.g(), c.b()],
             fill: if glass { Fill::Translucent } else { s.fill },
             opacity: if glass { 0.45 } else { s.opacity },
-            by_height: s.by_height,
+            map,
             mesh,
             levels: [level, 0.0],
-            heights: heights.map(|x| x as f32),
+            scale: scale.map(|x| x as f32),
         }
     }
 
@@ -1238,6 +1278,8 @@ impl Engine {
                 &eye, c.normal, c.offset, t.accent,
             )));
         }
+        let cut = self.slice_space(doc, &eye, t);
+        items.extend(cut.into_iter().map(|s| item("", s, here, false)));
         if let Some(r) = self.region {
             items.push(lines(space::region_outline(&eye, &r, t.accent)));
         }
@@ -1263,6 +1305,7 @@ impl Engine {
                 tags.extend(c.tags.iter().cloned());
             }
         }
+        let mut notes = Vec::new();
         for i in 0..self.model.rows.len() {
             if !self.drawable(doc, i) {
                 continue;
@@ -1290,7 +1333,11 @@ impl Engine {
             }
             let w = self.window(doc, i, &eye, &zone);
             let mut past = Vec::new();
-            if let Some(p) = self.pieces(doc, i, &w) {
+            let drawn = self.pieces(doc, i, &w);
+            let list = drawn.as_ref().and_then(|p| p.as_ref().as_ref().ok());
+            let spot = self.note(doc, i, &zone.range, list.map(Vec::as_slice));
+            notes.extend(spot.map(|s| (i, s)));
+            if let Some(p) = drawn {
                 if let Ok(list) = &*p {
                     past = self.trail(doc, i, list);
                     let c = self.convert(&row.id, Arc::as_ptr(&p) as u64, list, row, &eye, dark);
@@ -1343,11 +1390,13 @@ impl Engine {
                 equal: view.equal,
                 open: eye.open,
                 lighting: view.lighting,
+                occlusion: view.occlusion,
                 dark,
-                clips: view.clip_planes.clone(),
+                clips: view.cuts(),
                 items,
             },
             tags,
+            notes,
             eye,
         }
     }
@@ -1439,8 +1488,13 @@ impl Engine {
                 .map(|p| val(p).unwrap_or(f64::NAN) as f32)
                 .collect();
             let (shader, volume) = (shader.clone(), row.style.limits());
+            let net = match (&s.program, dom) {
+                (Some(p), Some(d)) => self.net(doc, i, p, d, eye),
+                _ => None,
+            };
             let shape = match dom {
                 Some(dom) => Shape::Surface {
+                    net,
                     shader,
                     params,
                     dom,
@@ -1481,6 +1535,8 @@ impl Engine {
                 dom,
                 &own,
                 look.color,
+                look.map,
+                look.scale,
                 eye.unit.map(f64::log2).map(f64::round),
             ));
             k.add(row.style.fill as u8).num(row.style.opacity.into());
@@ -1488,19 +1544,29 @@ impl Engine {
         let (kind, values) = (Self::solid_kind(&self.model.rows[i].kind)?, v.clone());
         let (fill, opacity) = (row.style.fill, row.style.opacity);
         let slot = self.slot(row);
+        let tint = self.tint(i).cloned();
         let shape = self.meshes.get(&slot, k, &mut self.patience, move |ctl| {
-            let m = match (&kind, dom) {
-                (Kind::Surface(s), Some(dom)) => {
-                    let p = SurfaceProgram::new(s).ok()?;
-                    let m = mesh::grid(&p.prog.bind(&value(&values)), dom, 160, 160);
-                    cut(m, &own)
+            let m = match (&kind, dom, &tint) {
+                (Kind::Surface(s), Some(dom), _) => {
+                    let p = SurfaceProgram::painted(s, tint.as_ref()).ok()?;
+                    let b = p.prog.bind(&value(&values));
+                    cut(mesh::over(&b, dom, &Net::uniform(160, 160), p.tint), &own)
+                }
+                (_, _, Some(t)) => {
+                    tint::painted_mesh(&kind, t, &range, &own, &values, 128, ctl).ok()?
                 }
                 _ => mesh_of(&kind, &range, &own, &values, 128, false, ctl).ok()?,
             };
             let a = if fill == Fill::Solid { 1.0 } else { opacity };
-            let [r, g, b] = look.color;
-            let c = [r, g, b, (a * 255.0) as u8];
-            Some((mesh_shape(&m, &|p| here.local(p), c, 3), here))
+            let r = look.scale.map(f64::from);
+            let color = |k: usize| {
+                let [r, g, b] = match (look.map, m.paint.get(k)) {
+                    (Some(map), Some(v)) => tint::shade_of(*v, map, r),
+                    _ => look.color,
+                };
+                [r, g, b, (a * 255.0) as u8]
+            };
+            Some((mesh_painted(&m, &|p| here.local(p), &color, 3), here))
         })?;
         (*shape).clone()
     }

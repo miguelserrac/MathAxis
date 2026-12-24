@@ -302,6 +302,7 @@ fn geo_name(g: &Geo) -> &'static str {
         Geo::Cone { .. } => "cone",
         Geo::Solid { .. } => "polyhedron",
         Geo::Graph { .. } => "function",
+        Geo::Skin(_) => "surface",
         Geo::Many(v) if matches!(v.first(), Some(Geo::Point(_))) => "points",
         Geo::Many(_) => "lines",
         Geo::Meet(..) => "intersection",

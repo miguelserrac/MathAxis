@@ -22,7 +22,7 @@ fn join(a: Option<[f64; 2]>, b: Option<[f64; 2]>) -> Option<[f64; 2]> {
 }
 
 /// Amplía un intervalo; uno sin longitud recibe la indicada.
-fn pad(r: [f64; 2], by: f64, least: f64) -> [f64; 2] {
+pub(super) fn pad(r: [f64; 2], by: f64, least: f64) -> [f64; 2] {
     let w = r[1] - r[0];
     if w <= 1e-9 * (r[0].abs() + r[1].abs()) {
         return [r[0] - least / 2.0, r[1] + least / 2.0];
@@ -39,6 +39,9 @@ impl Engine {
         w: &Window,
         only: Option<&[usize]>,
     ) -> Option<Plane2> {
+        if doc.view.section.is_some() {
+            return self.fit_slice(doc, size);
+        }
         let mut box2 = [None, None];
         let mut heights: Vec<f64> = Vec::new();
         let mut free = false;
@@ -322,6 +325,14 @@ impl Engine {
         out
     }
 
+    /// Un objeto que no llega al infinito.
+    pub(super) fn is_bounded(&mut self, doc: &Document, i: usize) -> bool {
+        match self.body(doc, i) {
+            Some(b) => b.as_ref().as_ref().is_ok_and(|b| b.range.is_some()),
+            None => pieces::is_finite(&self.model.rows[i].kind, &doc.expressions[i].style),
+        }
+    }
+
     /// Vista del espacio en la que cabe todo, o solo las filas de `only`. Con
     /// caja se ajustan sus límites; sin ella, solo la cámara.
     pub fn fit_space(
@@ -359,11 +370,7 @@ impl Engine {
             }
             let kind = self.model.rows[i].kind.clone();
             let own = doc.expressions[i].style.domain.clone();
-            let finite = match self.body(doc, i) {
-                Some(b) => b.as_ref().as_ref().is_ok_and(|b| b.range.is_some()),
-                None => pieces::is_finite(&kind, &doc.expressions[i].style),
-            };
-            if finite {
+            if self.is_bounded(doc, i) {
                 continue;
             }
             endless = true;
@@ -598,7 +605,7 @@ fn gather(out: &mut Vec<[f64; 3]>, p: &Piece) {
     }
 }
 
-fn grow(b: &mut [Option<[f64; 2]>; 3], p: &Piece) {
+pub(super) fn grow(b: &mut [Option<[f64; 2]>; 3], p: &Piece) {
     let mut add = |q: &[f64; 3]| {
         if q.iter().all(|x| x.is_finite()) {
             for k in 0..3 {

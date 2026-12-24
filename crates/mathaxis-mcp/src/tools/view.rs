@@ -3,7 +3,9 @@
 use super::*;
 use crate::host::Shot;
 use mathaxis_core::{
-    document::{Camera, ClipPlane, Coords, Document, SpaceMode, View, ViewMode, MAX_CLIPS},
+    document::{
+        Camera, ClipPlane, Coords, Document, Section, SpaceMode, View, ViewMode, MAX_CLIPS,
+    },
     Command,
 };
 use serde_json::json;
@@ -15,7 +17,7 @@ pub fn tools() -> Vec<Tool> {
             "Set view",
             Effect::Edit,
             "Change what the viewer shows: 2D, 3D or split mode, the 3D box, the 2D window, grid, \
-             axes, lighting and coordinate system, or fit everything on screen.",
+             axes, lighting, contact shadows and coordinate system, or fit everything on screen.",
             set_view,
         ),
         tool(
@@ -49,6 +51,16 @@ pub fn tools() -> Vec<Tool> {
             "Add, change or remove a clipping plane of the 3D view. It keeps the side where \
              n · p <= offset. Up to three planes. Exported meshes are cut too.",
             set_clip,
+        ),
+        tool(
+            "set_section",
+            "Set section plane",
+            Effect::Edit,
+            "Cut the scene with the plane n · p = offset and show the cut in the 2D view, in the \
+             coordinates of that plane: (y, z), (x, z) or (x, y) for a plane perpendicular to an \
+             axis. The view changes to split if it was 3D only. Move it by calling again with \
+             another offset, and end it with remove.",
+            set_section,
         ),
         tool(
             "capture_view",
@@ -100,6 +112,8 @@ struct ViewArgs {
     /// Edges of the 3D box.
     show_box: Option<bool>,
     lighting: Option<bool>,
+    /// Soft contact shadows where surfaces meet.
+    contact_shadows: Option<bool>,
     /// Same scale on the three axes of the 3D view.
     equal_scale: Option<bool>,
     /// Fit every visible object. Applied after the other changes.
@@ -136,7 +150,7 @@ fn set_view(c: &Ctx, a: ViewArgs) -> Res {
         ($($from:ident => $($to:ident).+),*) => { $(if let Some(x) = a.$from { v.$($to).+ = x; })* };
     }
     set!(center => plane.center, width => plane.width, stretch => plane.stretch, grid => grid,
-         axes => axes, show_box => show_box, lighting => lighting, equal_scale => equal);
+         axes => axes, show_box => show_box, lighting => lighting, contact_shadows => occlusion, equal_scale => equal);
     if let Some(k) = a.coordinates {
         v.coords = match k {
             CoordsArg::Cartesian => Coords::Cartesian,
@@ -328,6 +342,45 @@ struct ClipArgs {
     /// Remove the plane given by index, or every plane without index.
     #[serde(default)]
     remove: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SectionArgs {
+    /// Normal vector, such as [1, 0, 0]. Needed the first time.
+    normal: Option<[f64; 3]>,
+    /// Position along the normal: the plane is normal . p = offset.
+    offset: Option<f64>,
+    /// Also hide the side with normal . p > offset in the 3D view.
+    hide_side: Option<bool>,
+    /// Remove the section; the 2D view shows the plane objects again.
+    #[serde(default)]
+    remove: bool,
+}
+
+fn set_section(c: &Ctx, a: SectionArgs) -> Res {
+    let mut v = c.hub.session.lock().doc().view.clone();
+    if a.remove {
+        v.section = None;
+    } else {
+        let old = v.section;
+        let normal = a.normal.or(old.map(|s| s.normal));
+        v.section = Some(Section {
+            normal: normal.ok_or("A new section needs its normal vector.")?,
+            offset: a.offset.or(old.map(|s| s.offset)).unwrap_or(0.0),
+            cut: a.hide_side.or(old.map(|s| s.cut)).unwrap_or(false),
+        });
+        if v.mode == ViewMode::D3 {
+            v.mode = ViewMode::Split;
+        }
+    }
+    let doc = store(c, v, "set_section")?;
+    let v = &doc.view;
+    let s = v
+        .section
+        .map(|s| json!({ "normal": s.normal, "offset": s.offset, "hide_side": s.cut }));
+    let text = if s.is_some() { "on" } else { "off" };
+    Ok(Out::new(json!({ "section": s, "mode": v.mode }), text))
 }
 
 fn set_clip(c: &Ctx, a: ClipArgs) -> Res {

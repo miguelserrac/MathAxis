@@ -151,6 +151,7 @@ impl OpKind {
         matches!(
             self,
             Solve
+                | Intersect
                 | ImplicitDiff
                 | Critical
                 | Lagrange

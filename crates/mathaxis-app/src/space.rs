@@ -69,6 +69,7 @@ pub fn shapes(
                 let m = Mesh {
                     points: v.clone(),
                     triangles: t.clone(),
+                    ..Default::default()
                 };
                 // Una pizca por encima del plano de la rejilla.
                 out.push(scene::mesh_shape(&m, norm, c, 1));

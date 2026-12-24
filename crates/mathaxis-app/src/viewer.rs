@@ -5,7 +5,7 @@ use crate::{
     app::App,
     capture::Shot,
     dynamics::Source,
-    engine::{eye_of, Hit, Play},
+    engine::{eye_of, section::Slice, Hit, Play},
     geometry::{Draft, Hold, Sight},
     icons::Icon,
     pieces::Window,
@@ -34,6 +34,10 @@ use std::{
 pub struct Viewer {
     /// Encuadrar en cuanto terminen los cálculos.
     pub fit: bool,
+    /// Encuadrar solo el plano.
+    pub flat: bool,
+    /// La sección que se arrastra: distancia del cursor a su posición.
+    pub slide: Option<f64>,
     waiting: Option<Instant>,
     /// Orientación a la que gira la cámara.
     pub turn: Option<(f64, f64)>,
@@ -59,7 +63,7 @@ pub struct Viewer {
     /// Aviso que el usuario ha cerrado.
     quiet: u64,
     /// Punto bajo el cursor.
-    readout: String,
+    pub readout: String,
     /// Punto que se arrastra.
     pub hold: Option<Hold>,
     /// Construcción en curso.
@@ -70,6 +74,8 @@ const SETTLE: Duration = Duration::from_millis(160);
 
 impl Viewer {
     pub fn forget(&mut self) {
+        self.slide = None;
+        self.flat = false;
         self.morph = None;
         self.turn = None;
         self.fit = false;
@@ -168,7 +174,9 @@ impl App {
         self.focus_viewer(&r);
         let m = Map::new(rect, &self.doc.view.plane);
         let w = m.window(f64::from(ui.pixels_per_point()));
-        let held = self.drag_point(ui, &r, Sight::Flat(&m, &w));
+        // En una sección, el plano no es el suelo donde están los puntos.
+        let slice = self.doc.view.section.map(|s| Slice::of(&s));
+        let held = slice.is_none() && self.drag_point(ui, &r, Sight::Flat(&m, &w));
         self.plane_input(ui, &r, &m, held);
         let doc = self.doc.clone();
         let bar = stage::CONTROLS;
@@ -176,6 +184,10 @@ impl App {
         let w = m.window(f64::from(ui.pixels_per_point()));
         self.viewer.window = Some(w);
         let p = ui.painter().with_clip_rect(rect);
+        if let Some(s) = slice {
+            self.slice_view(ui, &r, &m, &s, &w, t);
+            return;
+        }
 
         // Puntos notables de la curva seleccionada.
         let marks = match self.index() {
@@ -386,7 +398,8 @@ impl App {
         let pixels = [f64::from(rect.width()) * k, f64::from(rect.height()) * k];
         let eye = eye_of(&self.doc.view, pixels);
         let sight = Sight::Solid(&eye, rect, k);
-        let held = self.drag_point(ui, &r, sight);
+        let slid = self.drag_slice(ui, &r, sight);
+        let held = slid || self.drag_point(ui, &r, sight);
         self.space_input(ui, &r, rect, held);
         let aim = r.hover_pos().filter(|_| !r.dragged());
         self.engine.sketch = if self.viewer.draft.is_some() {
@@ -440,6 +453,10 @@ impl App {
             &mut register,
         );
         let sight = Sight::Solid(&eye, rect, k);
+        self.show_slice(ui, sight, r.hover_pos(), t);
+        if slid {
+            return;
+        }
         if self.viewer.draft.is_some() {
             if let Some(c) = aim.filter(|_| r.clicked()) {
                 self.draft_click(ui, sight, c);
@@ -679,6 +696,7 @@ impl App {
         let doc = self.doc.clone();
         let (flat, solid) = stage::split(ui.max_rect(), doc.view.mode);
         let size = |r: Rect| [f64::from(r.width()), f64::from(r.height())];
+        let solid = solid.filter(|_| !std::mem::take(&mut self.viewer.flat));
         let plane = flat.zip(self.viewer.window).map(|(r, w)| (size(r), w));
         let old = doc.view.bounds;
         let only = self.viewer.only.take().and_then(|id| doc.index(&id).ok());
@@ -1153,7 +1171,7 @@ fn chip(ui: &mut Ui, view: Rect, text: &str, button: Option<&str>, t: &Tokens) -
 }
 
 /// Etiqueta junto a un punto, siempre dentro de la vista.
-fn bubble(p: &egui::Painter, view: Rect, at: Pos2, text: &str, t: &Tokens) {
+pub fn bubble(p: &egui::Painter, view: Rect, at: Pos2, text: &str, t: &Tokens) {
     let g = p.layout_no_wrap(text.to_owned(), theme::mono(11.0), Color32::PLACEHOLDER);
     let size = g.size() + vec2(12.0, 7.0);
     let mut r = Rect::from_min_size(at + vec2(12.0, -12.0 - size.y), size);

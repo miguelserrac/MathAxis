@@ -294,7 +294,7 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 | Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `integrate_symbolic`, `limit`, `series`, `solve`, `find_features`, `linear_algebra` |
 | Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section`, `lyapunov`, `basins`, `solve_pde` |
 | Datos | `import_data`, `fit_model` |
-| Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `capture_view` |
+| Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `set_section`, `capture_view` |
 | Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `batch`, `undo`, `redo` |
 
 ## Compilar desde el código

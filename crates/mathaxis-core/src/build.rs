@@ -5,7 +5,7 @@ use crate::{
     document::{Command, Document, Row, RowType, Session},
     drag::{Goal, Handle},
     expr::{Expr, OpKind, Sym},
-    geo::Geo,
+    geo::{Geo, Skin},
     lexer::{lex, Tok},
     model::{Curve, Kind, Model, SurfaceForm},
     parser::{parse_row, RowAst},
@@ -263,6 +263,8 @@ pub fn figure_of(m: &Model, i: usize) -> Option<Geo> {
             dim: 3,
             f: s.value.clone(),
         },
+        Kind::Surface(s) => Geo::Skin(Box::new(Skin::Sheet((**s).clone()))),
+        Kind::Implicit { dim: 3, f, only } => Geo::level(f.clone(), only.clone()),
         _ => return None,
     })
 }
@@ -290,8 +292,15 @@ pub fn assemble(
             Pick::Row(id) | Pick::On(id, _) => {
                 let d = s.doc().clone();
                 let i = d.index(id)?;
-                let (name, edit) =
-                    name_of(&Model::build(&d), &d, i, &mut names).ok_or_else(lost)?;
+                let m = Model::build(&d);
+                let Some((name, edit)) = name_of(&m, &d, i, &mut names) else {
+                    // Una ecuación no tiene nombre: se copia.
+                    if !matches!(p, Pick::Row(_)) || figure_of(&m, i).is_none() {
+                        return Err(lost());
+                    }
+                    args.push(d.expressions[i].input.trim().to_owned());
+                    continue;
+                };
                 if let Some(c) = edit {
                     s.execute(c.clone(), "")?;
                     plan.edits.push(c);

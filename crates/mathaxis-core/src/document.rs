@@ -67,6 +67,18 @@ pub struct Style {
     pub opacity: f32,
     /// Color según la altura.
     pub by_height: bool,
+    /// Expresión que da el color de una superficie; vacía, el de la fila.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tint: String,
+    /// Valores de los extremos de la escala; sin ellos, los que aparecen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint_range: Option<[f64; 2]>,
+    /// Texto anclado al objeto; lo escrito entre `$` se compone como fórmula.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caption: String,
+    /// Lugar del texto a lo largo de una curva, de 0 a 1.
+    #[serde(default = "half", skip_serializing_if = "is_half")]
+    pub caption_at: f64,
     #[serde(default, skip_serializing_if = "is_default")]
     pub colormap: Colormap,
     /// Curvas de nivel sobre la superficie.
@@ -113,6 +125,14 @@ impl Style {
         })
     }
 
+    /// Expresión que da el color, si no es uniforme.
+    pub fn paint(&self) -> Option<&str> {
+        match self.tint.trim() {
+            "" => self.by_height.then_some(crate::model::tint::HEIGHT),
+            t => Some(t),
+        }
+    }
+
     pub fn is_limited(&self) -> bool {
         ["x", "y", "z"].iter().any(|n| self.domain.contains_key(*n))
     }
@@ -126,6 +146,10 @@ impl Default for Style {
             fill: Fill::Solid,
             opacity: 0.55,
             by_height: false,
+            tint: String::new(),
+            tint_range: None,
+            caption: String::new(),
+            caption_at: 0.5,
             colormap: Colormap::Ember,
             contours: false,
             projected: false,
@@ -162,6 +186,14 @@ impl Style {
         self.contour_count = self.contour_count.clamp(1, 60);
         self.density = self.density.clamp(3, 40);
         self.progress = fix(self.progress, 0.0, 1.0, 1.0);
+        self.caption_at = if self.caption_at.is_finite() {
+            self.caption_at.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        self.tint_range = self
+            .tint_range
+            .filter(|r| r[0].is_finite() && r[1].is_finite() && r[0] < r[1]);
         // Un intervalo vacío no significa nada.
         self.domain
             .retain(|_, r| r[0].is_finite() && r[1].is_finite() && r[0] < r[1]);
@@ -170,6 +202,12 @@ impl Style {
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
+}
+fn half() -> f64 {
+    0.5
+}
+fn is_half(x: &f64) -> bool {
+    *x == 0.5
 }
 fn is_one(x: &f64) -> bool {
     *x == 1.0
@@ -427,6 +465,16 @@ pub struct ClipPlane {
     pub offset: f64,
 }
 
+/// Plano `n · p = d` cuyo corte con lo que hay en el espacio se ve en el plano.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub normal: [f64; 3],
+    pub offset: f64,
+    /// Oculta además el lado `n · p > d`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub cut: bool,
+}
+
 /// Coordenadas con las que se leen los puntos y se dibuja la rejilla.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -470,6 +518,11 @@ pub struct View {
     pub equal: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<Pin>,
+    /// Sombras suaves donde las superficies se juntan.
+    #[serde(skip_serializing_if = "is_default")]
+    pub occlusion: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<Section>,
 }
 
 impl Default for View {
@@ -488,12 +541,27 @@ impl Default for View {
             lighting: true,
             equal: false,
             pins: Vec::new(),
+            occlusion: false,
+            section: None,
         }
     }
 }
 
 /// Planos de corte admitidos.
 pub const MAX_CLIPS: usize = 3;
+
+impl View {
+    /// Planos que ocultan una parte, contando el de la sección si corta.
+    pub fn cuts(&self) -> Vec<ClipPlane> {
+        let own = self.section.filter(|s| s.cut).map(|s| ClipPlane {
+            enabled: true,
+            normal: s.normal,
+            offset: s.offset,
+        });
+        let on = self.clip_planes.iter().filter(|c| c.enabled).copied();
+        on.chain(own).collect()
+    }
+}
 
 impl View {
     pub fn check(&self) -> Result<(), Msg> {
@@ -524,9 +592,10 @@ impl View {
         if self.clip_planes.len() > MAX_CLIPS {
             return Err(Msg::with(S::TooManyClips, [MAX_CLIPS.to_string()]));
         }
-        for p in &self.clip_planes {
-            let n: f64 = p.normal.iter().map(|x| x * x).sum();
-            if !(n.is_finite() && n > 0.0 && p.offset.is_finite()) {
+        let planes = self.clip_planes.iter().map(|c| (c.normal, c.offset));
+        for (normal, offset) in planes.chain(self.section.map(|s| (s.normal, s.offset))) {
+            let n: f64 = normal.iter().map(|x| x * x).sum();
+            if !(n.is_finite() && n > 0.0 && offset.is_finite()) {
                 return Err(S::BadClip.into());
             }
         }

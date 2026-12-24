@@ -193,7 +193,7 @@ pub(super) fn describe(g: &Geo, value: Value) -> Result<Answer, Msg> {
                 }
             }
         }
-        Geo::Plane { .. } | Geo::Graph { .. } => {}
+        Geo::Plane { .. } | Geo::Graph { .. } | Geo::Skin(_) => {}
     }
     Ok(s.out)
 }
@@ -236,7 +236,9 @@ fn many(s: &mut Sheet, l: &[Geo]) -> Result<(), Msg> {
 
 fn meet(s: &mut Sheet, a: &Geo, b: &Geo) -> Result<(), Msg> {
     let (fa, fb) = (figure::figure(a, s.value)?, figure::figure(b, s.value)?);
-    let bounded = a.is_bounded() || b.is_bounded();
+    let bounded = [&fa, &fb]
+        .iter()
+        .any(|g| figure::occupied(g, s.value).is_some());
     if !bounded {
         s.out.notes.push(S::OpenIntersection.into());
         return Ok(());

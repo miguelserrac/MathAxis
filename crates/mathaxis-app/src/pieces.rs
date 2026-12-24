@@ -348,6 +348,7 @@ pub fn build(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) 
                 let m = mathaxis_geometry::Mesh {
                     points: points.clone(),
                     triangles: triangles.clone(),
+                    ..Default::default()
                 }
                 .clip_box(&own);
                 if !m.triangles.is_empty() {

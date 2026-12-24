@@ -1,7 +1,7 @@
 //! Órdenes geométricas: de los nombres y los puntos escritos a las figuras.
 
 use super::*;
-use crate::geo::{self, Geo, Regular, Span, What};
+use crate::geo::{self, Geo, Regular, Skin, Span, What};
 
 /// Variable de los lugares geométricos que recorren un punto sin parámetro.
 const RUNNER: &str = "𝑡";
@@ -44,6 +44,14 @@ impl Resolver<'_> {
             }
             Expr::Var(v) if self.env.funcs.contains_key(v) => {
                 let (args, f) = self.body(v)?;
+                if let (Expr::Tuple(p), [a, b]) = (&f, &args[..]) {
+                    let over = |v: &Sym, hi| Range {
+                        var: v.clone(),
+                        lo: Expr::int(0),
+                        hi,
+                    };
+                    return sheet(p, over(a, tau()), over(b, Expr::Const(Const::Pi)));
+                }
                 scalar(&f)?;
                 let to = [Expr::var("x"), Expr::var("y")];
                 match args.len() {
@@ -61,14 +69,57 @@ impl Resolver<'_> {
                 self.construct(*o, a)
             }
             Expr::Op(OpKind::Intersect, a) if a.len() < 4 => self.crossing(a),
+            Expr::Op(OpKind::Equation, a) => self.skin(&a[0], &a[1]),
             Expr::Op(OpKind::Tangent, a) if self.is_figure(&a[0]) => self.touching(a),
             _ => self.plain(e),
         }
     }
 
+    /// Superficie que cumple una ecuación.
+    fn skin(&mut self, l: &Expr, r: &Expr) -> Res<Geo> {
+        let (l, r) = (self.resolve(l, &[])?, self.resolve(r, &[])?);
+        scalar(&l)?;
+        scalar(&r)?;
+        let mut only = Vec::new();
+        let l = split_restriction(l, &mut only);
+        let r = split_restriction(r, &mut only);
+        let mut f = l.clone().sub(r.clone());
+        if !has(&f, &["x", "y", "z", "r", "θ", "φ", "ρ"]) {
+            return Err(S::NoCoordinates.into());
+        }
+        f = zero_form(&to_cartesian(&f));
+        for c in &mut only {
+            c.lhs = to_cartesian(&c.lhs);
+            c.rhs = to_cartesian(&c.rhs);
+        }
+        Ok(match Geo::level(f, only) {
+            // Con la altura despejada no hace falta buscar la superficie.
+            Geo::Skin(s) if matches!(&*s, Skin::Level { only, .. } if only.is_empty()) => {
+                match (l, r) {
+                    (Expr::Var(z), f) | (f, Expr::Var(z)) if &*z == "z" && !f.has_var("z") => {
+                        Geo::Graph {
+                            dim: 3,
+                            f: to_cartesian(&f),
+                        }
+                    }
+                    _ => Geo::Skin(s),
+                }
+            }
+            g => g,
+        })
+    }
+
     /// Un punto o la gráfica de una función escrita ahí mismo.
     fn plain(&mut self, e: &Expr) -> Res<Geo> {
         match self.resolve(e, &[])? {
+            Expr::Tuple(v) if v.len() == 3 && has(&Expr::Tuple(v.clone()), &["u", "v"]) => {
+                let over = |v: &str, hi| Range {
+                    var: sym(v),
+                    lo: Expr::int(0),
+                    hi,
+                };
+                sheet(&v, over("u", tau()), over("v", Expr::Const(Const::Pi)))
+            }
             Expr::Tuple(v) if (2..=3).contains(&v.len()) => Ok(Geo::Point(v)),
             f if !matches!(f, Expr::Matrix(_)) && has(&f, &["x", "y"]) => Ok(Geo::Graph {
                 dim: if f.has_var("y") { 3 } else { 2 },
@@ -147,6 +198,11 @@ impl Resolver<'_> {
     fn crossing(&mut self, a: &[Expr]) -> Res<Geo> {
         let (g, h) = (self.object(&a[0])?, self.object(&a[1])?);
         let names = [a[0].to_string(), a[1].to_string()];
+        let flat =
+            |e: &Expr| matches!(e, Expr::Op(OpKind::Equation, _)) && !has(e, &["z", "φ", "ρ"]);
+        if flat(&a[0]) && flat(&a[1]) {
+            return Err(Msg::with(S::FlatEquations, names));
+        }
         if g.dim() != h.dim() {
             return Err(S::MixedDimensions.into());
         }
@@ -472,6 +528,20 @@ impl Resolver<'_> {
             _ => Err(wrong(OpKind::Intersect, e)),
         }
     }
+}
+
+/// Superficie paramétrica con sus dos intervalos.
+fn sheet(p: &[Expr], a: Range, b: Range) -> Res<Geo> {
+    let [x, y, z] = p else {
+        return Err(S::SurfaceNeeds3.into());
+    };
+    Ok(Geo::Skin(Box::new(Skin::Sheet(Surface {
+        form: SurfaceForm::Param,
+        vars: [a.var, b.var],
+        dom: [Dom::Fixed(a.lo, a.hi), Dom::Fixed(b.lo, b.hi)],
+        pos: [x.clone(), y.clone(), z.clone()],
+        value: Expr::int(0),
+    }))))
 }
 
 fn is_coordinate(v: &str) -> bool {

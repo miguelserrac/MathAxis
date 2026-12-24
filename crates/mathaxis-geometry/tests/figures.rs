@@ -155,3 +155,140 @@ fn lines_and_curves_meet_at_points() {
     let m = met(&["f(x) = 1/x", "intersect(segment((-1, 0.5), (1, 0.5)), f)"]);
     assert!(m.points.is_empty(), "{:?}", m.points);
 }
+
+#[test]
+fn surfaces_with_an_equation_are_intersected() {
+    let torus = "T(u, v) = ((2 + cos v) cos u, (2 + cos v) sin u, sin v), u = 0..2pi, v = 0..2pi";
+    let torus = torus.split(", u =").next().unwrap();
+    for (rows, length, pieces, tol) in [
+        // Ventana de Viviani: 8 √2 E(1/√2).
+        (
+            &["intersect(x^2 + y^2 + z^2 = 4, (x - 1)^2 + y^2 = 1)"][..],
+            15.280791,
+            0,
+            1e-3,
+        ),
+        (
+            &["intersect(x^2 + y^2 + z = 5, x^2 + y^2/4 = 1)"],
+            0.0,
+            0,
+            0.0,
+        ),
+        (&["intersect(z = x^2 + y^2, z = 1)"], 2.0 * PI, 1, 1e-3),
+        (
+            &["intersect(z = 4 - x^2 - y^2, z = x^2 + y^2)"],
+            2.0 * PI * 2f64.sqrt(),
+            1,
+            1e-3,
+        ),
+        (&["intersect(x^2 + y^2 = 1 {y > 0}, z = 1)"], PI, 1, 1e-3),
+        (&["intersect(r = 1, z = 1)"], 2.0 * PI, 1, 1e-3),
+        // Media vuelta del toro, que en `v` solo llega a pi: círculos en z = 0,5.
+        (&[torus, "intersect(T, z = 1/2)"], 8.0 * PI, 2, 1e-3),
+        (
+            &[
+                "S(u, v) = (cos u, sin u, v)",
+                "intersect(S, x^2 + y^2 + z^2 = 2)",
+            ],
+            2.0 * PI,
+            1,
+            1e-3,
+        ),
+        // Dos superficies paramétricas.
+        (
+            &[
+                "S(u, v) = (cos u, sin u, v)",
+                "T(u, v) = (2 sin v cos u, 2 sin v sin u, 2 cos v)",
+                "intersect(S, T)",
+            ],
+            2.0 * PI,
+            1,
+            1e-3,
+        ),
+    ] {
+        let m = met(rows);
+        let l: f64 = m.curves.iter().map(|c| line_length(c)).sum();
+        if length == 0.0 {
+            assert!(l > 4.0, "{rows:?}: {l}");
+            continue;
+        }
+        assert!(
+            (l - length).abs() < tol * length,
+            "{rows:?}: {l} y no {length}"
+        );
+        if pieces > 0 {
+            assert_eq!(m.curves.len(), pieces, "{rows:?}");
+        }
+    }
+}
+
+#[test]
+fn planes_and_spheres_are_recognized() {
+    let circle = geo(&["intersect(x^2 + y^2 + z^2 - 2x = 3, x + y + z = 1)"]);
+    let Geo::Circle { c, r, .. } = &circle else {
+        panic!("{circle:?}")
+    };
+    // El plano pasa por el centro (1, 0, 0).
+    let c: Vec<String> = c.iter().map(|e| e.to_string()).collect();
+    assert_eq!((c.join(","), r.to_string()), ("1,0,0".into(), "2".into()));
+    assert!(matches!(
+        geo(&["intersect(x + y = 1, z = 2 x)"]),
+        Geo::Line { .. }
+    ));
+}
+
+#[test]
+fn lines_pierce_every_surface() {
+    for (rows, want) in [
+        (
+            &[
+                "S(u, v) = (cos u, sin u, v)",
+                "intersect(S, line((-3, 0, 1), (3, 0, 2)))",
+            ][..],
+            vec![-1.0, 1.0],
+        ),
+        (
+            &["intersect(x^2 + y^2/4 + z^2 = 1, line((0, 0, 0), (1, 0, 0)))"],
+            vec![-1.0, 1.0],
+        ),
+        (
+            &["intersect(z = x^3 {x > 1/2}, line((0, 0, 0), (1, 0, 1)))"],
+            vec![1.0],
+        ),
+    ] {
+        let mut x: Vec<f64> = met(rows).points.iter().map(|p| p[0]).collect();
+        x.sort_by(f64::total_cmp);
+        assert_eq!(x.len(), want.len(), "{rows:?}: {x:?}");
+        assert!(
+            x.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-9),
+            "{x:?}"
+        );
+    }
+}
+
+#[test]
+fn cuts_along_an_edge_of_the_mesh_are_whole() {
+    use mathaxis_core::geo::Geo;
+    use mathaxis_geometry::figure::{line_length, meet};
+    // El plano pasa por los nudos del cilindro.
+    let c = Geo::Cylinder {
+        a: vec![0.0, 0.0, -2.0],
+        b: vec![0.0, 0.0, 2.0],
+        r: 1.0,
+    };
+    for n in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]] {
+        let p = Geo::Plane {
+            p: vec![0.0; 3],
+            n: n.to_vec(),
+        };
+        let m = meet(&c, &p, &|_| None, &[[-5.0, 5.0]; 3]).unwrap();
+        let all: f64 = m.curves.iter().map(|l| line_length(l)).sum();
+        assert!((all - 12.0).abs() < 1e-6, "{n:?} {all}");
+    }
+    // Por la costura del medio toro que se dibuja por defecto, donde empieza y termina una de sus variables.
+    let m = met(&[
+        "intersect(((2 + cos(v)) cos(u), (2 + cos(v)) sin(u), sin(v)), plane((0, 0, 0), (0, 1, 0)))",
+    ]);
+    let all: f64 = m.curves.iter().map(|l| line_length(l)).sum();
+    assert!((all - 2.0 * std::f64::consts::PI).abs() < 1e-2, "{all}");
+}

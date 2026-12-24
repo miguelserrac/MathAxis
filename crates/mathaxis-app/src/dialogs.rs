@@ -147,6 +147,10 @@ const SYNTAX: &[(S, &[(&str, S)])] = &[
                 S::HelpMeet,
             ),
             (
+                "intersect(x^2 + y^2 + z^2 = 9, z = x y / 3)",
+                S::HelpMeetSurfaces,
+            ),
+            (
                 "intersect(line((0, 0), (3, 2)), circle((0, 0), 2), 2)",
                 S::HelpNth,
             ),

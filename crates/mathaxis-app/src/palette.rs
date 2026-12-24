@@ -111,6 +111,7 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::Side(Side::Xz),
             Cmd::Side(Side::Yz),
             Cmd::Levels,
+            Cmd::Slice,
             Cmd::Cut3,
             Cmd::Animate,
             Cmd::Rows,

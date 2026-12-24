@@ -377,10 +377,15 @@ impl Gen<'_> {
 /// Función WGSL `name(c: vec4f)` que deja las salidas `outs` del programa en
 /// `o` y devuelve si todas están definidas.
 pub fn function(p: &Program, name: &str, outs: usize) -> Result<String, Msg> {
+    function_of(p, name, 0..outs)
+}
+
+/// Como [`function`], con las salidas de un intervalo.
+pub fn function_of(p: &Program, name: &str, outs: std::ops::Range<usize>) -> Result<String, Msg> {
     if p.params.len() > MAX_PARAMS || p.coords.len() > 4 {
         return Err(S::TooComplex.into());
     }
-    let outs = &p.outs[..outs];
+    let outs = &p.outs[outs];
     let mut used = vec![false; p.ops.len()];
     let mut stack = outs.to_vec();
     while let Some(i) = stack.pop() {

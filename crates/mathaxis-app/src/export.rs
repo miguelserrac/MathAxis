@@ -138,7 +138,7 @@ pub fn build(
     {
         m = m.clip_box(&b);
     }
-    for c in doc.view.clip_planes.iter().filter(|c| c.enabled) {
+    for c in doc.view.cuts() {
         m = m.clip(c.normal, c.offset);
     }
     m = m.weld(tol).scaled(o.scale);

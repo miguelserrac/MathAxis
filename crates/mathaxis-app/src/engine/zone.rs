@@ -271,6 +271,15 @@ pub fn is_deep(eye: &Eye) -> bool {
     eye.open && (0..3).any(|k| (eye.center[k] / eye.unit[k]).abs() > DEEP)
 }
 
+/// Zona que se mira, a saltos de factor 2.
+pub fn steady(eye: &Eye) -> Range3 {
+    std::array::from_fn(|k| {
+        let u = 2f64.powf(eye.unit[k].log2().ceil());
+        let c = (eye.center[k] / u).round() * u;
+        [c - 1.6 * u, c + 1.6 * u]
+    })
+}
+
 impl Engine {
     /// Cuerpo de la fila `i` si lo tiene; se calcula en segundo plano.
     pub fn body(&mut self, doc: &Document, i: usize) -> Option<Arc<Res<Body>>> {
@@ -411,11 +420,7 @@ impl Engine {
             }
         }
         // Zona a saltos de factor 2: los colores no cambian al mínimo movimiento.
-        let near: Range3 = std::array::from_fn(|k| {
-            let u = 2f64.powf(eye.unit[k].log2().ceil());
-            let c = (eye.center[k] / u).round() * u;
-            [c - 1.6 * u, c + 1.6 * u]
-        });
+        let near = steady(eye);
         let kind =
             Self::solid_kind(&self.model.rows[i].kind).or_else(|| match &self.model.rows[i].kind {
                 Kind::Calc(c) => calc_view(c),

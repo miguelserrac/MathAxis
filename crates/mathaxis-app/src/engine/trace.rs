@@ -301,7 +301,7 @@ fn pace(eye: &Eye, ray: &Ray) -> f64 {
 /// Si un punto queda dentro de la caja y de los planos de corte.
 fn kept(doc: &Document, eye: &Eye) -> impl Fn(&[f64; 3]) -> bool {
     let frame = doc.view.bounds.axes();
-    let clips = doc.view.clip_planes.clone();
+    let clips = doc.view.cuts();
     let open = eye.open;
     move |p| {
         let inside = open
@@ -312,7 +312,6 @@ fn kept(doc: &Document, eye: &Eye) -> impl Fn(&[f64; 3]) -> bool {
         inside
             && clips
                 .iter()
-                .filter(|c| c.enabled)
                 .all(|c| (0..3).map(|k| c.normal[k] * p[k]).sum::<f64>() <= c.offset + 1e-9)
     }
 }

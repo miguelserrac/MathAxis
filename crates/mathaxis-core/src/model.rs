@@ -7,6 +7,7 @@ mod pde;
 mod plane;
 mod sequence;
 mod study;
+pub mod tint;
 
 pub use data::{columnar, length, Series, TableModel};
 use list::is_list;
@@ -1821,7 +1822,7 @@ impl Kind {
             }
             Kind::Sequence(s) => std::iter::once(&s.rhs).chain(&s.start).for_each(f),
             Kind::Geo(g) => {
-                g.graphs(&mut |_, e| f(e));
+                g.functions(f);
                 g.visit(f);
             }
             Kind::Calc(c) => c.exprs(f),
@@ -1857,9 +1858,9 @@ impl Kind {
             Kind::Calc(c) => c.bound(),
             Kind::Each(k, _) => k.coords(),
             Kind::Geo(g) => {
-                let mut n = 1;
-                g.graphs(&mut |dim, _| n = n.max(dim));
-                ["x", "y"][..n - 1].to_vec()
+                let mut v = Vec::new();
+                g.coords(&mut v);
+                v
             }
             _ => vec![],
         }

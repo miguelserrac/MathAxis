@@ -4,6 +4,7 @@ use super::*;
 use mathaxis_core::{
     colormap::Colormap,
     document::{AngleUnit, Animation, Dash, Document, Fill, ParamPatch, RowType, Style, ViewMode},
+    model::tint,
     Command,
 };
 use serde_json::json;
@@ -177,7 +178,7 @@ enum DashArg {
     Dotted,
 }
 
-/// Every map but `balance`, which has a neutral middle, goes from dark to light.
+/// Every map but `balance` and `relief`, which have a neutral middle, goes from dark to light.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum MapArg {
@@ -187,6 +188,8 @@ pub(super) enum MapArg {
     Magma,
     Gray,
     Balance,
+    /// Blue, gray and burnt orange.
+    Relief,
 }
 
 impl From<MapArg> for Colormap {
@@ -198,6 +201,7 @@ impl From<MapArg> for Colormap {
             MapArg::Magma => Colormap::Magma,
             MapArg::Gray => Colormap::Gray,
             MapArg::Balance => Colormap::Balance,
+            MapArg::Relief => Colormap::Relief,
         }
     }
 }
@@ -214,7 +218,20 @@ struct StylePatch {
     /// Opacity of translucent surfaces and regions, 0 to 1.
     opacity: Option<f32>,
     color_by_height: Option<bool>,
-    /// Colours of a fractal or of a colour map.
+    /// Text anchored to the object in the view. What is between `$` is typeset as a formula and
+    /// what is between braces is replaced by its value: "Area $a^2$ = {a^2}". Empty to remove.
+    caption: Option<String>,
+    /// Place of the caption along a curve, 0 to 1.
+    caption_position: Option<f64>,
+    /// Colour each point of a surface or solid by a value: `height`, `curvature` (Gaussian),
+    /// `mean_curvature`, or any expression of x, y, z, the parameters and the variables of a
+    /// parametric surface, such as "x^2 + y^2". An empty string returns to the plain colour.
+    color_by: Option<String>,
+    /// Values at both ends of the colour scale; null adapts it to what is seen.
+    #[serde(deserialize_with = "present")]
+    #[schemars(with = "Option<[f64; 2]>")]
+    color_range: Option<Option<[f64; 2]>>,
+    /// Colours of `color_by`, of a fractal or of a colour map.
     colormap: Option<MapArg>,
     /// Contour lines on the surface.
     contours: Option<bool>,
@@ -241,6 +258,13 @@ struct StylePatch {
     domain: Option<BTreeMap<String, Option<[f64; 2]>>>,
 }
 
+/// Distingue un campo nulo de uno que falta.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 impl StylePatch {
     fn apply(&self, s: &mut Style) -> Result<(), String> {
         for (k, r) in self.domain.iter().flatten() {
@@ -255,11 +279,34 @@ impl StylePatch {
         macro_rules! set {
             ($($from:ident => $to:ident),*) => { $(if let Some(x) = self.$from { s.$to = x; })* };
         }
-        set!(width => width, opacity => opacity, color_by_height => by_height,
-             contours => contours, projected_contours => projected,
+        set!(width => width, opacity => opacity, contours => contours, projected_contours => projected,
              contour_count => contour_count, grid => grid, arrow_density => density,
              arrows => arrows, streamlines => streamlines, trail => trail, flow => flow, label => label,
              progress => progress, svd_steps => svd);
+        if let Some(t) = &self.caption {
+            s.caption = t.trim().into();
+        }
+        if let Some(x) = self.caption_position {
+            s.caption_at = x;
+        }
+        if let Some(on) = self.color_by_height {
+            s.by_height = on;
+            s.tint.clear();
+        }
+        if let Some(t) = &self.color_by {
+            s.by_height = t.trim() == tint::HEIGHT;
+            s.tint = if s.by_height {
+                String::new()
+            } else {
+                t.trim().into()
+            };
+        }
+        if let Some(r) = self.color_range {
+            if r.is_some_and(|r| !(r[0].is_finite() && r[1].is_finite() && r[0] < r[1])) {
+                return Err("color_range must be [min, max] with min < max, or null.".into());
+            }
+            s.tint_range = r;
+        }
         if let Some(m) = self.colormap {
             s.colormap = m.into();
         }
@@ -377,6 +424,9 @@ pub(super) fn describe(doc: &Document, m: &Model, i: usize, results: Option<&Con
     }
     if let Some(n) = &r.name {
         v["name"] = json!(&**n);
+    }
+    if let Some(Err(e)) = row.style.paint().map(|t| m.tint(&r.kind, t)) {
+        v["color_error"] = json!(en(&e));
     }
     if let Some(e) = &r.error {
         v["error"] = json!({ "message": en(&e.msg), "character": e.pos + 1 });

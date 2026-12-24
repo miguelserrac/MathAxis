@@ -22,7 +22,8 @@ pub fn tools() -> Vec<Tool> {
              what it is built from: names (\"A\"), ids of rows, coordinates (\"(1, 2)\" or \
              \"(1, 2, 3)\"), numbers or expressions (\"2\", \"r\", \"distance(A, B)\"). Coordinates \
              become named points that can be moved later with move_point; everything built on them \
-             follows. Later steps can use the names given in earlier ones. Example: \
+             follows. Later steps can use the names given in earlier ones. intersect also takes \
+             surfaces: rows with an equation in x, y, z, or parametric ones. Example: \
              [{\"object\": \"polygon\", \"from\": [\"(0, 0)\", \"(4, 0)\", \"(1, 3)\"], \"name\": \"T\"}, \
              {\"object\": \"area\", \"from\": [\"T\"]}]. All the steps are one undo step; if one is \
              not valid nothing changes.",

@@ -13,6 +13,7 @@ use mathaxis_geometry::{
     field::{self, Field, Flow},
     implicit2::{self, Lattice},
     mesh::{self, Mesh},
+    net::Net,
     pick::{self, Ray},
     surface::SurfaceProgram,
     ticks, write,
@@ -414,4 +415,95 @@ fn ticks_are_round() {
     assert_eq!(ticks::label(1500000.0, 500000.0), "1.5e6");
     let l = ticks::levels(-1.5, 1.5, 12);
     assert!((6..=16).contains(&l.len()), "{l:?}");
+}
+
+fn program(s: &str) -> (SurfaceProgram, [[f64; 2]; 2]) {
+    let Kind::Surface(f) = kind(s) else {
+        panic!("{s}")
+    };
+    let p = SurfaceProgram::new(&f).unwrap();
+    let d = p.domain(&Bounds::default().axes(), &Default::default(), &none);
+    (p, d.unwrap())
+}
+
+/// Mayor distancia en vertical entre `z = f(x, y)` y su malla.
+fn worst(p: &SurfaceProgram, m: &Mesh) -> f64 {
+    let b = p.prog.bind(&none);
+    let mut ev = b.evaluator();
+    let mut out = vec![0.0; p.prog.outs.len()];
+    let mid = |t: &[u32; 3]| -> [f64; 3] {
+        std::array::from_fn(|k| t.iter().map(|i| m.points[*i as usize][k]).sum::<f64>() / 3.0)
+    };
+    m.triangles
+        .iter()
+        .map(|t| {
+            let c = mid(t);
+            ev.eval(&[c[0], c[1]], &mut out);
+            (out[2] - c[2]).abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn nets_are_finer_where_the_surface_bends() {
+    let (p, d) = program("z = 3 exp(-20((x - 1.3)^2 + (y + 0.7)^2))");
+    let b = p.prog.bind(&none);
+    let net = Net::adapt(&b, d, [1.0; 3], 32, 4, 0.004, 40_000);
+    let m = mesh::over(&b, d, &net, None);
+    let same = (m.triangles.len() as f64 / 2.0).sqrt() as usize;
+    let flat = mesh::grid(&b, d, same, same);
+    // Con los mismos triángulos, el error baja más de un orden de magnitud.
+    let (a, u) = (worst(&p, &m), worst(&p, &flat));
+    assert!(a < 0.012 && a * 10.0 < u, "{a} {u} {}", m.triangles.len());
+    assert!(m.triangles.len() < 12_000, "{}", m.triangles.len());
+
+    // Un plano no necesita más que la red de partida.
+    let (p, d) = program("z = x + 2y");
+    let net = Net::adapt(&p.prog.bind(&none), d, [1.0; 3], 16, 4, 1e-3, 40_000);
+    assert_eq!(net.triangles.len(), 512);
+}
+
+#[test]
+fn adaptive_nets_have_no_cracks() {
+    let s = "((3+cos(v)) cos(u), (3+cos(v)) sin(u), sin(v) + 0.5exp(-9(u-2)^2) cos(3v)), \
+             u = 0..2pi, v = 0..2pi";
+    let (p, d) = program(s);
+    let b = p.prog.bind(&none);
+    let net = Net::adapt(&b, d, [1.0; 3], 24, 3, 0.004, 40_000);
+    let m = mesh::over(&b, d, &net, None).weld(1e-6);
+    assert!(m.is_watertight(), "{} triángulos", m.triangles.len());
+    let sizes: std::collections::BTreeSet<u32> =
+        net.at.iter().map(|p| (1.0 / p[2]).round() as u32).collect();
+    assert!(sizes.len() >= 2, "{sizes:?}");
+    // El tamaño no pasa del tope aunque haya un polo.
+    let (p, d) = program("z = 1/(x^2 - y^2)");
+    let net = Net::adapt(&p.prog.bind(&none), d, [1.0; 3], 32, 5, 1e-4, 9000);
+    assert!(net.triangles.len() < 80_000, "{}", net.triangles.len());
+}
+
+#[test]
+fn colors_follow_every_mesh_operation() {
+    let Kind::Surface(f) = kind("z = x + y") else {
+        panic!()
+    };
+    let two = Expr::int(2);
+    let tint = Expr::Mul(vec![two, Expr::var("x")]);
+    let p = SurfaceProgram::painted(&f, Some(&tint)).unwrap();
+    let d = p.domain(&Bounds::default().axes(), &Default::default(), &none);
+    let m = mesh::over(&p.prog.bind(&none), d.unwrap(), &Net::uniform(9, 9), p.tint);
+    let ok = |m: &Mesh| {
+        assert_eq!(m.paint.len(), m.points.len());
+        assert!(!m.points.is_empty());
+        for (p, c) in m.points.iter().zip(&m.paint) {
+            assert!((2.0 * p[0] - c).abs() < 1e-9, "{p:?} {c}");
+        }
+    };
+    ok(&m);
+    let cut = m.clip([1.0, 0.5, 0.0], 0.7).weld(1e-9);
+    ok(&cut);
+    ok(&cut.close_with_base(-20.0));
+    let mut two = cut.clone();
+    two.append(&cut);
+    ok(&two);
+    assert_eq!(cut.thicken(0.1).paint.len(), 2 * cut.points.len());
 }

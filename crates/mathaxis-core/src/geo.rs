@@ -3,7 +3,9 @@
 //! parámetro llega a todo lo que depende de él.
 
 use crate::{
+    calculus::diff,
     expr::{Branch, CmpOp, Cond, Const, Expr, Func},
+    model::{Dom, Surface},
     program::eval_const,
     simplify::canonical,
     strings::S,
@@ -88,6 +90,8 @@ pub enum Geo<T = Expr> {
         dim: usize,
         f: Expr,
     },
+    /// Superficie escrita por el usuario.
+    Skin(Box<Skin>),
     /// Varias soluciones; alguna puede no existir.
     Many(Vec<Geo<T>>),
     /// Intersección sin forma cerrada: se calcula al dibujarla.
@@ -97,6 +101,15 @@ pub enum Geo<T = Expr> {
         value: T,
         of: Vec<Geo<T>>,
     },
+}
+
+/// Superficie que no es una de las figuras.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Skin {
+    /// `f(x, y, z) = 0` donde se cumplen las condiciones.
+    Level { f: Expr, only: Vec<Cond> },
+    /// Paramétrica, o en coordenadas cilíndricas o esféricas.
+    Sheet(Surface),
 }
 
 impl<T> Geo<T> {
@@ -114,7 +127,7 @@ impl<T> Geo<T> {
             Geo::Solid {
                 v, area, volume, ..
             } => v.iter().flatten().chain([area, volume]).for_each(f),
-            Geo::Graph { .. } => {}
+            Geo::Graph { .. } | Geo::Skin(_) => {}
             Geo::Many(v) => v.iter().for_each(|g| g.visit(f)),
             Geo::Meet(a, b) => {
                 a.visit(f);
@@ -178,6 +191,7 @@ impl<T> Geo<T> {
                 dim: *dim,
                 f: f.clone(),
             },
+            Geo::Skin(s) => Geo::Skin(s.clone()),
             Geo::Many(v) => Geo::Many(v.iter().map(|g| g.map(f)).collect()),
             Geo::Meet(a, b) => Geo::Meet(Box::new(a.map(f)), Box::new(b.map(f))),
             Geo::Measure { what, value, of } => Geo::Measure {
@@ -213,6 +227,7 @@ impl<T> Geo<T> {
                 | Geo::Cone { .. }
                 | Geo::Solid { .. }
                 | Geo::Graph { dim: 3, .. }
+                | Geo::Skin(_)
         )
     }
 
@@ -221,6 +236,10 @@ impl<T> Geo<T> {
         match self {
             Geo::Line { span, .. } => *span == Span::Segment,
             Geo::Plane { .. } | Geo::Graph { .. } => false,
+            Geo::Skin(s) => match &**s {
+                Skin::Level { .. } => false,
+                Skin::Sheet(s) => s.dom.iter().all(|d| matches!(d, Dom::Fixed(..))),
+            },
             Geo::Many(v) => v.iter().all(Geo::is_bounded),
             Geo::Meet(a, b) => a.is_bounded() || b.is_bounded(),
             _ => true,
@@ -243,6 +262,7 @@ impl<T> Geo<T> {
             Geo::Cone { .. } => S::Cone,
             Geo::Solid { .. } => S::Polyhedron,
             Geo::Graph { .. } => S::Function,
+            Geo::Skin(_) => S::Surface,
             Geo::Many(v) => match v.first() {
                 Some(Geo::Line { .. }) => S::Lines,
                 _ => S::Points,
@@ -267,19 +287,131 @@ impl What {
 }
 
 impl Geo {
-    /// Funciones de las gráficas que intervienen.
-    pub fn graphs<'a>(&'a self, f: &mut dyn FnMut(usize, &'a Expr)) {
+    /// Funciones de las gráficas y superficies que intervienen.
+    pub fn functions<'a>(&'a self, f: &mut dyn FnMut(&'a Expr)) {
         match self {
-            Geo::Graph { dim, f: e } => f(*dim, e),
-            Geo::Many(v) => v.iter().for_each(|g| g.graphs(f)),
+            Geo::Graph { f: e, .. } => f(e),
+            Geo::Skin(s) => match &**s {
+                Skin::Level { f: e, only } => {
+                    f(e);
+                    only.iter().for_each(|c| {
+                        f(&c.lhs);
+                        f(&c.rhs);
+                    });
+                }
+                Skin::Sheet(s) => {
+                    s.pos.iter().for_each(&mut *f);
+                    for d in &s.dom {
+                        if let Dom::Fixed(a, b) = d {
+                            f(a);
+                            f(b);
+                        }
+                    }
+                }
+            },
+            Geo::Many(v) => v.iter().for_each(|g| g.functions(f)),
             Geo::Meet(a, b) => {
-                a.graphs(f);
-                b.graphs(f);
+                a.functions(f);
+                b.functions(f);
             }
-            Geo::Measure { of, .. } => of.iter().for_each(|g| g.graphs(f)),
+            Geo::Measure { of, .. } => of.iter().for_each(|g| g.functions(f)),
             _ => {}
         }
     }
+
+    /// Variables de esas funciones.
+    pub fn coords<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match self {
+            Geo::Graph { dim, .. } => out.extend(&["x", "y"][..dim - 1]),
+            Geo::Skin(s) => match &**s {
+                Skin::Level { .. } => out.extend(["x", "y", "z"]),
+                Skin::Sheet(s) => out.extend(s.vars.iter().map(|v| &**v)),
+            },
+            Geo::Many(v) => v.iter().for_each(|g| g.coords(out)),
+            Geo::Meet(a, b) => {
+                a.coords(out);
+                b.coords(out);
+            }
+            Geo::Measure { of, .. } => of.iter().for_each(|g| g.coords(out)),
+            _ => {}
+        }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|v| seen.insert(*v));
+    }
+
+    /// Superficie `f(x, y, z) = 0`; un plano o una esfera se reconocen, y sus
+    /// cortes son exactos.
+    pub fn level(f: Expr, only: Vec<Cond>) -> Geo {
+        let known = only
+            .is_empty()
+            .then(|| plane_of(&f).or_else(|| sphere_of(&f)));
+        known
+            .flatten()
+            .unwrap_or_else(|| Geo::Skin(Box::new(Skin::Level { f, only })))
+    }
+}
+
+const XYZ: [&str; 3] = ["x", "y", "z"];
+
+fn at_origin(e: &Expr) -> Expr {
+    fold(&e.subst(&|v| XYZ.contains(&v).then(|| Expr::int(0))))
+}
+
+/// Derivadas de `f` por coordenadas, si ninguna de ellas depende del punto.
+fn gradient(f: &Expr) -> Option<V> {
+    XYZ.iter()
+        .map(|v| diff(f, v, 1).ok().map(|e| canonical(&e)))
+        .collect()
+}
+
+fn fixed(e: &Expr) -> bool {
+    !XYZ.iter().any(|v| e.has_var(v))
+}
+
+fn plane_of(f: &Expr) -> Option<Geo> {
+    if f.size() > FOLD {
+        return None;
+    }
+    let n = gradient(f)?;
+    if !n.iter().all(fixed) || n.iter().all(Expr::is_zero) {
+        return None;
+    }
+    let k = div(&at_origin(f).neg(), &dot(&n, &n));
+    let p = n.iter().map(|x| fold(&mul(&k, x))).collect();
+    Some(Geo::Plane { p, n })
+}
+
+fn sphere_of(f: &Expr) -> Option<Geo> {
+    if f.size() > FOLD {
+        return None;
+    }
+    let g = gradient(f)?;
+    let k = canonical(&diff(&g[0], "x", 1).ok()?);
+    if !fixed(&k) || k.is_zero() {
+        return None;
+    }
+    // El gradiente de una esfera es `k (p - c)`: crece igual en los tres ejes.
+    for (i, e) in g.iter().enumerate() {
+        for (j, v) in XYZ.iter().enumerate() {
+            let d = canonical(&diff(e, v, 1).ok()?);
+            if (i == j && d != k) || (i != j && !d.is_zero()) {
+                return None;
+            }
+        }
+    }
+    let c: V = g
+        .iter()
+        .map(|e| fold(&div(&at_origin(e).neg(), &k)))
+        .collect();
+    let r2 = fold(&minus(
+        &dot(&c, &c),
+        &div(&mul(&Expr::int(2), &at_origin(f)), &k),
+    ));
+    if constant(&r2).is_some_and(|r| r <= 0.0) {
+        return None;
+    }
+    let r = fold(&Expr::func(Func::Sqrt, r2));
+    Some(Geo::Sphere { c, r })
 }
 
 // ----------------------------------------------------------------- vectores

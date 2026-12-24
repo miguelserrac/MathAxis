@@ -1112,6 +1112,7 @@ impl App {
                 self.settings.inspector = true;
                 self.tab = InspectorTab::View;
             }
+            Cmd::Slice => self.toggle_slice(),
             Cmd::Animate => self.animate(),
             Cmd::Tool(t) => match tools::rows(t, &self.engine.model, &self.doc, self.index()) {
                 Ok(rows) => {

@@ -2,13 +2,13 @@ struct Varying {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
     @location(1) world: vec3f,
+    @location(2) cell: f32,
 }
 
+// `t` recorre el dominio de 0 a 1; z es el lado de su celda.
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> Varying {
-    let nu = u32(item.grid.x) + 1u;
-    let t = vec2f(f32(i % nu) / item.grid.x, f32(i / nu) / item.grid.y);
-    let uv = mix(item.dom.xz, item.dom.yw, t);
+fn vs(@location(0) t: vec3f) -> Varying {
+    let uv = mix(item.dom.xz, item.dom.yw, t.xy);
     var out: Varying;
     let ok = position(vec4f(uv, 0.0, 0.0));
     // Lo muy lejano se acota para no perder precisión al interpolar.
@@ -16,18 +16,23 @@ fn vs(@builtin(vertex_index) i: u32) -> Varying {
     let p = clamp(vec3f(o[0], o[1], o[2]), g.center.xyz - span, g.center.xyz + span);
     out.world = p;
     out.uv = uv;
-    out.clip = g.vp * vec4f(to_norm(p), 1.0);
+    out.cell = t.z;
+    out.clip = framed(g.vp * vec4f(to_norm(p), 1.0));
     return out;
 }
 
+struct Shown {
+    color: vec4f,
+    fade: f32,
+}
 struct Pixel {
     @location(0) color: vec4f,
     @builtin(sample_mask) mask: u32,
 }
 
-@fragment
-fn fs(in: Varying) -> Pixel {
-    let cell = abs(item.dom.yw - item.dom.xz) / item.grid.xy;
+// Color premultiplicado y, si es opaca, lo que queda al desvanecerse.
+fn paint(in: Varying) -> Shown {
+    let cell = abs(item.dom.yw - item.dom.xz) * in.cell;
     let gu = line(in.uv.x, max(item.grid.z, 1e-20), 0.55);
     let gv = line(in.uv.y, max(item.grid.w, 1e-20), 0.55);
     let ok = position(vec4f(in.uv, 0.0, 0.0));
@@ -53,14 +58,14 @@ fn fs(in: Varying) -> Pixel {
     if (any(q < item.vol_lo.xyz) || any(q > item.vol_hi.xyz)) { discard; }
     let fade = fade_at(q, item.vol_lo.w);
     if (fade <= 0.0) { discard; }
-    var color = base_color(p);
+    var color = base_color(vec4f(in.uv, 0.0, 0.0));
     var mesh = 0.0;
     if (item.grid.z > 0.0) { mesh = max(gu, gv); }
     var alpha = item.color.a;
     if (item.flags.x > 0.5 && item.flags.x < 1.5) {
         let m = max(mesh, level);
         if (m < 0.03) { discard; }
-        return Pixel(vec4f(color * m, m) * fade, 15u);
+        return Shown(vec4f(color * m, m) * fade, 1.0);
     }
     color = shade(color, n, q);
     if (item.flags.x > 1.5) {
@@ -71,8 +76,21 @@ fn fs(in: Varying) -> Pixel {
     color = mix(color, ink, 0.28 * mesh);
     color = mix(color, select(vec3f(0.08), vec3f(0.97), g.viewport.w > 0.5), 0.8 * level);
     alpha = max(alpha, 0.85 * level);
-    if (item.flags.x > 1.5) { return Pixel(vec4f(color * alpha, alpha) * fade, 15u); }
-    let mask = coverage(fade, in.clip.xy);
+    let shown = vec4f(color * alpha, alpha);
+    if (item.flags.x > 1.5) { return Shown(shown * fade, 1.0); }
+    return Shown(shown, fade);
+}
+
+@fragment
+fn fs(in: Varying) -> Pixel {
+    let s = paint(in);
+    let mask = coverage(s.fade, in.clip.xy);
     if (mask == 0u) { discard; }
-    return Pixel(vec4f(color * alpha, alpha), mask);
+    return Pixel(s.color, mask);
+}
+
+@fragment
+fn fs_peel(in: Varying) -> Peeled {
+    let s = paint(in);
+    return peeled(s.color, in.clip);
 }

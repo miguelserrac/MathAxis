@@ -2,6 +2,7 @@
 //! Funciona con el adaptador por software.
 
 use mathaxis_core::{
+    colormap::Colormap,
     document::{Bounds, Camera, ClipPlane, Fill},
     expr::Expr,
     model::{Kind, Model},
@@ -9,9 +10,10 @@ use mathaxis_core::{
     program::Program,
     Command, Session,
 };
-use mathaxis_geometry::surface::SurfaceProgram;
+use mathaxis_geometry::{net::Net, surface::SurfaceProgram};
 use mathaxis_render::{
     capture::{headless, read, Image},
+    post::margin,
     scene::{self, kind, Look},
     wgsl, Eye, Item, Place, Quality, Renderer, Scene, Shader, Shape,
 };
@@ -208,10 +210,10 @@ fn look() -> Look {
         color: [0xF5, 0x7C, 0x24],
         fill: Fill::Solid,
         opacity: 0.5,
-        by_height: false,
+        map: None,
         mesh: [1.0, 1.0],
         levels: [0.0, 0.0],
-        heights: [-5.0, 5.0],
+        scale: [-5.0, 5.0],
     }
 }
 
@@ -235,10 +237,11 @@ fn item(s: &str, look: Look) -> Item {
                     .unwrap(),
                 volume: [[f64::NEG_INFINITY, f64::INFINITY]; 3],
                 look,
+                net: None,
             }
         }
         Kind::Implicit { f, only, .. } => {
-            let shader = Shader::implicit(&f, &only).unwrap();
+            let shader = Shader::implicit(&f, &only, None).unwrap();
             Shape::Implicit {
                 params: vec![1.5; shader.params.len()],
                 shader: Arc::new(shader),
@@ -263,6 +266,7 @@ fn scene(items: Vec<Item>) -> Scene {
         equal: false,
         open: false,
         lighting: true,
+        occlusion: false,
         dark: true,
         clips: vec![],
         items,
@@ -436,13 +440,6 @@ fn styles_change_the_picture() {
     let base = draw("base", &scene(vec![item("z = x^2/5 - y^2/5", look())]));
     for (n, l) in [
         (
-            "altura",
-            Look {
-                by_height: true,
-                ..look()
-            },
-        ),
-        (
             "niveles",
             Look {
                 levels: [0.5, 0.0],
@@ -487,6 +484,7 @@ fn basic_shapes() {
             [-0.8, 0.8, 0.0],
         ],
         triangles: vec![[0, 1, 2], [0, 2, 3]],
+        ..Default::default()
     };
     let mut l = Vec::new();
     let c: Vec<[f32; 3]> = (0..200)
@@ -693,5 +691,254 @@ fn huge_expressions_are_refused_not_crashed() {
         .collect::<Vec<_>>()
         .join("+");
     let e: Expr = parse_expr(&long, &Default::default()).unwrap();
-    assert!(Shader::implicit(&e, &[]).is_err());
+    assert!(Shader::implicit(&e, &[], None).is_err());
+}
+
+/// Cristal de un color con la mitad de opacidad, sin luces ni malla.
+fn glass(color: [u8; 3]) -> Look {
+    Look {
+        color,
+        fill: Fill::Translucent,
+        mesh: [0.0; 2],
+        ..look()
+    }
+}
+
+const RED: [u8; 3] = [240, 30, 30];
+const BLUE: [u8; 3] = [30, 60, 240];
+
+#[test]
+fn crossing_glass_does_not_depend_on_the_order() {
+    // Dos planos que se cruzan, uno por triángulos y otro por rayos.
+    let make = || {
+        let a = item("z = x", glass(RED));
+        let b = item("z + x = 0", glass(BLUE));
+        let ball = item("x^2 + y^2 + z^2 = 9", glass([20, 200, 60]));
+        (a, b, ball)
+    };
+    let shot = |name: &str, items: Vec<Item>| {
+        let mut s = scene(items);
+        s.lighting = false;
+        draw(name, &s)
+    };
+    let (a, b, c) = make();
+    let one = shot("cristal-1", vec![a, b, c]);
+    let (a, b, c) = make();
+    let two = shot("cristal-2", vec![c, b, a]);
+    let differ = one
+        .rgba
+        .iter()
+        .zip(&two.rgba)
+        .filter(|(a, b)| a.abs_diff(**b) > 1);
+    assert_eq!(differ.count(), 0);
+
+    // Se mira de frente: a cada lado del cruce domina el que queda delante.
+    let front = |x: f64, items: Vec<Item>| {
+        let mut s = scene(items);
+        s.lighting = false;
+        s.camera = Camera {
+            yaw: -90.0,
+            pitch: 80.0,
+            ..s.camera
+        };
+        let i = draw("cristal-frente", &s);
+        let eye = Eye::new(&s.camera, &s.bounds, false, false, [N as f64; 2]);
+        // Entre los dos planos, sobre la vertical del punto.
+        pixel(&i, eye.project([x, 0.0, 0.0]).unwrap())
+    };
+    let pair = || vec![item("z = x", glass(RED)), item("z + x = 0", glass(BLUE))];
+    let right = front(3.0, pair());
+    let left = front(-3.0, pair());
+    assert!(right[0] > right[2] + 40, "delante el rojo: {right:?}");
+    assert!(left[2] > left[0] + 40, "delante el azul: {left:?}");
+    // Dos capas de opacidad 0,5: queda pasar un cuarto de la luz.
+    for p in [right, left] {
+        assert!((180..=230).contains(&p[3]), "{p:?}");
+    }
+}
+
+#[test]
+fn every_layer_of_one_surface_is_seen() {
+    // Una esfera de cristal tiene dos capas; detrás, una sólida tapa la segunda.
+    let ball = || item("x^2 + y^2 + z^2 = 4", glass(RED));
+    let center = |items: Vec<Item>| {
+        let mut s = scene(items);
+        s.lighting = false;
+        let i = draw("capas", &s);
+        pixel(&i, [N as f64 / 2.0; 2])
+    };
+    let two = center(vec![ball()]);
+    assert!((180..=205).contains(&two[3]), "{two:?}");
+    let more = center(vec![ball(), item("x^2 + y^2 + z^2 = 9", glass(RED))]);
+    assert!((235..=246).contains(&more[3]), "{more:?}");
+    let core = Look {
+        color: BLUE,
+        mesh: [0.0; 2],
+        ..look()
+    };
+    let solid = center(vec![ball(), item("x^2 + y^2 + z^2 = 1", core)]);
+    assert_eq!(solid[3], 255);
+    let half = |a: u8, b: u8| (u16::from(a) + u16::from(b)) / 2;
+    assert!(
+        u16::from(solid[0]).abs_diff(half(RED[0], BLUE[0])) < 14,
+        "{solid:?}"
+    );
+    assert!(
+        u16::from(solid[2]).abs_diff(half(RED[2], BLUE[2])) < 14,
+        "{solid:?}"
+    );
+}
+
+#[test]
+fn tiles_match_the_whole_picture() {
+    let (d, q) = gpu();
+    let mut s = scene(vec![
+        item("z = sin(x) cos(y)", look()),
+        item("x^2 + y^2 + z^2 = 6", glass(BLUE)),
+        item("z = -2 + x/9", look()),
+    ]);
+    s.open = true;
+    s.occlusion = true;
+    let mut r = Renderer::new(d, q, || {});
+    r.finish(&s);
+    let size = [N, N];
+    let mut shoot = |part: [u32; 4]| {
+        r.draw_part(&s, size, part, 1.0, Quality::STILL);
+        read(d, q, r.texture().unwrap()).unwrap()
+    };
+    let whole = shoot([0, 0, N, N]);
+    let m = margin(N);
+    let (x, y, w, h) = (96u32, 128u32, 100u32, 90u32);
+    let part = [x - m, y - m, w + 2 * m, h + 2 * m];
+    let tile = shoot(part);
+    let mut worst = 0;
+    let mut sum = 0u64;
+    for j in 0..h {
+        for i in 0..w {
+            let a = ((y + j) * N + x + i) as usize * 4;
+            let b = ((m + j) * part[2] + m + i) as usize * 4;
+            for k in 0..4 {
+                let e = whole[a + k].abs_diff(tile[b + k]);
+                worst = worst.max(e);
+                sum += u64::from(e);
+            }
+        }
+    }
+    let mean = sum as f64 / f64::from(w * h * 4);
+    assert!(mean < 0.25, "media {mean}, máxima {worst}");
+}
+
+#[test]
+fn shadows_gather_where_surfaces_meet() {
+    let make = |occlusion| {
+        let flat = Look {
+            color: [200; 3],
+            mesh: [0.0; 2],
+            ..look()
+        };
+        let mut s = scene(vec![
+            item("z = 0", flat),
+            item("x^2 + y^2 + (z-1)^2 = 1", flat),
+        ]);
+        s.lighting = false;
+        s.occlusion = occlusion;
+        (
+            draw(if occlusion { "sombras" } else { "sin-sombras" }, &s),
+            s,
+        )
+    };
+    let (on, s) = make(true);
+    let (off, _) = make(false);
+    let eye = Eye::new(&s.camera, &s.bounds, false, false, [N as f64; 2]);
+    let at = |i: &Image, p: [f64; 3]| i32::from(pixel(i, eye.project(p).unwrap())[0]);
+    // Junto al apoyo, a los lados de la esfera, y lejos de ella.
+    let near = [[0.75, -0.75, 0.0], [1.0, -0.4, 0.0], [0.4, -1.0, 0.0]];
+    let drop = near.map(|p| at(&off, p) - at(&on, p));
+    assert!(drop.iter().any(|d| *d > 14), "{drop:?}");
+    let far = at(&off, [3.8, -3.8, 0.0]) - at(&on, [3.8, -3.8, 0.0]);
+    assert!(far <= 3, "{far}");
+    // El fondo sigue transparente.
+    assert_eq!(
+        on.rgba
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .map(|a| *a as u64)
+            .sum::<u64>(),
+        off.rgba
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .map(|a| *a as u64)
+            .sum::<u64>()
+    );
+}
+
+#[test]
+fn colors_follow_the_expression() {
+    let map = Colormap::Viridis;
+    let paint = Look {
+        map: Some(map),
+        mesh: [0.0; 2],
+        scale: [-5.0, 5.0],
+        ..look()
+    };
+    let x = parse_expr("x", &Default::default()).unwrap();
+    let Kind::Surface(f) = row("z = 0*y") else {
+        panic!()
+    };
+    let p = SurfaceProgram::painted(&f, Some(&x)).unwrap();
+    let dom = [[-5.0, 5.0]; 2];
+    let net = Net::adapt(&p.prog.bind(&|_| None), dom, [5.0; 3], 32, 2, 1e-3, 5000);
+    let flat = Item {
+        id: "a".into(),
+        shape: Shape::Surface {
+            shader: Arc::new(Shader::surface(&p).unwrap()),
+            params: vec![],
+            dom,
+            volume: [[f64::NEG_INFINITY, f64::INFINITY]; 3],
+            look: paint,
+            net: Some(net.into()),
+        },
+        place: BOX,
+        fade: false,
+    };
+    let Kind::Implicit { f, only, .. } = row("x^2 + y^2 + z^2 = 4") else {
+        panic!()
+    };
+    let ball = Item {
+        id: "b".into(),
+        shape: Shape::Implicit {
+            shader: Arc::new(Shader::implicit(&f, &only, Some(&x)).unwrap()),
+            params: vec![],
+            volume: [[-5.0, 5.0]; 3],
+            look: paint,
+        },
+        ..flat.clone()
+    };
+    for (name, i, points) in [
+        (
+            "color-plano",
+            flat,
+            [[-4.0, 0.0, 0.0], [0.3, 1.0, 0.0], [4.0, -2.0, 0.0]],
+        ),
+        (
+            "color-esfera",
+            ball,
+            [[1.0, -1.0, 2f64.sqrt()], [0.0, -2.0, 0.0], [1.6, 0.0, 1.2]],
+        ),
+    ] {
+        let mut s = scene(vec![i]);
+        s.lighting = false;
+        let i = draw(name, &s);
+        let eye = Eye::new(&s.camera, &s.bounds, false, false, [N as f64; 2]);
+        for q in points {
+            let got = pixel(&i, eye.project(q).unwrap());
+            let want = map.rgb((q[0] + 5.0) / 10.0);
+            assert!(
+                (0..3).all(|k| got[k].abs_diff(want[k]) < 8),
+                "{name} {q:?}: {got:?} {want:?}"
+            );
+        }
+    }
 }

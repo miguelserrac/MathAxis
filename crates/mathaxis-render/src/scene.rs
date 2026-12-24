@@ -4,12 +4,13 @@ use crate::{wgsl, Eye};
 use bytemuck::{Pod, Zeroable};
 use mathaxis_core::{
     calculus,
+    colormap::Colormap,
     document::{Bounds, Camera, ClipPlane, Dash, Fill},
     expr::{Branch, Cond, Expr},
     program::Program,
     strings::{Msg, S},
 };
-use mathaxis_geometry::{mesh::Mesh, surface::SurfaceProgram};
+use mathaxis_geometry::{mesh::Mesh, net::Net, surface::SurfaceProgram};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -78,13 +79,14 @@ pub struct Look {
     pub color: [u8; 3],
     pub fill: Fill,
     pub opacity: f32,
-    pub by_height: bool,
+    /// Mapa del color que depende del punto, si no es uniforme.
+    pub map: Option<Colormap>,
     /// Paso de la malla visible en cada variable; 0 la oculta.
     pub mesh: [f32; 2],
     /// Paso y origen de las curvas de nivel; paso 0 las oculta.
     pub levels: [f32; 2],
-    /// Alturas de los extremos de la escala de color.
-    pub heights: [f32; 2],
+    /// Valores de los extremos de la escala de color.
+    pub scale: [f32; 2],
 }
 
 /// Longitud de la punta de una flecha de grosor `w`.
@@ -153,6 +155,16 @@ pub struct Shader {
     pub params: Vec<mathaxis_core::expr::Sym>,
 }
 
+/// Color de la superficie: el de la fila o el de la salida `tint`.
+fn paint(p: &Program, tint: Option<usize>) -> Result<String, Msg> {
+    let Some(k) = tint else {
+        return Ok(include_str!("shaders/paint_flat.wgsl").into());
+    };
+    Ok(wgsl::function_of(p, "tint", k..k + 1)?
+        + &Colormap::wgsl()
+        + include_str!("shaders/paint_tint.wgsl"))
+}
+
 fn outputs(n: usize) -> String {
     format!("var<private> o: array<f32, {n}>;\n")
 }
@@ -186,17 +198,20 @@ impl Shader {
         } else {
             src += include_str!("shaders/tangents_numeric.wgsl");
         }
+        src += &paint(p, s.tint)?;
+        src += include_str!("shaders/peel.wgsl");
         src += include_str!("shaders/surface.wgsl");
         Ok(Shader::finish(src, p.ops.len(), false, p))
     }
 
     /// `f` y su gradiente con las coordenadas `x`, `y`, `z`.
-    pub fn implicit(f: &Expr, only: &[Cond]) -> Result<Shader, Msg> {
+    /// `tint` es la expresión de esas coordenadas que da el color.
+    pub fn implicit(f: &Expr, only: &[Cond], tint: Option<&Expr>) -> Result<Shader, Msg> {
         let xyz = ["x", "y", "z"];
         let grad: Option<Vec<Expr>> = xyz.iter().map(|v| calculus::diff(f, v, 1).ok()).collect();
         let f = restricted(f, only);
         let exact = grad.and_then(|d| {
-            let e: Vec<&Expr> = std::iter::once(&f).chain(&d).collect();
+            let e: Vec<&Expr> = std::iter::once(&f).chain(&d).chain(tint).collect();
             Program::new(&e, &xyz)
                 .ok()
                 .filter(|p| p.ops.len() <= MAX_IMPLICIT_OPS)
@@ -204,7 +219,10 @@ impl Shader {
         let has_grad = exact.is_some();
         let p = match exact {
             Some(p) => p,
-            None => Program::one(&f, &xyz)?,
+            None => {
+                let e: Vec<&Expr> = std::iter::once(&f).chain(tint).collect();
+                Program::new(&e, &xyz)?
+            }
         };
         if p.ops.len() > MAX_IMPLICIT_OPS {
             return Err(S::TooComplex.into());
@@ -234,6 +252,8 @@ impl Shader {
 }
 ";
         }
+        src += &paint(&p, tint.map(|_| p.outs.len() - 1))?;
+        src += include_str!("shaders/peel.wgsl");
         src += include_str!("shaders/implicit.wgsl");
         // Instrucciones de una sola evaluación de `f`, que es lo que se repite.
         let one = Program::one(&f, &xyz).map_or(p.ops.len(), |p| p.ops.len());
@@ -255,6 +275,22 @@ pub fn restricted(f: &Expr, only: &[Cond]) -> Expr {
     )
 }
 
+/// Red del dominio de una superficie, lista para la GPU.
+#[derive(Clone, Debug)]
+pub struct Grid {
+    pub at: Arc<Vec<[f32; 3]>>,
+    pub index: Arc<Vec<u32>>,
+}
+
+impl From<Net> for Grid {
+    fn from(n: Net) -> Grid {
+        Grid {
+            at: Arc::new(n.at),
+            index: Arc::new(n.triangles.into_flattened()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Shape {
     Surface {
@@ -264,6 +300,8 @@ pub enum Shape {
         /// Límites del usuario en cada eje; lo libre llega a ±∞.
         volume: [[f64; 2]; 3],
         look: Look,
+        /// Red del dominio adaptada a la curvatura; sin ella, celdas iguales.
+        net: Option<Grid>,
     },
     Implicit {
         shader: Arc<Shader>,
@@ -302,6 +340,8 @@ pub struct Scene {
     /// Sin caja.
     pub open: bool,
     pub lighting: bool,
+    /// Sombras suaves donde las superficies se juntan.
+    pub occlusion: bool,
     pub dark: bool,
     pub clips: Vec<ClipPlane>,
     pub items: Vec<Item>,
@@ -314,7 +354,7 @@ impl Scene {
         let mut h = DefaultHasher::new();
         let head = (&self.camera, &self.bounds, &self.clips);
         format!("{head:?}{}{}", self.equal, self.open).hash(&mut h);
-        (self.lighting, self.dark).hash(&mut h);
+        (self.lighting, self.occlusion, self.dark).hash(&mut h);
         for i in &self.items {
             i.id.hash(&mut h);
             format!("{:?}{}", i.place, i.fade).hash(&mut h);
@@ -325,8 +365,10 @@ impl Scene {
                     dom,
                     volume,
                     look,
+                    net,
                 } => {
                     shader.key.hash(&mut h);
+                    net.as_ref().map(|n| Arc::as_ptr(&n.at)).hash(&mut h);
                     h.write(bytemuck::cast_slice(params));
                     format!("{dom:?}{volume:?}{look:?}").hash(&mut h);
                 }
@@ -373,6 +415,7 @@ pub fn mesh_painted(
     let n = Mesh {
         points,
         triangles: m.triangles.clone(),
+        ..Default::default()
     };
     let f = |p: [f64; 3]| p.map(|x| x as f32);
     let vertices = n

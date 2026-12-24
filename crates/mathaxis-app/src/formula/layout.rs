@@ -134,6 +134,41 @@ impl Layout {
 }
 
 /// Maqueta una fórmula con el cuerpo `size`.
+/// Trozo de un texto con fórmulas.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    Text(String),
+    Formula(Seq),
+}
+
+/// Texto y fórmulas en una misma línea.
+pub fn row(parts: &[Piece], size: f32) -> Layout {
+    let mut out = Layout {
+        ascent: 0.75 * size,
+        descent: 0.25 * size,
+        ..Default::default()
+    };
+    for p in parts {
+        let x = out.width;
+        match p {
+            Piece::Formula(s) => out.add(layout(s, size), x, 0.0),
+            Piece::Text(s) => {
+                let mut x = x;
+                for c in s.chars() {
+                    if !c.is_whitespace() {
+                        out.push(Draw::Glyph { c, x, y: 0.0, size });
+                    }
+                    x += size * glyph(if c.is_whitespace() { ' ' } else { c }).advance;
+                }
+                out.width = x;
+            }
+        }
+    }
+    // El cursor solo hace falta al editar.
+    out.carets.clear();
+    out
+}
+
 pub fn layout(s: &Seq, size: f32) -> Layout {
     let mut b = Builder {
         path: Vec::new(),

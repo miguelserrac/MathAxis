@@ -2,10 +2,12 @@
 
 use crate::{
     camera::Eye,
-    scene::{Cone, Floor, Item, Look, Scene, Seg, Shader, Shape, Vertex},
+    post::{Glass, Post, Shades},
+    scene::{Cone, Floor, Grid, Item, Look, Scene, Seg, Shader, Shape, Vertex},
 };
 use bytemuck::{Pod, Zeroable};
-use mathaxis_core::document::Fill;
+use mathaxis_core::document::{Fill, MAX_CLIPS};
+use mathaxis_geometry::net::Net;
 use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU64,
@@ -16,8 +18,8 @@ use std::{
 };
 
 pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const SAMPLES: u32 = 4;
+pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(crate) const SAMPLES: u32 = 4;
 /// Sombreadores compilados que se conservan.
 const MAX_PIPELINES: usize = 48;
 
@@ -33,6 +35,8 @@ pub struct Quality {
     pub cells: u32,
     /// Muestreo completo del contorno de las implícitas.
     pub fine: bool,
+    /// Superficies transparentes, una detrás de otra, que se distinguen.
+    pub layers: u32,
 }
 
 impl Quality {
@@ -41,12 +45,14 @@ impl Quality {
         budget: 2.4e10,
         cells: 224,
         fine: true,
+        layers: 8,
     };
     pub const MOVING: Quality = Quality {
         scale: 1.0,
         budget: 4e9,
         cells: 128,
         fine: false,
+        layers: 4,
     };
 }
 
@@ -60,8 +66,9 @@ struct Globals {
     unit: [f32; 4],
     size: [f32; 4],
     viewport: [f32; 4],
-    clip: [[f32; 4]; 3],
+    clip: [[f32; 4]; MAX_CLIPS + 1],
     counts: [f32; 4],
+    tile: [f32; 4],
 }
 
 #[repr(C)]
@@ -113,6 +120,9 @@ struct Targets {
     depth: wgpu::TextureView,
     out: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Solo existen mientras hacen falta.
+    shades: Option<Shades>,
+    glass: Option<Glass>,
 }
 
 struct Cached {
@@ -124,12 +134,14 @@ struct Cached {
     _keep: Box<dyn std::any::Any + Send + Sync>,
 }
 
-type Job = (Arc<Shader>, wgpu::PipelineLayout);
+/// Sombreador y diseños de los pases opaco y transparente.
+type Job = (Arc<Shader>, [wgpu::PipelineLayout; 2]);
 
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    layout: wgpu::PipelineLayout,
+    layouts: [wgpu::PipelineLayout; 2],
+    post: Post,
     globals: wgpu::Buffer,
     globals_bind: wgpu::BindGroup,
     item_layout: wgpu::BindGroupLayout,
@@ -141,7 +153,8 @@ pub struct Renderer {
     meshes: [wgpu::RenderPipeline; 2],
     cones: wgpu::RenderPipeline,
     floor: wgpu::RenderPipeline,
-    grids: HashMap<[u32; 2], (wgpu::Buffer, u32)>,
+    /// Redes de celdas iguales, por su número en cada lado.
+    grids: HashMap<u32, Grid>,
     pipes: HashMap<u64, Slot>,
     wanted: Arc<Mutex<HashSet<u64>>>,
     jobs: Sender<Job>,
@@ -198,7 +211,8 @@ fn pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: FORMAT,
-                blend: Some(blend()),
+                // En una capa transparente solo cuenta lo más cercano.
+                blend: (!entry[1].ends_with("peel")).then(blend),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -207,7 +221,22 @@ fn pipeline(
     })
 }
 
-fn compile(device: &wgpu::Device, layout: &wgpu::PipelineLayout, s: &Shader) -> Option<Pipes> {
+/// Vértices de la red del dominio de una superficie.
+const NET: wgpu::VertexBufferLayout = wgpu::VertexBufferLayout {
+    array_stride: 12,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &[wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x3,
+        offset: 0,
+        shader_location: 0,
+    }],
+};
+
+fn compile(
+    device: &wgpu::Device,
+    layouts: &[wgpu::PipelineLayout; 2],
+    s: &Shader,
+) -> Option<Pipes> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = |src: String| {
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -215,21 +244,28 @@ fn compile(device: &wgpu::Device, layout: &wgpu::PipelineLayout, s: &Shader) -> 
             source: wgpu::ShaderSource::Wgsl(src.into()),
         })
     };
-    let entry = ["vs", "fs"];
     let list = wgpu::PrimitiveTopology::TriangleList;
+    let net: &[_] = if s.implicit { &[] } else { &[Some(NET)] };
     let pair = |m: &wgpu::ShaderModule, cull| {
-        [true, false].map(|w| pipeline(device, layout, m, entry, &[], list, cull, w))
+        [(0, "fs"), (1, "fs_peel")]
+            .map(|(k, fs)| pipeline(device, &layouts[k], m, ["vs", fs], net, list, cull, true))
     };
     let p = if s.implicit {
-        let make = |sampling, input, index| {
+        let make = |sampling, input, index, spread| {
             let s = s.source.replace("SAMPLING", sampling);
             module(
                 s.replace("SAMPLE_INPUT", input)
-                    .replace("SAMPLE_INDEX", index),
+                    .replace("SAMPLE_INDEX", index)
+                    .replace("SPREAD", spread),
             )
         };
-        let fine = make("sample", ", @builtin(sample_index) one: u32", "one");
-        let fast = make("center", "", "0u");
+        let fine = make(
+            "sample",
+            ", @builtin(sample_index) one: u32",
+            "one",
+            "false",
+        );
+        let fast = make("center", "", "0u", "true");
         // Solo las caras traseras: también se ve con la cámara dentro.
         let cull = Some(wgpu::Face::Front);
         let [solid, translucent] = pair(&fine, cull);
@@ -255,7 +291,11 @@ fn compile(device: &wgpu::Device, layout: &wgpu::PipelineLayout, s: &Shader) -> 
     }
 }
 
-fn uniform_layout(device: &wgpu::Device, size: usize, dynamic: bool) -> wgpu::BindGroupLayout {
+pub(crate) fn uniform_layout(
+    device: &wgpu::Device,
+    size: usize,
+    dynamic: bool,
+) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("mathaxis 3d"),
         entries: &[wgpu::BindGroupLayoutEntry {
@@ -271,7 +311,7 @@ fn uniform_layout(device: &wgpu::Device, size: usize, dynamic: bool) -> wgpu::Bi
     })
 }
 
-fn uniform(
+pub(crate) fn uniform(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     total: u64,
@@ -315,6 +355,9 @@ impl Renderer {
             })
         };
         let main = layout(&[Some(&globals_layout), Some(&item_layout)]);
+        let post = Post::new(device);
+        let groups = [&globals_layout, &item_layout, &post.depths].map(Some);
+        let peel = layout(&groups);
         let align = device.limits().min_uniform_buffer_offset_alignment;
         let stride = (size_of::<Block>() as u32).next_multiple_of(align);
         let capacity = 16;
@@ -335,6 +378,7 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
                     include_str!("shaders/common.wgsl"),
+                    include_str!("shaders/peel.wgsl"),
                     include_str!("shaders/basic.wgsl"),
                 )
                 .into(),
@@ -357,10 +401,10 @@ impl Renderer {
                 .collect()
         };
         let buffer =
-            |size: usize, mode, attributes: &[wgpu::VertexAttribute], e, topology, write| {
+            |size: usize, mode, attributes: &[wgpu::VertexAttribute], e, topology, glass: bool| {
                 pipeline(
                     device,
-                    &main,
+                    if glass { &peel } else { &main },
                     &module,
                     e,
                     &[Some(wgpu::VertexBufferLayout {
@@ -370,7 +414,7 @@ impl Renderer {
                     })],
                     topology,
                     None,
-                    write,
+                    true,
                 )
             };
         let (inst, vert) = (wgpu::VertexStepMode::Instance, wgpu::VertexStepMode::Vertex);
@@ -385,17 +429,17 @@ impl Renderer {
             &seg,
             ["vs_line", "fs_line"],
             strip,
-            true,
+            false,
         );
         let mesh = attr(&[Float32x3, Uint32, Float32x3, Unorm8x4]);
-        let meshes = [true, false].map(|w| {
+        let meshes = [false, true].map(|glass| {
             buffer(
                 size_of::<Vertex>(),
                 vert,
                 &mesh,
-                ["vs_mesh", "fs_mesh"],
+                ["vs_mesh", if glass { "fs_mesh_peel" } else { "fs_mesh" }],
                 list,
-                w,
+                glass,
             )
         });
         let cone = attr(&[Float32x3, Float32, Float32x3, Unorm8x4]);
@@ -405,7 +449,7 @@ impl Renderer {
             &cone,
             ["vs_cone", "fs_mesh"],
             list,
-            true,
+            false,
         );
 
         let source = concat!(
@@ -428,12 +472,12 @@ impl Renderer {
             .name("shaders".into())
             .stack_size(32 << 20)
             .spawn(move || {
-                while let Ok((s, layout)) = rx.recv() {
+                while let Ok((s, layouts)) = rx.recv() {
                     let live = want.lock().is_ok_and(|w| w.contains(&s.key));
                     if !live {
                         continue;
                     }
-                    let run = std::panic::AssertUnwindSafe(|| compile(&dev, &layout, &s));
+                    let run = std::panic::AssertUnwindSafe(|| compile(&dev, &layouts, &s));
                     let p = std::panic::catch_unwind(run).ok().flatten();
                     if tx.send((s.key, p)).is_err() {
                         break;
@@ -446,7 +490,8 @@ impl Renderer {
         Renderer {
             device: device.clone(),
             queue: queue.clone(),
-            layout: main,
+            layouts: [main, peel],
+            post,
             globals,
             globals_bind,
             item_layout,
@@ -501,7 +546,7 @@ impl Renderer {
                 }
                 let ok = self
                     .jobs
-                    .send((shader.clone(), self.layout.clone()))
+                    .send((shader.clone(), self.layouts.clone()))
                     .is_ok();
                 self.pipes
                     .insert(shader.key, if ok { Slot::Pending } else { Slot::Failed });
@@ -596,9 +641,12 @@ impl Renderer {
         self.targets = Some(Targets {
             size,
             color: make(FORMAT, SAMPLES, rt).create_view(&Default::default()),
-            depth: make(DEPTH, SAMPLES, rt).create_view(&Default::default()),
+            depth: make(DEPTH, SAMPLES, rt | wgpu::TextureUsages::TEXTURE_BINDING)
+                .create_view(&Default::default()),
             view: out.create_view(&Default::default()),
             out,
+            shades: None,
+            glass: None,
         });
         true
     }
@@ -638,40 +686,40 @@ impl Renderer {
         key
     }
 
-    fn grid(&mut self, n: [u32; 2]) {
-        if self.grids.contains_key(&n) {
-            return;
-        }
+    /// Red de `n × n` celdas iguales.
+    fn grid(&mut self, n: u32) -> Grid {
         if self.grids.len() > 8 {
             self.grids.clear();
         }
-        let mut idx: Vec<u32> = Vec::with_capacity((n[0] * n[1] * 6) as usize);
-        for j in 0..n[1] {
-            for i in 0..n[0] {
-                let a = j * (n[0] + 1) + i;
-                let b = a + n[0] + 1;
-                idx.extend([a, a + 1, b + 1, a, b + 1, b]);
-            }
-        }
-        let b = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mathaxis grid"),
-            size: idx.len() as u64 * 4,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue.write_buffer(&b, 0, bytemuck::cast_slice(&idx));
-        self.grids.insert(n, (b, idx.len() as u32));
+        let make = || Net::uniform(n as usize, n as usize).into();
+        self.grids.entry(n).or_insert_with(make).clone()
     }
 
     /// Dibuja la escena en la textura propia. `pixels` es la escala de la
     /// pantalla: los grosores se dan en puntos. Devuelve `true` si la textura
     /// es nueva y hay que volver a registrarla.
     pub fn draw(&mut self, scene: &Scene, size: [u32; 2], pixels: f64, q: Quality) -> bool {
-        self.clock += 1;
-        self.request(scene);
         let limit = self.device.limits().max_texture_dimension_2d;
         let size = size.map(|x| ((x as f64 * q.scale).round() as u32).clamp(1, limit));
-        let fresh = self.resize(size);
+        let part = [0, 0, size[0], size[1]];
+        self.draw_part(scene, size, part, pixels * q.scale, q)
+    }
+
+    /// Dibuja en la textura solo la parte `[x, y, ancho, alto]` de una imagen de
+    /// `size` píxeles. La esquina debe ser múltiplo de 4 para que las tramas de
+    /// dos partes contiguas encajen.
+    pub fn draw_part(
+        &mut self,
+        scene: &Scene,
+        size: [u32; 2],
+        part: [u32; 4],
+        pixels: f64,
+        q: Quality,
+    ) -> bool {
+        self.clock += 1;
+        self.request(scene);
+        let shown = [part[2], part[3]];
+        let fresh = self.resize(shown);
         let eye = Eye::new(
             &scene.camera,
             &scene.bounds,
@@ -680,13 +728,21 @@ impl Renderer {
             size.map(f64::from),
         );
         let v3 = |p: [f64; 3], w: f64| [p[0] as f32, p[1] as f32, p[2] as f32, w as f32];
-        let mut clip = [[0.0; 4]; 3];
-        let on = scene.clips.iter().filter(|c| c.enabled).take(3);
+        let mut clip = [[0.0; 4]; MAX_CLIPS + 1];
+        let on = scene.clips.iter().filter(|c| c.enabled).take(clip.len());
         let mut clips = 0;
         for c in on {
             clip[clips] = v3(c.normal, c.offset);
             clips += 1;
         }
+        let [w, h] = size.map(|x| x as f32);
+        let [x, y, tw, th] = part.map(|x| x as f32);
+        let tile = [
+            w / tw,
+            h / th,
+            (w - 2.0 * x) / tw - 1.0,
+            1.0 - (h - 2.0 * y) / th,
+        ];
         let globals = Globals {
             vp: eye.matrix(),
             eye: v3(eye.from, eye.orthographic as u8 as f64),
@@ -697,7 +753,7 @@ impl Renderer {
             viewport: [
                 size[0] as f32,
                 size[1] as f32,
-                (pixels * q.scale) as f32,
+                pixels as f32,
                 scene.dark as u8 as f32,
             ],
             clip,
@@ -707,6 +763,7 @@ impl Renderer {
                 scene.open as u8 as f32,
                 eye.zone() as f32,
             ],
+            tile,
         };
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -743,7 +800,8 @@ impl Renderer {
                 _ => 0.0,
             })
             .sum();
-        // Los rayos cubren cerca de la mitad de la imagen y se detienen al tocar.
+        // Los rayos cubren cerca de la mitad de la imagen y se detienen al tocar;
+        // las capas transparentes siguen donde se quedó la anterior.
         let afford =
             |samples: f64| q.budget / (0.5 * pixels_total * samples * implicit_ops.max(1.0));
         let fine = q.fine && afford(f64::from(SAMPLES)) >= 140.0;
@@ -752,26 +810,29 @@ impl Renderer {
         struct Draw {
             pipes: Arc<Pipes>,
             offset: u32,
-            grid: Option<[u32; 2]>,
+            /// Red de la superficie; sin ella, las caras de un volumen.
+            net: Option<usize>,
             translucent: bool,
         }
+        self.data.values_mut().for_each(|c| c.used = false);
         let mut draws: Vec<Draw> = Vec::new();
         let mut blocks: Vec<u8> = Vec::new();
         for i in &items {
-            let (shader, params, look, dom, volume) = match &i.shape {
+            let (shader, params, look, dom, volume, net) = match &i.shape {
                 Shape::Surface {
                     shader,
                     params,
                     dom,
                     volume,
                     look,
-                } => (shader, params, look, Some(dom), volume),
+                    net,
+                } => (shader, params, look, Some(dom), volume, net.as_ref()),
                 Shape::Implicit {
                     shader,
                     params,
                     volume,
                     look,
-                } => (shader, params, look, None, volume),
+                } => (shader, params, look, None, volume, None),
                 _ => continue,
             };
             let clock = self.clock;
@@ -789,7 +850,12 @@ impl Renderer {
                 .max(32.0) as u32;
             // Múltiplo de 32: los vértices no se deslizan al desplazar la vista.
             let cells = cells & !31;
-            let grid = dom.map(|_| [cells, cells]);
+            let cost = |n: &&Grid| (n.at.len() * shader.ops) as f64 <= q.budget / 40.0;
+            let net = dom.is_some().then(|| {
+                let g = net.filter(cost).cloned();
+                let g = g.unwrap_or_else(|| self.grid(cells));
+                Self::vertex_data(&self.device, &mut self.data, &g.at, Some(&g.index))
+            });
             let offset = blocks.len() as u32;
             let b = block(look, params, dom, volume, cells, steps, &eye, i.fade);
             blocks.extend_from_slice(bytemuck::bytes_of(&b));
@@ -797,12 +863,11 @@ impl Renderer {
             draws.push(Draw {
                 pipes,
                 offset,
-                grid,
+                net,
                 translucent: look.fill != Fill::Solid,
             });
         }
         // Situación de cada objeto sin sombreador propio.
-        self.data.values_mut().for_each(|c| c.used = false);
         let mut basic: Vec<(usize, u8, u32)> = Vec::new();
         let mut floors: Vec<u32> = Vec::new();
         for i in &items {
@@ -848,39 +913,24 @@ impl Renderer {
         if !blocks.is_empty() {
             self.queue.write_buffer(&self.blocks, 0, &blocks);
         }
-        for d in &draws {
-            if let Some(n) = d.grid {
-                self.grid(n);
-            }
-        }
-        let Some(t) = &self.targets else {
+        let glass = draws.iter().any(|d| d.translucent) || basic.iter().any(|b| b.1 == 3);
+        let solid = draws.iter().any(|d| !d.translucent) || basic.iter().any(|b| b.1 == 2);
+        let shaded = scene.occlusion && solid;
+        let Some(t) = &mut self.targets else {
             return fresh;
         };
+        // Las texturas auxiliares solo ocupan memoria mientras se usan.
+        if shaded != t.shades.is_some() {
+            t.shades = shaded.then(|| self.post.shades(&self.device, shown));
+        }
+        if glass != t.glass.is_some() {
+            t.glass = glass.then(|| self.post.glass(&self.device, shown, &t.depth));
+        }
+        let t = &*t;
+        if shaded || glass {
+            self.post.update(&self.queue, &eye, tile, shown);
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("mathaxis 3d"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &t.color,
-                resolve_target: Some(&t.view),
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Discard,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &t.depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
-        pass.set_bind_group(0, &self.globals_bind, &[]);
         let special = |pass: &mut wgpu::RenderPass, translucent: bool| {
             for d in draws.iter().filter(|d| d.translucent == translucent) {
                 let p = match (&d.pipes.fast, fine) {
@@ -890,12 +940,14 @@ impl Renderer {
                 };
                 pass.set_pipeline(p);
                 pass.set_bind_group(1, &self.blocks_bind, &[d.offset]);
-                match d.grid.and_then(|n| self.grids.get(&n)) {
-                    Some((b, n)) => {
-                        pass.set_index_buffer(b.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..*n, 0, 0..1);
-                    }
-                    None => pass.draw(0..36, 0..1),
+                let Some(c) = d.net.and_then(|k| self.data.get(&k)) else {
+                    pass.draw(0..36, 0..1);
+                    continue;
+                };
+                if let Some(i) = &c.index {
+                    pass.set_vertex_buffer(0, c.buffer.slice(..));
+                    pass.set_index_buffer(i.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..c.count, 0, 0..1);
                 }
             }
         };
@@ -922,8 +974,26 @@ impl Renderer {
                 }
             }
         };
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut pass = target(
+            &mut encoder,
+            Some((&t.color, (!shaded).then_some(&t.view), clear)),
+            (&t.depth, wgpu::LoadOp::Clear(1.0), shaded || glass),
+        );
+        pass.set_bind_group(0, &self.globals_bind, &[]);
         special(&mut pass, false);
         simple(&mut pass, 2);
+        if let Some(s) = &t.shades {
+            drop(pass);
+            self.post.shade(&self.device, &mut encoder, &t.depth, s);
+            pass = target(
+                &mut encoder,
+                Some((&t.color, Some(&t.view), wgpu::LoadOp::Load)),
+                (&t.depth, wgpu::LoadOp::Load, glass),
+            );
+            self.post.multiply(&self.device, &mut pass, s);
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+        }
         simple(&mut pass, 1);
         simple(&mut pass, 0);
         for offset in &floors {
@@ -931,12 +1001,82 @@ impl Renderer {
             pass.set_bind_group(1, &self.blocks_bind, &[*offset]);
             pass.draw(0..4, 0..1);
         }
-        special(&mut pass, true);
-        simple(&mut pass, 3);
         drop(pass);
+        if let Some(g) = &t.glass {
+            // La primera capa no tiene ninguna delante.
+            drop(target(
+                &mut encoder,
+                None,
+                (&g.depth[1], wgpu::LoadOp::Clear(0.0), true),
+            ));
+            for k in 0..q.layers.max(1) as usize {
+                let mut pass = target(
+                    &mut encoder,
+                    Some((&t.color, Some(&g.layer), clear)),
+                    (&g.depth[k % 2], wgpu::LoadOp::Clear(1.0), true),
+                );
+                pass.set_bind_group(0, &self.globals_bind, &[]);
+                pass.set_bind_group(2, g.bind(k), &[]);
+                special(&mut pass, true);
+                simple(&mut pass, 3);
+                drop(pass);
+                self.post.under(&self.device, &mut encoder, g, k == 0);
+            }
+            self.post.over(&self.device, &mut encoder, g, &t.view);
+        }
         self.queue.submit([encoder.finish()]);
         fresh
     }
+}
+
+/// Imagen con varias muestras, donde se resuelve y cómo empieza.
+type Onto<'a> = (
+    &'a wgpu::TextureView,
+    Option<&'a wgpu::TextureView>,
+    wgpu::LoadOp<wgpu::Color>,
+);
+
+/// Pase con profundidad, que solo se conserva si se va a leer.
+fn target<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    color: Option<Onto>,
+    depth: (&wgpu::TextureView, wgpu::LoadOp<f32>, bool),
+) -> wgpu::RenderPass<'a> {
+    let keep = |yes| {
+        if yes {
+            wgpu::StoreOp::Store
+        } else {
+            wgpu::StoreOp::Discard
+        }
+    };
+    let color = color.map(|(view, out, load)| wgpu::RenderPassColorAttachment {
+        view,
+        resolve_target: out,
+        ops: wgpu::Operations {
+            load,
+            store: keep(out.is_none()),
+        },
+        depth_slice: None,
+    });
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("mathaxis 3d"),
+        color_attachments: if color.is_some() {
+            std::slice::from_ref(&color)
+        } else {
+            &[]
+        },
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth.0,
+            depth_ops: Some(wgpu::Operations {
+                load: depth.1,
+                store: keep(depth.2),
+            }),
+            stencil_ops: None,
+        }),
+        occlusion_query_set: None,
+        timestamp_writes: None,
+        multiview_mask: None,
+    })
 }
 
 fn floor_block(f: &Floor) -> FloorBlock {
@@ -989,15 +1129,10 @@ fn block(
             d[1][1] as f32,
         ],
         grid: [cells as f32, cells as f32, look.mesh[0], look.mesh[1]],
-        levels: [
-            look.levels[0],
-            look.levels[1],
-            look.heights[0],
-            look.heights[1],
-        ],
+        levels: [look.levels[0], look.levels[1], look.scale[0], look.scale[1]],
         flags: [
             look.fill as u8 as f32,
-            look.by_height as u8 as f32,
+            look.map.map_or(0, |m| m.index() + 1) as f32,
             steps as f32,
             look.mesh[0],
         ],

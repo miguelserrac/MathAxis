@@ -72,12 +72,19 @@ pub fn focus(p: &Bound, dom: [[f64; 2]; 2], b: &[[f64; 2]; 3]) -> [[f64; 2]; 2] 
 pub struct SurfaceProgram {
     pub prog: Program,
     pub derivatives: bool,
+    /// Salida que da el color, si depende del punto.
+    pub tint: Option<usize>,
     pub dom: [Dom; 2],
     vars: [String; 2],
 }
 
 impl SurfaceProgram {
     pub fn new(s: &Surface) -> Result<SurfaceProgram, Msg> {
+        SurfaceProgram::painted(s, None)
+    }
+
+    /// Con una expresión de `u, v` que da el color de cada punto.
+    pub fn painted(s: &Surface, tint: Option<&Expr>) -> Result<SurfaceProgram, Msg> {
         let names = [&*s.vars[0], &*s.vars[1]];
         let mut all: Vec<Expr> = s.pos.to_vec();
         for v in names {
@@ -90,7 +97,7 @@ impl SurfaceProgram {
         }
         let full = all.len() == 9;
         let make = |n: usize| {
-            let e: Vec<&Expr> = all[..n].iter().collect();
+            let e: Vec<&Expr> = all[..n].iter().chain(tint).collect();
             Program::new(&e, &names)
         };
         // Si las derivadas son demasiado grandes basta con la posición.
@@ -99,6 +106,7 @@ impl SurfaceProgram {
             _ => (make(3)?, false),
         };
         Ok(SurfaceProgram {
+            tint: tint.map(|_| prog.outs.len() - 1),
             prog,
             derivatives,
             dom: s.dom.clone(),

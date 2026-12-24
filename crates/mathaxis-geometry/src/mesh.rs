@@ -1,5 +1,6 @@
 //! Mallas de triángulos: construcción, recorte, soldadura y comprobaciones.
 
+use crate::net::Net;
 use mathaxis_core::{interval::Interval, program::Bound};
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -10,6 +11,8 @@ pub type P3 = [f64; 3];
 pub struct Mesh {
     pub points: Vec<P3>,
     pub triangles: Vec<[u32; 3]>,
+    /// Valor que colorea cada punto; vacío si el color es uniforme.
+    pub paint: Vec<f64>,
 }
 
 pub fn sub(a: P3, b: P3) -> P3 {
@@ -44,86 +47,92 @@ pub struct Summary {
     pub volume: f64,
 }
 
-/// Malla de una superficie paramétrica con `nu × nv` celdas.
-///
-/// `b` da la posición en sus tres primeras salidas. Los bordes donde la
-/// función deja de existir se recortan por bisección.
+/// Malla de una superficie paramétrica con `nu × nv` celdas iguales.
 pub fn grid(b: &Bound, dom: [[f64; 2]; 2], nu: usize, nv: usize) -> Mesh {
+    over(b, dom, &Net::uniform(nu, nv), None)
+}
+
+/// Malla de una superficie paramétrica sobre una red de su dominio.
+///
+/// `b` da la posición en sus tres primeras salidas y, en la salida `paint`, el
+/// valor que la colorea. Los bordes donde la función deja de existir se
+/// recortan por bisección.
+pub fn over(b: &Bound, dom: [[f64; 2]; 2], net: &Net, paint: Option<usize>) -> Mesh {
     let n = b.prog.outs.len();
-    let u = |i: usize| dom[0][0] + (dom[0][1] - dom[0][0]) * i as f64 / nu as f64;
-    let v = |j: usize| dom[1][0] + (dom[1][1] - dom[1][0]) * j as f64 / nv as f64;
-    let rows: Vec<Vec<P3>> = (0..=nv)
-        .into_par_iter()
+    let uv = |i: u32| -> [f64; 2] {
+        let p = net.at[i as usize];
+        std::array::from_fn(|k| dom[k][0] + (dom[k][1] - dom[k][0]) * f64::from(p[k]))
+    };
+    let at = |out: &[f64]| ([out[0], out[1], out[2]], paint.map_or(0.0, |k| out[k]));
+    let all: Vec<u32> = (0..net.at.len() as u32).collect();
+    let value: Vec<(P3, f64)> = all
+        .par_chunks(1024)
         .map_init(
             || b.evaluator(),
-            |ev, j| {
-                let us: Vec<f64> = (0..=nu).map(u).collect();
-                let vs = vec![v(j); nu + 1];
+            |ev, ids| {
+                let us: Vec<f64> = ids.iter().map(|i| uv(*i)[0]).collect();
+                let vs: Vec<f64> = ids.iter().map(|i| uv(*i)[1]).collect();
                 let mut out = vec![Vec::new(); n];
                 ev.batch(&[&us, &vs], &mut out);
-                (0..=nu)
-                    .map(|i| [out[0][i], out[1][i], out[2][i]])
-                    .collect()
+                (0..ids.len())
+                    .map(|i| at(&out.iter().map(|o| o[i]).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>()
             },
         )
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     let ok = |p: &P3| p.iter().all(|x| x.is_finite());
     let mut m = Mesh::default();
-    let mut ids: HashMap<(usize, usize), u32> = HashMap::new();
+    let push = |m: &mut Mesh, v: (P3, f64)| {
+        m.points.push(v.0);
+        if paint.is_some() {
+            m.paint.push(v.1);
+        }
+        m.points.len() as u32 - 1
+    };
+    let mut ids: HashMap<u32, u32> = HashMap::new();
     // Punto del borde del dominio en la arista entre un vértice válido y otro que no.
-    let mut rim: HashMap<((usize, usize), (usize, usize)), Option<u32>> = HashMap::new();
+    let mut rim: HashMap<(u32, u32), Option<u32>> = HashMap::new();
     let mut ev = b.evaluator();
     let mut buf = vec![0.0; n];
-    for j in 0..nv {
-        for i in 0..nu {
-            for t in [
-                [(i, j), (i + 1, j), (i + 1, j + 1)],
-                [(i, j), (i + 1, j + 1), (i, j + 1)],
-            ] {
-                let good = t.map(|(i, j)| ok(&rows[j][i]));
-                if !good.iter().any(|g| *g) {
-                    continue;
-                }
-                let mut poly: Vec<u32> = Vec::with_capacity(4);
-                for k in 0..3 {
-                    let (p, q) = (t[k], t[(k + 1) % 3]);
-                    let (gp, gq) = (good[k], good[(k + 1) % 3]);
-                    if gp {
-                        poly.push(*ids.entry(p).or_insert_with(|| {
-                            m.points.push(rows[p.1][p.0]);
-                            m.points.len() as u32 - 1
-                        }));
-                    }
-                    if gp != gq {
-                        let (a, z) = if gp { (p, q) } else { (q, p) };
-                        let id = *rim.entry((a, z)).or_insert_with(|| {
-                            let (mut l, mut r) = (0.0, 1.0);
-                            let (a, z) = ([u(a.0), v(a.1)], [u(z.0), v(z.1)]);
-                            let mut best = None;
-                            for _ in 0..40 {
-                                let s = 0.5 * (l + r);
-                                let c = [a[0] + (z[0] - a[0]) * s, a[1] + (z[1] - a[1]) * s];
-                                ev.eval(&c, &mut buf);
-                                let p = [buf[0], buf[1], buf[2]];
-                                if ok(&p) {
-                                    l = s;
-                                    best = Some(p);
-                                } else {
-                                    r = s;
-                                }
-                            }
-                            best.map(|p| {
-                                m.points.push(p);
-                                m.points.len() as u32 - 1
-                            })
-                        });
-                        poly.extend(id);
-                    }
-                }
-                for k in 2..poly.len() {
-                    m.triangles.push([poly[0], poly[k - 1], poly[k]]);
-                }
+    for t in &net.triangles {
+        let good = t.map(|i| ok(&value[i as usize].0));
+        if !good.iter().any(|g| *g) {
+            continue;
+        }
+        let mut poly: Vec<u32> = Vec::with_capacity(4);
+        for k in 0..3 {
+            let (p, q) = (t[k], t[(k + 1) % 3]);
+            let (gp, gq) = (good[k], good[(k + 1) % 3]);
+            if gp {
+                let id = ids.entry(p);
+                poly.push(*id.or_insert_with(|| push(&mut m, value[p as usize])));
             }
+            if gp != gq {
+                let (a, z) = if gp { (p, q) } else { (q, p) };
+                let id = *rim.entry((a, z)).or_insert_with(|| {
+                    let (mut l, mut r) = (0.0, 1.0);
+                    let (a, z) = (uv(a), uv(z));
+                    let mut best = None;
+                    for _ in 0..40 {
+                        let s = 0.5 * (l + r);
+                        let c = [a[0] + (z[0] - a[0]) * s, a[1] + (z[1] - a[1]) * s];
+                        ev.eval(&c, &mut buf);
+                        let p = at(&buf);
+                        if ok(&p.0) {
+                            l = s;
+                            best = Some(p);
+                        } else {
+                            r = s;
+                        }
+                    }
+                    best.map(|p| push(&mut m, p))
+                });
+                poly.extend(id);
+            }
+        }
+        for k in 2..poly.len() {
+            m.triangles.push([poly[0], poly[k - 1], poly[k]]);
         }
     }
     m
@@ -366,7 +375,8 @@ impl Mesh {
         let map: Vec<u32> = self
             .points
             .iter()
-            .map(|p| {
+            .enumerate()
+            .map(|(at, p)| {
                 let c = cell(p);
                 for dx in -1..=1 {
                     for dy in -1..=1 {
@@ -386,6 +396,7 @@ impl Mesh {
                     }
                 }
                 out.points.push(*p);
+                out.paint.extend(self.paint.get(at));
                 let i = out.points.len() as u32 - 1;
                 slots.entry(c).or_default().push(i);
                 i
@@ -403,7 +414,7 @@ impl Mesh {
     /// Quita vértices sin usar.
     fn compact(self) -> Mesh {
         let mut map = vec![u32::MAX; self.points.len()];
-        let mut points = Vec::new();
+        let (mut points, mut paint) = (Vec::new(), Vec::new());
         let triangles = self
             .triangles
             .iter()
@@ -413,12 +424,17 @@ impl Mesh {
                     if *m == u32::MAX {
                         *m = points.len() as u32;
                         points.push(self.points[i as usize]);
+                        paint.extend(self.paint.get(i as usize));
                     }
                     *m
                 })
             })
             .collect();
-        Mesh { points, triangles }
+        Mesh {
+            points,
+            triangles,
+            paint,
+        }
     }
 
     /// Conserva la parte con `n · p ≤ d`.
@@ -430,6 +446,7 @@ impl Mesh {
         let mut out = Mesh {
             points: self.points.clone(),
             triangles: Vec::with_capacity(self.triangles.len()),
+            paint: self.paint.clone(),
         };
         let mut cut: HashMap<(u32, u32), u32> = HashMap::new();
         for t in &self.triangles {
@@ -448,6 +465,10 @@ impl Mesh {
                         let k = u / (u - v);
                         out.points
                             .push(std::array::from_fn(|i| p[i] + (q[i] - p[i]) * k));
+                        if !self.paint.is_empty() {
+                            let (p, q) = (self.paint[key.0 as usize], self.paint[key.1 as usize]);
+                            out.paint.push(p + (q - p) * k);
+                        }
                         out.points.len() as u32 - 1
                     }));
                 }
@@ -472,6 +493,9 @@ impl Mesh {
 
     pub fn append(&mut self, o: &Mesh) {
         let k = self.points.len() as u32;
+        if self.points.is_empty() || !self.paint.is_empty() {
+            self.paint.extend_from_slice(&o.paint);
+        }
         self.points.extend_from_slice(&o.points);
         self.triangles
             .extend(o.triangles.iter().map(|t| t.map(|i| i + k)));
@@ -582,6 +606,7 @@ impl Mesh {
         let mut m = Mesh {
             points: shift(t / 2.0).chain(shift(-t / 2.0)).collect(),
             triangles: self.triangles.clone(),
+            paint: self.paint.repeat(2),
         };
         m.triangles.extend(
             self.triangles
@@ -607,6 +632,7 @@ impl Mesh {
                 .chain(self.points.iter().map(|p| [p[0], p[1], base]))
                 .collect(),
             triangles: self.triangles.clone(),
+            paint: self.paint.repeat(2),
         };
         m.triangles.extend(
             self.triangles

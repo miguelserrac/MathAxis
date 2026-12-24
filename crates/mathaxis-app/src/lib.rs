@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod app;
 pub mod bottom;
+pub mod caption;
 pub mod capture;
 pub mod dialogs;
 pub mod dynamics;
@@ -22,6 +23,7 @@ pub mod remote;
 pub mod revive;
 pub mod settings;
 pub mod sheet;
+pub mod slice;
 pub mod space;
 pub mod stage;
 pub mod theme;

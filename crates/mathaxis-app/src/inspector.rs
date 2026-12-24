@@ -20,7 +20,7 @@ use mathaxis_core::{
         Simulation, SpaceMode, Style, ViewMode, MAX_CLIPS, MAX_EVENTS, MAX_KEEP, MAX_SECTION,
         MAX_SWEEP,
     },
-    model::{Curve, FractalSet, Kind, PdeSystem, SurfaceForm},
+    model::{tint, Curve, FractalSet, Kind, PdeSystem, SurfaceForm},
     num::fmt_sig,
     strings::Lang,
     Calc, S,
@@ -1648,7 +1648,7 @@ impl App {
                 });
             }
             ui.checkbox(&mut s.grid, self.t(S::SurfaceGrid));
-            ui.checkbox(&mut s.by_height, self.t(S::ColorByHeight));
+            self.tint_form(ui, i, &mut s);
             self.section(ui, S::LevelCurves);
             ui.checkbox(&mut s.contours, self.t(S::ContoursOn));
             if explicit {
@@ -1695,6 +1695,9 @@ impl App {
         {
             colormap_form(ui, self.t(S::ColormapLabel), self.lang(), &mut s.colormap);
         }
+        if !system && !matches!(kind, Kind::Field(_) | Kind::Complex(_) | Kind::Fractal(_)) {
+            self.caption_form(ui, solid, &kind, &mut s);
+        }
         self.own_domain(ui, &kind, &mut s);
         if s != row.style {
             self.style(&row.id, |x| *x = s);
@@ -1702,6 +1705,83 @@ impl App {
         ui.add_space(4.0);
         if row.style != Style::default() && list::wide(ui, Icon::Undo, self.t(S::ResetStyle)) {
             self.style(&row.id, |x| *x = Style::default());
+        }
+    }
+
+    /// Color de una superficie: uniforme o según una expresión.
+    fn caption_form(&mut self, ui: &mut Ui, solid: bool, kind: &Kind, s: &mut Style) {
+        self.section(ui, S::CaptionLabel);
+        let hint = self.t(S::CaptionHint);
+        ui.add(
+            egui::TextEdit::singleline(&mut s.caption)
+                .desired_width(f32::INFINITY)
+                .char_limit(200),
+        )
+        .on_hover_text(hint);
+        if !s.caption.is_empty() && !solid && !matches!(kind, Kind::Point(_)) {
+            field(ui, self.t(S::CaptionPlace), |ui| {
+                widgets::slider(ui, &mut s.caption_at, 0.0..=1.0, false)
+            });
+        }
+    }
+
+    fn tint_form(&mut self, ui: &mut Ui, i: usize, s: &mut Style) {
+        const FREE: &str = "x y";
+        let known = [tint::HEIGHT, tint::CURVATURE, tint::MEAN_CURVATURE];
+        let choice = |s: &Style| match s.paint() {
+            None if s.tint.is_empty() => 0,
+            None => 4,
+            Some(t) => known.iter().position(|k| *k == t).map_or(4, |k| k + 1),
+        };
+        let names = [
+            S::TintUniform,
+            S::TintHeight,
+            S::CurvatureLabel,
+            S::TintMean,
+            S::Expression,
+        ];
+        let names: Vec<(usize, String)> = names
+            .iter()
+            .enumerate()
+            .map(|(k, n)| (k, self.t(*n).to_owned()))
+            .collect();
+        let old = choice(s);
+        let mut pick = old;
+        field(ui, self.t(S::Color), |ui| {
+            let w = ui.available_width();
+            widgets::combo(ui, "tint", &mut pick, &names, w)
+        });
+        if pick != old {
+            s.by_height = pick == 1;
+            s.tint = match pick {
+                0 | 1 => String::new(),
+                4 => FREE.into(),
+                k => known[k - 1].into(),
+            };
+            s.tint_range = None;
+        }
+        if pick == 0 {
+            return;
+        }
+        if pick == 4 {
+            let w = ui.available_width() - 8.0;
+            Self::input(ui, &mut s.tint, w).on_hover_text(self.t(S::TintHint));
+            // Borrar el texto no debe cambiar de opción mientras se escribe.
+            if s.tint.is_empty() {
+                s.tint = " ".into();
+            }
+        }
+        if let Some(e) = self.engine.tint_error(i) {
+            let c = Tokens::of(ui).alert_text();
+            ui.label(RichText::new(e.text(self.lang())).size(11.5).color(c));
+        }
+        colormap_form(ui, self.t(S::ColormapLabel), self.lang(), &mut s.colormap);
+        let mut auto = s.tint_range.is_none();
+        if ui.checkbox(&mut auto, self.t(S::TintAuto)).changed() {
+            s.tint_range = (!auto).then(|| self.engine.tint_shown(&self.doc, i));
+        }
+        if let Some(r) = &mut s.tint_range {
+            widgets::interval(ui, "", r);
         }
     }
 
@@ -1765,6 +1845,8 @@ impl App {
         ui.checkbox(&mut v.axes, self.t(S::Axes));
         if v.mode != ViewMode::D2 {
             ui.checkbox(&mut v.lighting, self.t(S::Lighting));
+            ui.checkbox(&mut v.occlusion, self.t(S::Occlusion))
+                .on_hover_text(self.t(S::OcclusionHint));
             self.section(ui, S::SpaceKind);
             let items = [
                 (SpaceMode::Open, self.t(S::SpaceOpen)),
@@ -1811,6 +1893,7 @@ impl App {
                     }
                 }
             });
+            self.slice(ui, &mut v);
             self.clips(ui, &mut v);
         }
         if v.mode != ViewMode::D3 {
@@ -1868,6 +1951,92 @@ impl App {
         }
     }
 
+    /// Orientación y posición de un plano.
+    fn place_plane(
+        &mut self,
+        ui: &mut Ui,
+        normal: &mut [f64; 3],
+        offset: &mut f64,
+        b: &[[f64; 2]; 3],
+    ) {
+        let n = *normal;
+        let axis = (0..3).find(|a| (0..3).all(|j| (j == *a) != (n[j] == 0.0)));
+        let mut pick = axis;
+        segmented(
+            ui,
+            &mut pick,
+            &[
+                (Some(0), "X"),
+                (Some(1), "Y"),
+                (Some(2), "Z"),
+                (None, self.t(S::Oblique)),
+            ],
+        );
+        if pick != axis {
+            *normal = match pick {
+                Some(a) => std::array::from_fn(|j| if j == a { 1.0 } else { 0.0 }),
+                None => [1.0, 1.0, 0.0],
+            };
+            *offset = 0.0;
+        }
+        if pick.is_none() {
+            field(ui, self.t(S::NormalVector), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let w = (ui.available_width() - 8.0) / 3.0;
+                let mut n = *normal;
+                for x in &mut n {
+                    ui.add_sized(vec2(w, 22.0), DragValue::new(x).speed(0.02).max_decimals(3));
+                }
+                if n.iter().any(|x| x.abs() > 1e-9) {
+                    *normal = n;
+                }
+            });
+        }
+        // Recorrido del plano dentro de la caja.
+        let (mut lo, mut hi) = (0.0, 0.0);
+        for j in 0..3 {
+            let (p, q) = (normal[j] * b[j][0], normal[j] * b[j][1]);
+            lo += p.min(q);
+            hi += p.max(q);
+        }
+        if hi > lo {
+            field(ui, self.t(S::Position), |ui| {
+                widgets::slider(ui, offset, lo..=hi, false)
+            });
+        }
+    }
+
+    /// Sección interactiva: el corte con un plano, visto en 2D.
+    fn slice(&mut self, ui: &mut Ui, v: &mut mathaxis_core::document::View) {
+        self.section(ui, S::Slice);
+        let Some(s) = &mut v.section else {
+            if list::wide(ui, Icon::Slice, self.t(S::Slice)) {
+                self.exec(Cmd::Slice);
+            }
+            return;
+        };
+        let b = crate::engine::around(&self.doc.view, 2.0);
+        let mut gone = false;
+        card(ui, |ui| {
+            self.place_plane(ui, &mut s.normal, &mut s.offset, &b);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut s.cut, self.t(S::SliceHide));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let b = Btn::icon(Icon::Trash).height(20.0);
+                    gone = b.hint(self.t(S::SliceClose)).show(ui).clicked();
+                    let b = Btn::icon(Icon::Redo).height(20.0);
+                    if b.hint(self.t(S::FlipSide)).show(ui).clicked() {
+                        s.normal = s.normal.map(|x| -x);
+                        s.offset = -s.offset;
+                    }
+                });
+            });
+        });
+        if gone {
+            self.exec(Cmd::Slice);
+        }
+    }
+
     fn clips(&mut self, ui: &mut Ui, v: &mut mathaxis_core::document::View) {
         self.section(ui, S::ClipPlanes);
         let b = crate::engine::around(v, 2.0);
@@ -1898,54 +2067,7 @@ impl App {
                             }
                         });
                     });
-                    let n = c.normal;
-                    let axis = (0..3).find(|a| (0..3).all(|j| (j == *a) != (n[j] == 0.0)));
-                    let mut pick = axis;
-                    segmented(
-                        ui,
-                        &mut pick,
-                        &[
-                            (Some(0), "X"),
-                            (Some(1), "Y"),
-                            (Some(2), "Z"),
-                            (None, self.t(S::Oblique)),
-                        ],
-                    );
-                    if pick != axis {
-                        c.normal = match pick {
-                            Some(a) => std::array::from_fn(|j| if j == a { 1.0 } else { 0.0 }),
-                            None => [1.0, 1.0, 0.0],
-                        };
-                        c.offset = 0.0;
-                    }
-                    if pick.is_none() {
-                        field(ui, self.t(S::NormalVector), |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            let w = (ui.available_width() - 8.0) / 3.0;
-                            let mut n = c.normal;
-                            for x in &mut n {
-                                ui.add_sized(
-                                    vec2(w, 22.0),
-                                    DragValue::new(x).speed(0.02).max_decimals(3),
-                                );
-                            }
-                            if n.iter().any(|x| x.abs() > 1e-9) {
-                                c.normal = n;
-                            }
-                        });
-                    }
-                    // Recorrido del plano dentro de la caja.
-                    let (mut lo, mut hi) = (0.0, 0.0);
-                    for j in 0..3 {
-                        let (p, q) = (c.normal[j] * b[j][0], c.normal[j] * b[j][1]);
-                        lo += p.min(q);
-                        hi += p.max(q);
-                    }
-                    if hi > lo {
-                        field(ui, self.t(S::Position), |ui| {
-                            widgets::slider(ui, &mut c.offset, lo..=hi, false)
-                        });
-                    }
+                    self.place_plane(ui, &mut c.normal, &mut c.offset, &b);
                 });
             });
         }

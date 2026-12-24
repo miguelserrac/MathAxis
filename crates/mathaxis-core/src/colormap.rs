@@ -16,18 +16,21 @@ pub enum Colormap {
     Gray,
     /// Azul y naranja con el centro neutro, para cantidades con signo.
     Balance,
+    /// Azul, gris y naranja quemado: el del color por altura de la versión 0.1.
+    Relief,
 }
 
 const N: usize = 10;
 
 impl Colormap {
-    pub const ALL: [Colormap; 6] = [
+    pub const ALL: [Colormap; 7] = [
         Colormap::Ember,
         Colormap::Viridis,
         Colormap::Cividis,
         Colormap::Magma,
         Colormap::Gray,
         Colormap::Balance,
+        Colormap::Relief,
     ];
 
     pub fn label(self) -> S {
@@ -38,6 +41,7 @@ impl Colormap {
             Colormap::Magma => S::MapMagma,
             Colormap::Gray => S::MapGray,
             Colormap::Balance => S::MapBalance,
+            Colormap::Relief => S::MapRelief,
         }
     }
 
@@ -49,6 +53,7 @@ impl Colormap {
             Colormap::Magma => "magma",
             Colormap::Gray => "gray",
             Colormap::Balance => "balance",
+            Colormap::Relief => "relief",
         }
     }
 
@@ -81,6 +86,10 @@ impl Colormap {
             Colormap::Balance => [
                 0x1F4E8C, 0x3B73B5, 0x6A9FD0, 0xA3C7E3, 0xDDE6EC, 0xF1E4D9, 0xF5BF90, 0xEE9247,
                 0xCF6412, 0x8F3F08,
+            ],
+            Colormap::Relief => [
+                0x244179, 0x32659A, 0x408ABB, 0x71AAC9, 0xAEC8D1, 0xD5CCBA, 0xE8B584, 0xF19953,
+                0xDC6E32, 0xC74311,
             ],
         }
     }
@@ -142,7 +151,7 @@ mod tests {
     #[test]
     fn sequential_maps_only_get_lighter() {
         for m in Colormap::ALL {
-            if m == Colormap::Balance {
+            if matches!(m, Colormap::Balance | Colormap::Relief) {
                 continue;
             }
             let v: Vec<f64> = (0..=100)

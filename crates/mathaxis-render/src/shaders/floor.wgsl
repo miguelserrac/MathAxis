@@ -25,7 +25,7 @@ fn on_plane(at: vec2f) -> vec3f {
 @vertex
 fn vs_floor(@builtin(vertex_index) i: u32) -> FloorOut {
     let at = (vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0) * floor_.plane.z;
-    return FloorOut(g.vp * vec4f(on_plane(at), 1.0), at);
+    return FloorOut(framed(g.vp * vec4f(on_plane(at), 1.0)), at);
 }
 
 // Líneas en los enteros de `x`; se apagan cuando están demasiado juntas.
