@@ -38,6 +38,44 @@ pub enum Tool {
     Qr,
     Svd,
     Transform,
+    // Cálculo.
+    Hessian,
+    Divergence,
+    Curl,
+    Laplacian,
+    ImplicitDiff,
+    Limit,
+    Sum,
+    Product,
+    Fourier,
+    Primitive,
+    Riemann,
+    Length,
+    SurfaceArea,
+    LineIntegral,
+    SurfaceIntegral,
+    Flux,
+    Curvature,
+    Torsion,
+    Frenet,
+    Equations,
+    PolyRoots,
+    Newton,
+    Critical,
+    Lagrange,
+    Descent,
+    Expand,
+    Factor,
+    Apart,
+    // Álgebra.
+    Rref,
+    Null,
+    Col,
+    GramSchmidt,
+    ChangeBasis,
+    Diagonalize,
+    Expm,
+    Pca,
 }
 
 /// Lo que se puede calcular con una fila.
@@ -168,13 +206,69 @@ fn fresh(m: &Model, used: &mut Vec<String>) -> String {
     name
 }
 
+/// Nombre libre para un número de términos.
+fn count(m: &Model, used: &mut Vec<String>) -> String {
+    match ["n", "m", "k"].into_iter().find(|n| !m.is_defined(n)) {
+        Some(n) => n.to_owned(),
+        None => fresh(m, used),
+    }
+}
+
 /// Extremos redondeados de un intervalo visible.
 fn nice(r: [f64; 2]) -> (String, String) {
     (fmt_sig(r[0], 2), fmt_sig(r[1], 2))
 }
 
+/// Ejemplo de las herramientas que no parten necesariamente de una fila.
+fn starter(t: Tool) -> Option<&'static str> {
+    Some(match t {
+        Tool::Sum => "sum(1/n^2, n, 1, inf)",
+        Tool::Product => "product(1 + 1/n^2, n, 1, inf)",
+        Tool::Equations => "solve(cos(x) = x/3, x)",
+        Tool::LineIntegral => "lineintegral((-y, x), (2cos(t), sin(t)), t = 0..2pi)",
+        Tool::SurfaceIntegral => "surfaceintegral(x^2 + y^2, sphere((0, 0, 0), 1))",
+        Tool::Flux => "flux((x, y, z), sphere((0, 0, 0), 1))",
+        _ => return None,
+    })
+}
+
 /// Filas que añade la herramienta, o el motivo por el que no se puede usar.
 pub fn rows(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Result<Vec<String>, S> {
+    from_row(t, m, doc, selected).or_else(|why| match starter(t) {
+        Some(s) => Ok(vec![s.to_owned()]),
+        None => Err(why),
+    })
+}
+
+/// Deslizador que cuenta términos: su nombre y el máximo.
+pub fn counter(t: Tool, rows: &[String]) -> Option<(String, f64)> {
+    let top = match t {
+        Tool::Riemann => 60.0,
+        Tool::Fourier => 30.0,
+        _ => return None,
+    };
+    let (name, _) = rows.first()?.split_once(" = ")?;
+    Some((name.to_owned(), top))
+}
+
+/// Curva de la fila `i`: su texto y, si es paramétrica, su intervalo y si está
+/// en el espacio.
+fn curve(m: &Model, doc: &Document, i: usize) -> Option<(String, Option<String>, bool)> {
+    let r = m.rows.get(i)?;
+    let d = r.decimals;
+    if let Kind::Curve(Curve::Param { var, pos, lo, hi }) = &r.kind {
+        return Some((
+            to_text(&Expr::Tuple(pos.clone()), d),
+            Some(format!("{var} = {}..{}", to_text(lo, d), to_text(hi, d))),
+            pos.len() == 3,
+        ));
+    }
+    let g = target(m, doc, i)?;
+    matches!(&g.subject, Subject::Scalar(v) if v.len() == 1 && matches!(r.kind, Kind::Func | Kind::Curve(Curve::Y(_))))
+        .then_some((g.text, None, false))
+}
+
+fn from_row(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Result<Vec<String>, S> {
     use Tool::*;
     let need = match t {
         Partials | Gradient | Double | Extrema | Roots | Contour | Taylor | Integral => {
@@ -183,10 +277,53 @@ pub fn rows(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Resu
         Jacobian => S::WhyField,
         Tangent | Intersect | Revolve => S::WhyOneVar,
         TangentPlane => S::WhyTwoVars,
-        Triple => S::WhyFunction,
+        Triple | Expand | Primitive | Hessian | Laplacian | Sum | Product => S::WhyFunction,
+        Divergence | Curl | LineIntegral | SurfaceIntegral | Flux => S::WhyField,
+        Limit | Fourier | Riemann | Equations | PolyRoots | Newton | Factor | Apart => S::WhyOneVar,
+        Critical | Lagrange => S::WhySeveralVars,
+        Descent => S::WhyTwoVars,
+        Length | Curvature | Frenet => S::WhyCurve,
+        Torsion => S::WhySpaceCurve,
+        SurfaceArea => S::WhySheet,
+        ImplicitDiff => S::WhyImplicit,
         _ => S::WhyMatrix,
     };
     let i = selected.ok_or(S::WhySelect)?;
+    match t {
+        Length | Curvature | Torsion | Frenet => {
+            let (f, over, solid) = curve(m, doc, i).ok_or(need)?;
+            if t == Torsion && !solid {
+                return Err(need);
+            }
+            return Ok(vec![match (t, over) {
+                (Length, Some(o)) => format!("length({f}, {o})"),
+                (Length, None) => format!("length({f}, x = 0..1)"),
+                (Frenet, _) => format!("frenet({f}, {})", fresh(m, &mut Vec::new())),
+                (Torsion, _) => format!("torsion({f})"),
+                _ => format!("curvature({f})"),
+            }]);
+        }
+        SurfaceArea => {
+            if let Kind::Surface(s) = &m.rows[i].kind {
+                let d = m.rows[i].decimals;
+                if let (SurfaceForm::Param, [Dom::Fixed(a, b), Dom::Fixed(c, e)]) = (s.form, &s.dom)
+                {
+                    let t = |e: &Expr| to_text(e, d);
+                    let pos = t(&Expr::Tuple(s.pos.to_vec()));
+                    return Ok(vec![format!(
+                        "area({pos}, {} = {}..{}, {} = {}..{})",
+                        s.vars[0],
+                        t(a),
+                        t(b),
+                        s.vars[1],
+                        t(c),
+                        t(e)
+                    )]);
+                }
+            }
+        }
+        _ => {}
+    }
     let g = target(m, doc, i).ok_or(need)?;
     let f = &g.text;
     let vars = |n: usize| match &g.subject {
@@ -267,6 +404,100 @@ pub fn rows(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Resu
             vars(2).map_err(|_| S::WhyTwoVars)?;
             one(format!("contour({f}, 10)"))
         }
+        Hessian | Laplacian => match &g.subject {
+            Subject::Scalar(v) if v.len() > 1 || t == Laplacian => {
+                let o = if t == Hessian { "hessian" } else { "laplacian" };
+                one(format!("{o}({f})"))
+            }
+            _ => Err(S::WhySeveralVars),
+        },
+        Divergence | Curl => match &g.subject {
+            Subject::Field(v) if v.len() > 1 => {
+                let o = if t == Curl { "curl" } else { "div" };
+                one(format!("{o}({f})"))
+            }
+            _ => Err(need),
+        },
+        ImplicitDiff => match &m.rows[i].kind {
+            Kind::Implicit { dim: 2, .. } => one(format!("implicitdiff({f} = 0, y, x)")),
+            _ => Err(need),
+        },
+        Limit => {
+            let v = vars(1)?;
+            one(format!("limit({f}, {}, 0)", v[0]))
+        }
+        Sum | Product => Err(need),
+        Fourier => {
+            vars(1)?;
+            let n = count(m, &mut used);
+            Ok(vec![format!("{n} = 5"), format!("fourier({f}, {n})")])
+        }
+        Riemann => {
+            vars(1)?;
+            let n = count(m, &mut used);
+            Ok(vec![
+                format!("{n} = 10"),
+                format!("riemann({f}, 0, 2, {n})"),
+            ])
+        }
+        Primitive => match &g.subject {
+            Subject::Scalar(v) => one(format!("integral({f}, {})", v[0])),
+            _ => Err(need),
+        },
+        LineIntegral => match &g.subject {
+            Subject::Field(v) if v.len() == 2 => {
+                one(format!("lineintegral({f}, (cos(t), sin(t)), t = 0..2pi)"))
+            }
+            _ => Err(need),
+        },
+        SurfaceIntegral | Flux => match (&g.subject, t) {
+            (Subject::Field(v), Flux) if v.len() == 3 => {
+                one(format!("flux({f}, sphere((0, 0, 0), 1))"))
+            }
+            (Subject::Scalar(v), SurfaceIntegral) if v.len() == 3 => {
+                one(format!("surfaceintegral({f}, sphere((0, 0, 0), 1))"))
+            }
+            _ => Err(need),
+        },
+        Equations => {
+            let v = vars(1)?;
+            one(format!("solve({f} = 0, {})", v[0]))
+        }
+        PolyRoots => {
+            vars(1)?;
+            one(format!("polyroots({f})"))
+        }
+        Newton => {
+            vars(1)?;
+            one(format!("newton({f}, 1, 5)"))
+        }
+        Critical | Lagrange => match &g.subject {
+            Subject::Scalar(v) if v.len() == 2 || v.len() == 3 => one(if t == Critical {
+                format!("critical({f})")
+            } else if v.len() == 2 {
+                format!("lagrange({f}, {}^2 + {}^2 = 1)", v[0], v[1])
+            } else {
+                format!("lagrange({f}, {}^2 + {}^2 + {}^2 = 1)", v[0], v[1], v[2])
+            }),
+            _ => Err(need),
+        },
+        Descent => {
+            vars(2)?;
+            one(format!("descent({f}, (1, 1), 0.1, 20)"))
+        }
+        SurfaceArea => {
+            let v = vars(2)?;
+            one(format!("area({f}, {} = -1..1, {} = -1..1)", v[0], v[1]))
+        }
+        Expand => match &g.subject {
+            Subject::Scalar(_) => one(format!("expand({f})")),
+            _ => Err(need),
+        },
+        Factor | Apart => {
+            vars(1)?;
+            let o = if t == Factor { "factor" } else { "apart" };
+            one(format!("{o}({f})"))
+        }
         _ => {
             let Subject::Matrix(n, k) = g.subject else {
                 return Err(need);
@@ -282,14 +513,29 @@ pub fn rows(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Resu
                 Qr => OpKind::Qr,
                 Svd => OpKind::Svd,
                 Transform => OpKind::Transform,
+                Rref => OpKind::Rref,
+                Null => OpKind::Null,
+                Col => OpKind::Col,
+                GramSchmidt => OpKind::GramSchmidt,
+                Diagonalize => OpKind::Diagonalize,
+                Expm => OpKind::Expm,
+                Pca => OpKind::Pca,
                 _ => {
                     // Un vector de la misma altura, o uno nuevo de unos.
                     let known = (0..doc.expressions.len())
                         .filter(|j| *j != i)
                         .filter_map(|j| target(m, doc, j))
                         .find(|t| t.subject == Subject::Matrix(n, 1));
+                    let o = if t == ChangeBasis {
+                        "changebasis"
+                    } else {
+                        "solve"
+                    };
+                    if t == ChangeBasis && n != k {
+                        return Err(S::WhySquare);
+                    }
                     if let Some(b) = known {
-                        return one(format!("solve({f}, {})", b.text));
+                        return one(format!("{o}({f}, {})", b.text));
                     }
                     let b = if m.is_defined("b") {
                         fresh(m, &mut used)
@@ -302,10 +548,10 @@ pub fn rows(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Resu
                     } else {
                         format!("[{ones}]")
                     };
-                    return Ok(vec![format!("{b} = {v}"), format!("solve({f}, {b})")]);
+                    return Ok(vec![format!("{b} = {v}"), format!("{o}({f}, {b})")]);
                 }
             };
-            if matches!(t, Det | Inv | Trace | Eig) && n != k {
+            if matches!(t, Det | Inv | Trace | Eig | Diagonalize | Expm) && n != k {
                 return Err(S::WhySquare);
             }
             if t == Transform && !(n == k && (n == 2 || n == 3)) {

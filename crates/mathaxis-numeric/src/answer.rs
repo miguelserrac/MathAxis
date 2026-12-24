@@ -2,6 +2,8 @@
 //! estimado, avisos y puntos destacados.
 
 mod figure;
+pub mod steps;
+pub mod study;
 
 use crate::{
     exact,
@@ -12,7 +14,7 @@ use crate::{
 };
 use mathaxis_core::{
     calculus,
-    expr::{sym, Branch, Expr, Func, OpKind},
+    expr::{sym, Branch, Expr, Func, OpKind, Sym},
     matrix::{self, dims, Mat},
     model::{Axis, Calc, Kind},
     num::{fmt_sig, parse_decimal},
@@ -22,6 +24,7 @@ use mathaxis_core::{
     simplify::{canonical, simplify},
     strings::{Lang, Msg, S},
 };
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rel {
@@ -114,6 +117,20 @@ pub enum MarkKind {
     Max,
     Min,
     Cross,
+    Saddle,
+}
+
+impl MarkKind {
+    pub fn name(self) -> S {
+        match self {
+            MarkKind::Root => S::Root,
+            MarkKind::Max => S::Maximum,
+            MarkKind::Min => S::Minimum,
+            MarkKind::Cross => S::Crossing,
+            MarkKind::Contact => S::Contact,
+            MarkKind::Saddle => S::SaddlePoint,
+        }
+    }
 }
 
 /// Punto destacado en el dibujo.
@@ -130,6 +147,8 @@ pub struct Answer {
     pub marks: Vec<Mark>,
     /// Los exactos se escriben con decimales, como la entrada.
     pub decimals: bool,
+    /// Desarrollo del resultado, si lo dan las reglas.
+    pub steps: Vec<steps::Development>,
 }
 
 impl Answer {
@@ -241,6 +260,7 @@ pub fn answer(
     };
     Some(r.map(|mut a| {
         a.decimals = decimals;
+        a.steps = steps::develop(kind, &a, value);
         if decimals {
             // `= 1.5` ya es su valor: repetirlo con `≈` no añade nada.
             let mut plain = false;
@@ -339,7 +359,9 @@ fn quad_line(q: quad::Quad) -> (Line, Option<Msg>) {
 fn calc(c: &Calc, value: Value, ctl: &Control) -> Result<Answer, Msg> {
     let mut a = Answer::default();
     match c {
-        Calc::Symbolic { op, result, conds } => symbolic(&mut a, *op, result, conds, value),
+        Calc::Symbolic {
+            op, result, conds, ..
+        } => symbolic(&mut a, *op, result, conds, value),
         Calc::Tangent { f, a: at, line } => {
             let y = || Expr::var("y");
             let x0 = eval_const(at, value)?;
@@ -400,9 +422,7 @@ fn calc(c: &Calc, value: Value, ctl: &Control) -> Result<Answer, Msg> {
         }
         Calc::Integral { f, over } => {
             let q = quad::integrate(f, over, value, ctl)?;
-            let (l, n) = quad_line(q);
-            a.lines.push(l);
-            a.notes.extend(n);
+            study::integral_lines(&mut a, f, over, q, value, None);
         }
         Calc::Roots {
             f,
@@ -576,6 +596,7 @@ fn calc(c: &Calc, value: Value, ctl: &Control) -> Result<Answer, Msg> {
         Calc::Matrix(op, m) => matrix_op(&mut a, *op, m, value)?,
         Calc::Solve(m, b) => solve(&mut a, m, b, value)?,
         Calc::Transform(m) => transform(&mut a, m, value)?,
+        Calc::Study(s) => study::study(&mut a, s, value, ctl)?,
     }
     Ok(a)
 }
@@ -625,12 +646,19 @@ fn value_line(e: &Expr, x: f64, value: Value) -> Line {
 
 fn symbolic(
     a: &mut Answer,
-    _op: OpKind,
+    op: OpKind,
     result: &Expr,
     conds: &[mathaxis_core::expr::Cond],
     value: Value,
 ) {
+    // Un parámetro que solo decide cuántos términos hay no aparece en la fórmula.
+    let result = &settle(result, value);
+    let keep = matches!(op, OpKind::Factor | OpKind::Apart);
     let tidy = |e: &Expr| {
+        if keep {
+            // La forma pedida es la respuesta.
+            return e.clone();
+        }
         let mut s = simplify(e);
         s.conds.extend(conds.iter().cloned());
         s.into_expr()
@@ -654,7 +682,8 @@ fn symbolic(
     let free = e.vars();
     let number = !matches!(e, Expr::Tuple(_) | Expr::Matrix(_))
         && free.iter().all(|v| value(v).is_some())
-        && !(terminates(&e));
+        && !terminates(&e)
+        && !short_decimal(&e);
     if number && rel == Rel::Eq {
         if let Ok(x) = eval_const(&e, value) {
             if x.is_finite() {
@@ -662,6 +691,37 @@ fn symbolic(
             }
         }
     }
+}
+
+/// Da valor a los parámetros que solo están en condiciones.
+fn settle(e: &Expr, value: Value) -> Expr {
+    fn walk(e: &Expr, conds: &mut BTreeSet<Sym>, rest: &mut BTreeSet<Sym>) {
+        match e {
+            Expr::Piecewise(b, o) => {
+                for b in b {
+                    for c in &b.conds {
+                        conds.extend(c.lhs.vars());
+                        conds.extend(c.rhs.vars());
+                    }
+                    walk(&b.value, conds, rest);
+                }
+                if let Some(o) = o {
+                    walk(o, conds, rest);
+                }
+            }
+            Expr::Add(v) | Expr::Mul(v) => v.iter().for_each(|e| walk(e, conds, rest)),
+            e => rest.extend(e.vars()),
+        }
+    }
+    let (mut conds, mut rest) = (BTreeSet::new(), BTreeSet::new());
+    walk(e, &mut conds, &mut rest);
+    let v: Vec<Sym> = conds.difference(&rest).cloned().collect();
+    if v.is_empty() {
+        return e.clone();
+    }
+    canonical(&with_values(e, &|n| {
+        v.iter().any(|v| **v == *n).then(|| value(n)).flatten()
+    }))
 }
 
 fn check_dense(m: &Mat, value: Value) -> Result<Dense, Msg> {

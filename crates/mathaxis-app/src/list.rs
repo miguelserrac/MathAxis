@@ -22,9 +22,13 @@ use mathaxis_core::{
     expr::Expr,
     model::Kind,
     num::fmt_sig,
+    steps::Step,
     Command, Lang, Msg, S,
 };
-use mathaxis_numeric::answer::{Answer, Body, Rel};
+use mathaxis_numeric::answer::{
+    steps::{change, Development, Work},
+    Answer, Body, Rel,
+};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
 const MARGIN: f32 = 42.0;
@@ -46,6 +50,49 @@ pub struct Shown {
     pub lines: Vec<ShownLine>,
     pub notes: Vec<String>,
     pub text: String,
+    /// Desarrollo, maquetado la primera vez que se despliega.
+    steps: std::cell::OnceCell<Vec<Vec<ShownStep>>>,
+}
+
+/// Un paso del desarrollo: la regla y, debajo, `antes = después`.
+struct ShownStep {
+    depth: usize,
+    rule: String,
+    with: Option<Layout>,
+    before: Vec<Layout>,
+    after: Layout,
+}
+
+impl ShownStep {
+    fn new(s: &Step, w: &Work, lang: Lang, size: f32) -> ShownStep {
+        let plain = |t: &str| formula::text_layout(t, &Expr::var("x"), size);
+        let expr = |e: &Expr| formula::expr_layout(e, false, size);
+        let before = match (&s.from, w) {
+            (None, _) => Vec::new(),
+            (Some(f), Work::Derivative(x)) => {
+                let body = format!("({})", mathaxis_core::print::to_text(f, false));
+                vec![
+                    plain(&format!("d/(d{x})")),
+                    formula::text_layout(&body, f, size),
+                ]
+            }
+            (Some(f), Work::Integral(x)) => {
+                vec![plain("∫"), expr(f), plain(&format!("d{x}"))]
+            }
+            (Some(f), Work::Matrix) => vec![expr(f)],
+        };
+        let names = match &s.with {
+            Some((a, b)) => Expr::Tuple(vec![a.clone(), b.clone()]),
+            None => Expr::int(0),
+        };
+        ShownStep {
+            depth: s.depth,
+            rule: s.rule.text(lang),
+            with: change(s).map(|c| formula::text_layout(&c, &names, size - 2.0)),
+            before,
+            after: expr(&s.to),
+        }
+    }
 }
 
 pub struct ShownLine {
@@ -62,8 +109,15 @@ impl Shown {
         let lines = a
             .lines
             .iter()
-            .map(|l| ShownLine {
-                label: l.label.as_ref().map(|m| m.text(lang)).unwrap_or_default(),
+            .enumerate()
+            .map(|(k, l)| ShownLine {
+                // El valor decimal va justo debajo del exacto, sin repetir el rótulo.
+                label: match &l.label {
+                    Some(m) if l.rel == Rel::Eq || k == 0 || a.lines[k - 1].label != l.label => {
+                        m.text(lang)
+                    }
+                    _ => String::new(),
+                },
                 name: l
                     .name
                     .as_ref()
@@ -98,6 +152,46 @@ impl Shown {
             lines,
             notes: a.notes.iter().map(|n| n.text(lang)).collect(),
             text: a.to_text(lang),
+            steps: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Dibuja el desarrollo regla a regla.
+    pub fn show_steps(&self, ui: &mut Ui, id: Id, a: &Answer, size: f32) {
+        let t = Tokens::of(ui);
+        let all = self.steps.get_or_init(|| {
+            let one = |d: &Development| {
+                let step = |s| ShownStep::new(s, &d.work, self.lang, size);
+                d.steps.iter().map(step).collect()
+            };
+            a.steps.iter().map(one).collect()
+        });
+        for (d, steps) in all.iter().enumerate() {
+            if d > 0 {
+                ui.separator();
+            }
+            for (k, s) in steps.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0 * s.depth.min(6) as f32);
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&s.rule).size(11.0).color(t.text2));
+                            if let Some(w) = &s.with {
+                                formula::show(ui, w, t.text2);
+                            }
+                        });
+                        strip(ui, id.with((d, k)), |ui| {
+                            for b in &s.before {
+                                formula::show(ui, b, t.text);
+                            }
+                            if !s.before.is_empty() {
+                                ui.label(RichText::new("=").size(14.0).color(t.muted));
+                            }
+                            formula::show(ui, &s.after, t.text);
+                        });
+                    });
+                });
+            }
         }
     }
 }
@@ -122,6 +216,30 @@ pub fn show_line(ui: &mut Ui, id: Id, l: &ShownLine) -> egui::Response {
     if !l.label.is_empty() {
         ui.label(RichText::new(&l.label).size(11.0).color(t.text2));
     }
+    let r = strip(ui, id, |ui| match &l.body {
+        Err(m) => {
+            ui.label(RichText::new(m).color(t.text));
+        }
+        Ok(body) => {
+            if let Some(n) = &l.name {
+                formula::show(ui, n, t.text);
+            }
+            ui.label(RichText::new(l.rel).size(14.0).color(t.muted));
+            formula::show(ui, body, t.text);
+            if !l.error.is_empty() {
+                ui.label(
+                    RichText::new(&l.error)
+                        .font(theme::mono(10.5))
+                        .color(t.muted),
+                );
+            }
+        }
+    });
+    r.on_hover_text(&l.text)
+}
+
+/// Contenido en una línea, con desplazamiento horizontal si no cabe.
+fn strip(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui)) -> egui::Response {
     let out = ScrollArea::horizontal()
         .id_salt(id)
         .auto_shrink([false, true])
@@ -130,31 +248,14 @@ pub fn show_line(ui: &mut Ui, id: Id, l: &ShownLine) -> egui::Response {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                match &l.body {
-                    Err(m) => {
-                        ui.label(RichText::new(m).color(t.text));
-                    }
-                    Ok(body) => {
-                        if let Some(n) = &l.name {
-                            formula::show(ui, n, t.text);
-                        }
-                        ui.label(RichText::new(l.rel).size(14.0).color(t.muted));
-                        formula::show(ui, body, t.text);
-                        if !l.error.is_empty() {
-                            ui.label(
-                                RichText::new(&l.error)
-                                    .font(theme::mono(10.5))
-                                    .color(t.muted),
-                            );
-                        }
-                    }
-                }
+                add(ui);
             });
         });
     let rest = out.content_size.x - out.state.clamped_offset().x - out.inner_rect.width();
-    fade_edge(ui, out.inner_rect, rest);
-    let r = ui.interact(out.inner_rect, id.with("line"), Sense::click());
-    r.on_hover_text(&l.text)
+    let mut seen = out.inner_rect;
+    seen.max.y = seen.max.y.min(seen.min.y + out.content_size.y);
+    fade_edge(ui, seen, rest);
+    ui.interact(out.inner_rect, id.with("line"), Sense::click())
 }
 
 /// Difumina el borde derecho cuando `rest` puntos quedan ocultos.
@@ -401,6 +502,11 @@ impl App {
         let indent = if row.folder.is_some() { 12.0 } else { 0.0 };
         let frame = ui.scope(|ui| {
             ui.set_width(width);
+            if selected {
+                // Los bordes difuminados acaban en el color de la fila.
+                let base = ui.visuals().panel_fill;
+                ui.visuals_mut().panel_fill = base.blend(t.selection);
+            }
             ui.horizontal_top(|ui| {
                 ui.add_space(MARGIN + indent);
                 ui.vertical(|ui| {
@@ -837,7 +943,10 @@ impl App {
             });
         }
         if s.lines.len() > LINES {
-            let more = self.tf(S::MoreLines, &[&(s.lines.len() - LINES).to_string()]);
+            let more = match s.lines.len() - LINES {
+                1 => self.t(S::OneMoreLine).to_owned(),
+                n => self.tf(S::MoreLines, &[&n.to_string()]),
+            };
             if ui.link(RichText::new(more).size(11.0)).clicked() {
                 self.selected = Some(row.id.clone());
                 self.settings.bottom = true;

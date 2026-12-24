@@ -33,6 +33,8 @@ enum Slot {
     Speed,
     /// Herramientas de geometría en un desplegable.
     Makes(Icon, S, &'static [Make]),
+    /// Operaciones de cálculo o álgebra en un desplegable.
+    Tools(Icon, S, &'static [Tool]),
 }
 
 fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
@@ -141,45 +143,125 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
                 ),
             ]
         }
-        RibbonTab::Calculus => vec![
-            (
-                S::GroupDerive,
-                [Tool::Partials, Tool::Gradient, Tool::Jacobian]
-                    .map(tool)
-                    .into(),
-            ),
-            (
-                S::GroupApprox,
-                [Tool::Tangent, Tool::TangentPlane, Tool::Taylor]
-                    .map(tool)
-                    .into(),
-            ),
-            (
-                S::GroupIntegrate,
-                [Tool::Integral, Tool::Double, Tool::Triple]
-                    .map(tool)
-                    .into(),
-            ),
-            (
-                S::GroupAnalyze,
-                [Tool::Roots, Tool::Extrema, Tool::Intersect]
-                    .map(tool)
-                    .into(),
-            ),
-            (S::GroupSolids, vec![tool(Tool::Revolve)]),
-        ],
+        RibbonTab::Calculus => {
+            use Tool::*;
+            let more = |i, s, list| Tools(i, s, list);
+            let with = |a: &[Tool], b: Slot| {
+                let mut v: Vec<Slot> = a.iter().map(|t| tool(*t)).collect();
+                v.push(b);
+                v
+            };
+            vec![
+                (
+                    S::GroupDerive,
+                    with(
+                        &[Partials, Gradient, Jacobian],
+                        more(
+                            Icon::More,
+                            S::MoreDerivatives,
+                            &[Hessian, Divergence, Curl, Laplacian, ImplicitDiff],
+                        ),
+                    ),
+                ),
+                (
+                    S::GroupIntegrate,
+                    with(
+                        &[Primitive, Integral],
+                        more(
+                            Icon::Glyph("∮"),
+                            S::MoreDerivatives,
+                            &[
+                                Double,
+                                Triple,
+                                Riemann,
+                                LineIntegral,
+                                SurfaceIntegral,
+                                Flux,
+                                Length,
+                                SurfaceArea,
+                            ],
+                        ),
+                    ),
+                ),
+                (
+                    S::GroupAnalyze,
+                    with(
+                        &[Equations, Roots, Extrema, Intersect],
+                        more(
+                            Icon::Extrema,
+                            S::OptimizeMenu,
+                            &[Critical, Lagrange, Descent, Newton, PolyRoots],
+                        ),
+                    ),
+                ),
+                (
+                    S::GroupApprox,
+                    with(
+                        &[Tangent, TangentPlane, Taylor],
+                        more(
+                            Icon::Glyph("∑"),
+                            S::SeriesMenu,
+                            &[Limit, Sum, Product, Fourier],
+                        ),
+                    ),
+                ),
+                (
+                    S::CurvesMenu,
+                    vec![
+                        tool(Frenet),
+                        more(
+                            Icon::More,
+                            S::MoreDerivatives,
+                            &[Curvature, Torsion, Contour],
+                        ),
+                        tool(Revolve),
+                    ],
+                ),
+                (
+                    S::RewriteMenu,
+                    vec![tool(Expand), tool(Factor), tool(Apart)],
+                ),
+            ]
+        }
         RibbonTab::Algebra => vec![
             (S::GroupNew, vec![Do(Cmd::Matrix), Do(Cmd::Column)]),
             (
                 S::GroupOperate,
-                [Tool::Det, Tool::Inv, Tool::Transpose, Tool::Rank]
-                    .map(tool)
-                    .into(),
+                [
+                    Tool::Det,
+                    Tool::Inv,
+                    Tool::Transpose,
+                    Tool::Rank,
+                    Tool::Rref,
+                ]
+                .map(tool)
+                .into(),
             ),
             (S::GroupSystems, vec![tool(Tool::Solve)]),
             (
+                S::SpacesMenu,
+                [Tool::Null, Tool::Col, Tool::GramSchmidt, Tool::ChangeBasis]
+                    .map(tool)
+                    .into(),
+            ),
+            (
                 S::GroupDecompose,
-                [Tool::Eig, Tool::Lu, Tool::Qr, Tool::Svd].map(tool).into(),
+                vec![
+                    tool(Tool::Eig),
+                    tool(Tool::Diagonalize),
+                    Tools(
+                        Icon::More,
+                        S::MoreDerivatives,
+                        &[
+                            Tool::Lu,
+                            Tool::Qr,
+                            Tool::Svd,
+                            Tool::Expm,
+                            Tool::Trace,
+                            Tool::Pca,
+                        ],
+                    ),
+                ],
             ),
             (S::GroupSee, vec![tool(Tool::Transform)]),
         ],
@@ -678,7 +760,7 @@ impl App {
             Slot::Method => S::MethodLabel,
             Slot::Tolerance => S::Tolerances,
             Slot::Speed => S::Speed,
-            Slot::Makes(_, s, _) => *s,
+            Slot::Makes(_, s, _) | Slot::Tools(_, s, _) => *s,
         })
     }
 
@@ -834,6 +916,16 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for m in *list {
                         self.menu_item(ui, Cmd::Make(*m));
+                    }
+                });
+            }
+            Slot::Tools(icon, _, list) => {
+                let r = big(ui, w, *icon, text, true, false);
+                Popup::menu(&r).show(|ui| {
+                    ui.set_width(270.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for t in *list {
+                        self.menu_item(ui, Cmd::Tool(*t));
                     }
                 });
             }

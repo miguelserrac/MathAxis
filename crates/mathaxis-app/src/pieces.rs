@@ -19,6 +19,7 @@ use mathaxis_numeric::{linalg, Control};
 use std::{collections::HashMap, f64::consts::TAU, sync::Arc};
 
 mod figures;
+mod study;
 pub use figures::anchors;
 
 pub type P3 = [f64; 3];
@@ -613,6 +614,7 @@ fn calc_pieces(c: &Calc, style: &Style, v: &Values, w: &Window, ctl: &Control) -
             }
         }
         Calc::Transform(m) => return transform(m, style, v, w),
+        Calc::Study(s) => return study::draw(s, style, v, w, ctl),
         _ => {}
     }
     if let Some(k) = calc_view(c) {

@@ -815,7 +815,8 @@ impl Engine {
                     only: Vec::new(),
                 })
             }
-            Kind::Calc(c) => calc_view(c).filter(|k| matches!(k, Kind::Surface(_))),
+            Kind::Calc(c) => calc_view(c)
+                .filter(|k| matches!(k, Kind::Surface(_) | Kind::Implicit { dim: 3, .. })),
             _ => None,
         }
     }
@@ -887,10 +888,18 @@ impl Engine {
             0.0
         };
         let c = visible(hex(&row.color), dark);
+        // Lo que se estudia sobre la superficie debe verse a través de ella.
+        let glass = s.fill == Fill::Solid
+            && matches!(&self.model.rows[i].kind, Kind::Calc(c)
+            if matches!(&**c, Calc::Study(t)
+                if matches!(
+                    t.op,
+                    mathaxis_core::expr::OpKind::Critical | mathaxis_core::expr::OpKind::Descent
+                )));
         Look {
             color: [c.r(), c.g(), c.b()],
-            fill: s.fill,
-            opacity: s.opacity,
+            fill: if glass { Fill::Translucent } else { s.fill },
+            opacity: if glass { 0.45 } else { s.opacity },
             by_height: s.by_height,
             mesh,
             levels: [level, 0.0],

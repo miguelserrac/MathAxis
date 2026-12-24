@@ -98,7 +98,7 @@ pub fn compare(a: &Expr, b: &Expr) -> Ordering {
 // --- Constructores ----------------------------------------------------------
 
 /// Coeficiente numérico y resto de un término.
-fn split_coef(e: Expr) -> (Num, Expr) {
+pub(crate) fn split_coef(e: Expr) -> (Num, Expr) {
     match e {
         Expr::Num(n) => (n, Expr::int(1)),
         Expr::Mul(mut v) => match v.first() {
@@ -1110,7 +1110,7 @@ fn fraction(e: &Expr) -> (Expr, Vec<(Expr, i64)>) {
 }
 
 /// Reúne una suma en una sola fracción y cancela factores polinómicos.
-fn together(e: &Expr) -> Expr {
+pub fn together(e: &Expr) -> Expr {
     let e = match e {
         Expr::Num(_) | Expr::Const(_) | Expr::Var(_) => return e.clone(),
         Expr::Piecewise(..) => return e.clone(),
@@ -1219,7 +1219,7 @@ pub fn from_coefs(c: &[Num], var: &str) -> Expr {
         .collect())
 }
 
-fn poly_div(a: &[Num], b: &[Num]) -> Option<(Vec<Num>, Vec<Num>)> {
+pub(crate) fn poly_div(a: &[Num], b: &[Num]) -> Option<(Vec<Num>, Vec<Num>)> {
     let lead = b.last()?.recip();
     let mut r = a.to_vec();
     if a.len() < b.len() {

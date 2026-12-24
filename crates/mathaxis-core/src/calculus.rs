@@ -789,6 +789,28 @@ pub fn taylor_coefs(e: &Expr, var: &str, at: &Expr, n: usize) -> Result<Vec<Expr
     Err(S::SeriesPrecision.into())
 }
 
+/// Primer término no nulo, `c h^k`, del desarrollo de Laurent en cero.
+pub fn leading(e: &Expr, var: &str) -> Result<(i32, Expr), Msg> {
+    let zero = Expr::int(0);
+    for n in [4usize, 12] {
+        let mut x = Expander {
+            var,
+            at: &zero,
+            n,
+            budget: 40_000,
+        };
+        let s = match x.expand(e) {
+            Err(m) if m.id == S::SeriesPrecision && n == 4 => continue,
+            r => r?,
+        };
+        let s = x.trim(s);
+        if !s.c[0].is_zero() {
+            return Ok((s.val, simplify(&s.c[0]).expr));
+        }
+    }
+    Err(S::SeriesPrecision.into())
+}
+
 /// Polinomio de Taylor en potencias de `(x − a)`, de menor a mayor grado.
 pub fn taylor(e: &Expr, var: &Sym, at: &Expr, n: usize) -> Result<Expr, Msg> {
     let c = taylor_coefs(e, var, at, n)?;

@@ -37,19 +37,64 @@ fn every_tool_works_on_its_kind_of_row() {
         (
             &["f(x) = x^3 - 2x", "g(x) = x"],
             &[
-                Partials, Tangent, Taylor, Integral, Roots, Extrema, Intersect, Revolve,
+                Partials, Tangent, Taylor, Integral, Roots, Extrema, Intersect, Revolve, Limit,
+                Fourier, Riemann, Equations, PolyRoots, Newton, Primitive, Expand, Factor, Apart,
+                Length, Curvature, Frenet, Sum, Product,
             ],
         ),
         (
             &["z = x^2 - y^2"],
-            &[Partials, Gradient, TangentPlane, Double, Contour],
+            &[
+                Partials,
+                Gradient,
+                TangentPlane,
+                Double,
+                Contour,
+                Hessian,
+                Laplacian,
+                Critical,
+                Lagrange,
+                Descent,
+                SurfaceArea,
+            ],
         ),
-        (&["f(x, y, z) = x y + z^2"], &[Gradient, Triple]),
-        (&["F(x, y) = (-y, x)"], &[Jacobian]),
+        (
+            &["f(x, y, z) = x y + z^2"],
+            &[Gradient, Triple, Critical, SurfaceIntegral],
+        ),
+        (
+            &["F(x, y) = (-y, x)"],
+            &[Jacobian, Divergence, Curl, LineIntegral],
+        ),
+        (&["G(x, y, z) = (x y, y z, z x)"], &[Divergence, Curl, Flux]),
+        (&["x^2 + y^2 = 1"], &[ImplicitDiff]),
+        (
+            &["(cos(t), sin(t), t/3), t = 0..6"],
+            &[Length, Curvature, Torsion, Frenet],
+        ),
+        (&["(u, v, u v), u = 0..1, v = 0..1"], &[SurfaceArea]),
         (
             &["A = [[2, 1], [1, 3]]"],
             &[
-                Det, Inv, Transpose, Rank, Trace, Solve, Eig, Lu, Qr, Svd, Transform,
+                Det,
+                Inv,
+                Transpose,
+                Rank,
+                Trace,
+                Solve,
+                Eig,
+                Lu,
+                Qr,
+                Svd,
+                Transform,
+                Rref,
+                Null,
+                Col,
+                GramSchmidt,
+                ChangeBasis,
+                Diagonalize,
+                Expm,
+                Pca,
             ],
         ),
     ];
@@ -72,10 +117,19 @@ fn every_tool_works_on_its_kind_of_row() {
             seen += 1;
         }
     }
-    assert!(seen >= 26);
+    assert!(seen >= 65);
     // Sin una fila adecuada la herramienta explica por qué no se puede usar.
     common::start(&mut w, &["y = x^2"]);
-    for t in [Det, Eig, TangentPlane, Jacobian] {
+    for t in [
+        Det,
+        Eig,
+        TangentPlane,
+        Jacobian,
+        Torsion,
+        ImplicitDiff,
+        Critical,
+        Rref,
+    ] {
         assert!(w.app().why(&Cmd::Tool(t)).is_some(), "{t:?}");
     }
 }

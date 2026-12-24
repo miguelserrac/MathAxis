@@ -76,6 +76,13 @@ pub fn expr_layout(e: &Expr, decimals: bool, size: f32) -> Layout {
     layout(&s, size)
 }
 
+/// Fórmula escrita como texto; `e` da los nombres que aparecen en ella.
+pub fn text_layout(text: &str, e: &Expr, size: f32) -> Layout {
+    let mut s = parse(text, &ctx_of(e));
+    bare_fractions(&mut s);
+    layout(&s, size)
+}
+
 /// `1.5e-7` se ve como 1.5 · 10⁻⁷. Una suma lleva espacios, así que `2e - 7` no
 /// se confunde.
 fn powers_of_ten(s: &str) -> String {
@@ -277,7 +284,7 @@ pub fn signature(w: &str) -> String {
         "tangent" => "tangent(f, a)",
         "tangentplane" => "tangentplane(f, a, b)",
         "taylor" => "taylor(f, x, a, n)",
-        "integral" => "integral(f, x, a, b)",
+        "integral" => "integral(f, x)",
         "integral2" => "integral2(f, x, a, b, y, c, d)",
         "integral3" => "integral3(f, x, a, b, y, c, d, z, p, q)",
         "roots" => "roots(f, a, b)",
@@ -286,7 +293,7 @@ pub fn signature(w: &str) -> String {
         "revolve" => "revolve(f, a, b, x)",
         "contour" => "contour(f, [0, 1, 2])",
         "transpose" => "transpose(A)",
-        "solve" => "solve(A, b)",
+        "solve" => "solve(f = g, x)",
         "transform" => "transform(A)",
         "vector" => "vector(P, (1, 0, 1))",
         "plane" => "plane(P, (0, 0, 1))",
@@ -309,7 +316,7 @@ pub fn signature(w: &str) -> String {
         "pyramid" => "pyramid(p, h)",
         "distance" => "distance(A, B)",
         "angle" => "angle(A, O, B)",
-        "length" => "length(s)",
+        "length" => "length(f, x = a..b)",
         "perimeter" => "perimeter(p)",
         "area" => "area(p)",
         "volume" => "volume(s)",
@@ -318,6 +325,31 @@ pub fn signature(w: &str) -> String {
         "octahedron" => "octahedron(C, a)",
         "dodecahedron" => "dodecahedron(C, a)",
         "icosahedron" => "icosahedron(C, a)",
+        "limit" => "limit(f, x, a)",
+        "sum" => "sum(1/n^2, n, 1, inf)",
+        "product" => "product(f, n, 1, N)",
+        "fourier" => "fourier(f, n)",
+        "expand" => "expand(f)",
+        "factor" => "factor(f)",
+        "apart" => "apart(f)",
+        "implicitdiff" => "implicitdiff(f = g, y, x)",
+        "polyroots" => "polyroots(p)",
+        "critical" => "critical(f)",
+        "hessian" => "hessian(f)",
+        "lagrange" => "lagrange(f, g = c)",
+        "descent" => "descent(f, (a, b), h, n)",
+        "div" => "div(F)",
+        "curl" => "curl(F)",
+        "laplacian" => "laplacian(f)",
+        "lineintegral" => "lineintegral(F, (x, y), t = a..b)",
+        "surfaceintegral" => "surfaceintegral(f, S)",
+        "flux" => "flux(F, S)",
+        "curvature" => "curvature((x, y), t)",
+        "torsion" => "torsion((x, y, z), t)",
+        "frenet" => "frenet((x, y, z), t)",
+        "riemann" => "riemann(f, a, b, n, left)",
+        "newton" => "newton(f, x₀, n)",
+        "changebasis" => "changebasis(B, v)",
         "nthroot" => "nthroot(n, x)",
         "atan2" => "atan2(y, x)",
         "min" => "min(a, b)",

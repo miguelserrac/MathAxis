@@ -22,7 +22,7 @@ use mathaxis_core::{
     num::fmt_sig,
     Calc, S,
 };
-use mathaxis_numeric::{answer::MarkKind, ode::Stop, phase::Stability};
+use mathaxis_numeric::{ode::Stop, phase::Stability};
 
 /// Integradores con su nombre, del más general al más específico.
 pub const METHODS: [(Method, S); 4] = [
@@ -38,6 +38,8 @@ pub struct Forms {
     pub limits: [[String; 2]; 3],
     /// Resultados visibles, para copiarlos.
     copied: Vec<String>,
+    /// Resultados con el desarrollo desplegado.
+    pub steps: std::collections::BTreeSet<String>,
 }
 
 impl Default for Forms {
@@ -47,6 +49,7 @@ impl Default for Forms {
             at: ["1".into(), "1".into()],
             limits: [unit(), unit(), unit()],
             copied: Vec::new(),
+            steps: Default::default(),
         }
     }
 }
@@ -354,6 +357,22 @@ impl App {
         }
         let head = title.map(|t| format!("{t}: ")).unwrap_or_default();
         self.forms.copied.push(format!("{head}{}", s.text));
+        let Some(Ok(a)) = &**a else { return };
+        if a.steps.is_empty() {
+            return;
+        }
+        let open = self.forms.steps.contains(slot);
+        let text = self.t(if open { S::HideSteps } else { S::ShowSteps });
+        let flip = ui.link(RichText::new(text).size(11.5)).clicked();
+        if open {
+            s.show_steps(ui, Id::unique("steps").with(slot), a, 14.0);
+            let lang = self.lang();
+            let lines = a.steps.iter().flat_map(|d| d.to_text(lang));
+            self.forms.copied.extend(lines);
+        }
+        if flip && !self.forms.steps.remove(slot) {
+            self.forms.steps.insert(slot.to_owned());
+        }
     }
 
     /// Tarjeta con el resultado de una orden y un botón para llevarla a la lista.
@@ -573,13 +592,7 @@ impl App {
         let mut go = None;
         card(ui, |ui| {
             for m in marks.iter().take(14) {
-                let name = self.t(match m.kind {
-                    MarkKind::Root => S::Root,
-                    MarkKind::Max => S::Maximum,
-                    MarkKind::Min => S::Minimum,
-                    MarkKind::Cross => S::Crossing,
-                    MarkKind::Contact => S::Contact,
-                });
+                let name = self.t(m.kind.name());
                 let v = stage::pair(m.at[0], m.at[1]);
                 let r = ui
                     .scope(|ui| widgets::kv(ui, name, &v))
@@ -594,16 +607,9 @@ impl App {
                 }
             }
         });
-        let text = marks.iter().map(|m| {
-            let k = match m.kind {
-                MarkKind::Root => S::Root,
-                MarkKind::Max => S::Maximum,
-                MarkKind::Min => S::Minimum,
-                MarkKind::Cross => S::Crossing,
-                MarkKind::Contact => S::Contact,
-            };
-            format!("{}: ({}, {})", self.t(k), m.at[0], m.at[1])
-        });
+        let text = marks
+            .iter()
+            .map(|m| format!("{}: ({}, {})", self.t(m.kind.name()), m.at[0], m.at[1]));
         let text: Vec<String> = text.collect();
         self.forms.copied.extend(text);
         if let Some([x, y]) = go {

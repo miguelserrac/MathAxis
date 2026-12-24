@@ -135,7 +135,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 33);
+    assert_eq!(tools.len(), 38);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -604,7 +604,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 33);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 38);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -660,7 +660,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 33);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 38);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();
@@ -751,4 +751,104 @@ fn geometry_is_constructed_and_moved() {
     );
     let e = r.bad("move_point", json!({ "point": "M", "to": [1, 1] }));
     assert!(e.contains("computed"), "{e}");
+}
+
+#[test]
+fn symbolic_calculus_tools() {
+    let r = start(McpConfig::default());
+    let v = r.ok(
+        "integrate_symbolic",
+        json!({ "expression": "x e^x", "steps": true }),
+    );
+    assert_eq!(v["found"], true);
+    assert!(v["text"].as_str().unwrap().contains("(x - 1) e^x"), "{v}");
+    assert!(v["steps"][0].as_str().unwrap().starts_with("By parts"));
+    let v = r.ok("integrate_symbolic", json!({ "expression": "x^x" }));
+    assert_eq!(v["found"], false, "{v}");
+    let v = r.ok("limit", json!({ "expression": "sin(x)/x", "to": 0 }));
+    assert_eq!(v["lines"][0]["value"], 1.0);
+    let v = r.ok(
+        "limit",
+        json!({ "expression": "(1 + 1/n)^n", "variable": "n", "to": "inf" }),
+    );
+    assert_eq!(v["lines"][0]["expression"], "e", "{v}");
+    let v = r.ok(
+        "limit",
+        json!({ "expression": "abs(x)/x", "to": 0, "side": "left" }),
+    );
+    assert_eq!(v["lines"][0]["value"], -1.0);
+    let v = r.ok("series", json!({ "expression": "1/n^2" }));
+    let last = v["lines"][1]["value"].as_f64().unwrap();
+    assert!((last - 1.644934066848226).abs() < 1e-12, "{v}");
+    let v = r.ok(
+        "series",
+        json!({ "expression": "x", "kind": "fourier", "terms": 2 }),
+    );
+    assert!(v["text"].as_str().unwrap().contains("b_{2}"), "{v}");
+    assert!(r
+        .bad("series", json!({ "expression": "1/n", "terms": 3 }))
+        .contains("fourier"));
+    let v = r.ok(
+        "solve",
+        json!({ "equations": ["u^2 + v^2 = 25", "u v = 12"], "region": { "u": [0, 9], "v": [0, 9] } }),
+    );
+    assert_eq!(v["points"].as_array().unwrap().len(), 2, "{v}");
+    let v = r.ok(
+        "solve",
+        json!({ "equations": ["x^2 + 1 = 0"], "complex": true }),
+    );
+    assert_eq!(v["points"].as_array().unwrap().len(), 2, "{v}");
+    let v = r.ok(
+        "linear_algebra",
+        json!({ "operation": "rref", "matrix": [[1, 2], [3, 4]], "steps": true }),
+    );
+    assert!(v["steps"].as_array().unwrap().len() > 2);
+    r.ok(
+        "linear_algebra",
+        json!({ "operation": "change_of_basis", "matrix": [[1, 1], [0, 1]], "b": [2, 3] }),
+    );
+    let v = r.ok(
+        "differentiate",
+        json!({ "expression": "(x y, y z, z x)", "kind": "curl", "steps": true }),
+    );
+    assert!(v["text"].as_str().unwrap().contains("-y"), "{v}");
+}
+
+#[test]
+fn a_batch_is_one_undo_step() {
+    let r = start(McpConfig::default());
+    let rows = || r.hub.session.lock().doc().expressions.len();
+    let before = rows();
+    let v = r.ok(
+        "batch",
+        json!({ "calls": [
+            { "tool": "add_expression", "arguments": { "inputs": ["y = sin(x)"] } },
+            { "tool": "set_visibility", "arguments": { "ids": ["$1"], "visible": false } },
+            { "tool": "add_expression", "arguments": { "inputs": ["y = x"] } },
+            { "tool": "evaluate", "arguments": { "expression": "2 + 2" } },
+        ] }),
+    );
+    assert_eq!(v["results"].as_array().unwrap().len(), 4);
+    let doc = r.hub.session.lock().doc().clone();
+    let row = |s: &str| doc.expressions.iter().find(|e| e.input == s).unwrap();
+    assert!(!row("y = sin(x)").visible && row("y = x").visible);
+    r.ok("undo", json!({}));
+    assert_eq!(rows(), before);
+    // Un fallo a mitad no deja nada hecho.
+    let e = r.bad(
+        "batch",
+        json!({ "calls": [
+            { "tool": "add_expression", "arguments": { "inputs": ["y = 1"] } },
+            { "tool": "add_expression", "arguments": { "inputs": ["y = ("] } },
+        ] }),
+    );
+    assert!(
+        e.starts_with("Call 2") && e.contains("Nothing was changed"),
+        "{e}"
+    );
+    assert_eq!(rows(), before);
+    for t in ["batch", "undo", "save_project", "nope"] {
+        let e = r.bad("batch", json!({ "calls": [{ "tool": t }] }));
+        assert!(e.starts_with("Call 1"), "{e}");
+    }
 }

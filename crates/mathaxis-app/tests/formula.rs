@@ -1,6 +1,6 @@
 //! Teclas → texto lineal, e ida y vuelta entre el texto y el árbol.
 
-use mathaxis_app::formula::{layout, parse, to_text, Cursor, Editor, Key};
+use mathaxis_app::formula::{layout, parse, to_text, Cursor, Editor, Key, Node};
 use mathaxis_core::{
     expr::{Expr, Sym},
     parser::{parse_row, ParseCtx, RowAst},
@@ -306,6 +306,18 @@ fn text_round_trips_through_the_tree() {
         checked += 1;
     }
     assert!(checked > 3000, "{checked}");
+}
+
+#[test]
+fn semicolons_separate_matrix_rows() {
+    let shape = |t: &str| match &parse(t, &ctx())[..] {
+        [Node::Matrix { cells, cols, .. }] => (cells.len(), *cols),
+        s => panic!("{t}: {s:?}"),
+    };
+    assert_eq!(shape("[1, 2; 3, 4; 5, 6]"), (6, 2));
+    assert_eq!(shape("[1; 2; 3]"), (3, 1));
+    assert_eq!(shape("[1, 2, 3]"), (3, 1));
+    assert_eq!(to_text(&parse("[1, 2; 3, 4]", &ctx())), "[[1, 2], [3, 4]]");
 }
 
 #[test]

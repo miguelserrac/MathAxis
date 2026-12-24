@@ -1,7 +1,7 @@
 //! Escritura lineal de expresiones con la misma gramática que se lee.
 
 use crate::{
-    expr::{Cond, Const, Expr, Func},
+    expr::{Cond, Const, Expr, Func, OpKind},
     num::{fmt_real, Num},
 };
 
@@ -153,6 +153,18 @@ impl Printer {
             Expr::Fn(f, v) => self.call(f.name(), v),
             Expr::Call(f, v) => self.call(f, v),
             Expr::Prime(f, n, v) => self.call(&format!("{f}{}", "'".repeat(*n as usize)), v),
+            Expr::Op(OpKind::Equation, v) => {
+                self.expr(&v[0], 0);
+                self.out += " = ";
+                self.expr(&v[1], 0);
+            }
+            Expr::Op(OpKind::Interval, v) => {
+                self.expr(&v[0], 0);
+                self.out += " = ";
+                self.expr(&v[1], 0);
+                self.out += "..";
+                self.expr(&v[2], 0);
+            }
             Expr::Op(o, v) => self.call(o.name(), v),
             Expr::Piecewise(br, None) if br.len() == 1 => self.paren(prec > 0, |p| {
                 p.expr(&br[0].value, 0);

@@ -25,6 +25,30 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
   geométricos, con el ratón o por escrito (`segment(A, B)`, `circle(C, r)`…).
 - **Puntos que se arrastran** en 2D y 3D, ligados a parámetros o sujetos a un
   objeto, con imán a la rejilla y a las figuras. Los objetos pueden dejar rastro.
+- **Primitivas** por reglas (sustitución, partes, fracciones simples,
+  trigonométricas). Solo se muestran si al derivarlas se recupera el integrando; si
+  no se encuentra ninguna, se dice y queda el valor numérico.
+- **Límites**, laterales y en el infinito; **sumatorios y productorios** con su
+  criterio de convergencia; series de **Taylor** y **Fourier** con slider de términos.
+- **Ecuaciones y sistemas no lineales**: `solve(cos(x) = x/3, x)` da el resultado
+  exacto cuando se puede y, si no, todas las soluciones de una región. `polyroots`
+  da también las raíces complejas.
+- `expand`, `factor`, `apart` y derivación implícita.
+- **Varias variables**: puntos críticos clasificados con la hessiana,
+  multiplicadores de Lagrange y recorrido del descenso por gradiente.
+- **Cálculo vectorial**: divergencia, rotacional, laplaciano, integrales de línea y
+  de superficie, flujo, longitud de arco, área, curvatura, torsión y triedro de
+  Frenet, que se anima con un parámetro.
+- Sumas de **Riemann** y método de **Newton** paso a paso, dibujados.
+- **Mostrar pasos** en derivadas, primitivas y reducción de matrices.
+- **Álgebra exacta** con matrices racionales de cualquier tamaño: forma
+  escalonada, determinante, inversa, rango, núcleo, imagen, Gram-Schmidt,
+  diagonalización, cambio de base, exponencial y componentes principales, con su
+  dibujo.
+- Las matrices también se pueden escribir con punto y coma: `[1, 2; 3, 4]`.
+- MCP: `solve`, `integrate_symbolic`, `limit`, `series` y `batch`, que ejecuta
+  varias herramientas en un solo paso de deshacer; `steps` en las de cálculo, y más
+  operaciones en `differentiate` y `linear_algebra`.
 - MCP: `construct` y `move_point`; `trail` en el estilo.
 - Integrador implícito **Radau IIA** de orden 5, adaptativo y con jacobiana
   simbólica, para sistemas rígidos. El modo **Automático** pasa a él cuando hace
@@ -41,7 +65,8 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 ### Cambiado
 
 - Los arcos de valores notables son exactos: `acos(√2/2)` es `π/4`.
-- Las palabras de geometría, como `area` o `line`, quedan reservadas. Los
+- Las palabras de geometría y de cálculo nuevas, como `area`, `line` o `sum`, quedan
+  reservadas. Los
   proyectos anteriores que las usaban como nombres se convierten al abrirlos.
 - El método de integración predeterminado es el automático. En los sistemas que no
   son rígidos da los mismos resultados que Dormand-Prince.
@@ -62,6 +87,8 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - La tabla de una superficie sigue el orden de la rejilla.
 - Los controles del visor ya no tapan el nombre del eje ni la leyenda, que busca
   la esquina con menos curvas.
+- Las raíces en las que la función toca el cero con pendiente nula indican su error
+  real.
 - Las etiquetas del inspector no se recortan y las fórmulas largas indican que
   continúan.
 

@@ -2,6 +2,7 @@
 //!
 //! Las descripciones y los errores que ve el cliente están en inglés.
 
+mod batch;
 mod calc;
 mod dynamics;
 mod geometry;
@@ -142,6 +143,7 @@ pub fn catalog() -> &'static [Tool] {
         v.extend(dynamics::tools());
         v.extend(view::tools());
         v.extend(project::tools());
+        v.extend(batch::tools());
         v
     })
 }

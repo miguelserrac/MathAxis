@@ -83,12 +83,12 @@ macro_rules! ops {
 ops! {
     Diff "diff" 1 3, Grad "grad" 1 1, Jacobian "jacobian" 1 1,
     Tangent "tangent" 2 3, TangentPlane "tangentplane" 3 3, Taylor "taylor" 4 4,
-    Integral "integral" 4 4, Integral2 "integral2" 7 7, Integral3 "integral3" 10 10,
+    Integral "integral" 2 4, Integral2 "integral2" 7 7, Integral3 "integral3" 10 10,
     Roots "roots" 3 3, Extrema "extrema" 3 3, Intersect "intersect" 2 4,
     Revolve "revolve" 4 4, Contour "contour" 2 2,
     Vector "vector" 1 2, Plane "plane" 2 3,
     Transpose "transpose" 1 1, Det "det" 1 1, Inv "inv" 1 1, Rank "rank" 1 1, Trace "trace" 1 1,
-    Solve "solve" 2 2, Eig "eig" 1 1, Lu "lu" 1 1, Qr "qr" 1 1, Svd "svd" 1 1,
+    Solve "solve" 1 9, Eig "eig" 1 1, Lu "lu" 1 1, Qr "qr" 1 1, Svd "svd" 1 1,
     Transform "transform" 1 1,
     Segment "segment" 2 2, Line "line" 2 2, Ray "ray" 2 2, Circle "circle" 2 3,
     Polygon "polygon" 3 32, Midpoint "midpoint" 1 2, Center "center" 1 1,
@@ -97,8 +97,19 @@ ops! {
     Sphere "sphere" 2 2, Cylinder "cylinder" 3 3, Cone "cone" 3 3,
     Prism "prism" 2 2, Pyramid "pyramid" 2 2, Tetrahedron "tetrahedron" 2 2, Cube "cube" 2 2,
     Octahedron "octahedron" 2 2, Dodecahedron "dodecahedron" 2 2, Icosahedron "icosahedron" 2 2,
-    Distance "distance" 2 2, Angle "angle" 2 3, Length "length" 1 1,
-    Perimeter "perimeter" 1 1, Area "area" 1 1, Volume "volume" 1 1,
+    Distance "distance" 2 2, Angle "angle" 2 3, Length "length" 1 3,
+    Perimeter "perimeter" 1 1, Area "area" 1 3, Volume "volume" 1 1,
+    Limit "limit" 3 4, Sum "sum" 4 4, Product "product" 4 4, Fourier "fourier" 2 3,
+    Expand "expand" 1 1, Factor "factor" 1 2, Apart "apart" 1 2,
+    ImplicitDiff "implicitdiff" 3 3, PolyRoots "polyroots" 1 2,
+    Critical "critical" 1 4, Hessian "hessian" 1 1, Lagrange "lagrange" 2 6,
+    Descent "descent" 4 4, Div "div" 1 1, Curl "curl" 1 1, Laplacian "laplacian" 1 1,
+    LineIntegral "lineintegral" 2 3, SurfaceIntegral "surfaceintegral" 2 4, Flux "flux" 2 4,
+    Curvature "curvature" 1 2, Torsion "torsion" 1 2, Frenet "frenet" 2 3,
+    Riemann "riemann" 4 5, Newton "newton" 3 3,
+    Rref "rref" 1 1, Null "null" 1 1, Col "col" 1 1, GramSchmidt "gramschmidt" 1 1,
+    Diagonalize "diagonalize" 1 1, Expm "expm" 1 1, ChangeBasis "changebasis" 2 2, Pca "pca" 1 1,
+    Equation "equation" 2 2, Interval "interval" 3 3,
 }
 
 impl OpKind {
@@ -109,6 +120,29 @@ impl OpKind {
     /// Construcción o medición geométrica.
     pub fn is_geometric(self) -> bool {
         self >= OpKind::Segment && self <= OpKind::Volume
+    }
+
+    /// Palabra que no existía en los proyectos de la versión 1 del formato.
+    pub fn is_recent(self) -> bool {
+        self >= OpKind::Segment
+    }
+
+    /// Admite ecuaciones `a = b` e intervalos `t = 0..1` entre sus argumentos.
+    pub fn takes_equations(self) -> bool {
+        use OpKind::*;
+        matches!(
+            self,
+            Solve
+                | ImplicitDiff
+                | Critical
+                | Lagrange
+                | LineIntegral
+                | SurfaceIntegral
+                | Flux
+                | Length
+                | Area
+                | Frenet
+        )
     }
 }
 

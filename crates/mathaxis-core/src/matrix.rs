@@ -94,34 +94,7 @@ pub fn det(a: &Mat) -> Result<Option<Expr>, Msg> {
         return Err(Msg::with(S::NeedsSquare, [size_text(a)]));
     }
     if is_exact(a) {
-        // Eliminación con racionales exactos.
-        let mut w = a.clone();
-        let mut d = Expr::int(1);
-        for k in 0..n {
-            let Some(p) = (k..n).find(|i| !w[*i][k].is_zero()) else {
-                return Ok(Some(Expr::int(0)));
-            };
-            if p != k {
-                w.swap(p, k);
-                d = mul(vec![Expr::int(-1), d]);
-            }
-            let pivot = w[k].clone();
-            d = mul(vec![d, pivot[k].clone()]);
-            for row in w.iter_mut().skip(k + 1) {
-                let f = mul(vec![
-                    Expr::int(-1),
-                    row[k].clone(),
-                    crate::simplify::pow(pivot[k].clone(), Expr::int(-1)),
-                ]);
-                for j in k..n {
-                    row[j] = add(vec![row[j].clone(), mul(vec![f.clone(), pivot[j].clone()])]);
-                }
-            }
-            if !is_exact(&w) {
-                return Ok(None);
-            }
-        }
-        return Ok(Some(d));
+        return Ok(crate::gauss::det(a));
     }
     if n > MAX_SYMBOLIC {
         return Ok(None);
@@ -168,38 +141,12 @@ pub fn inverse(a: &Mat) -> Result<Option<Mat>, Msg> {
         return Err(S::SingularMatrix.into());
     }
     let n = a.len();
-    if n > MAX_SYMBOLIC && !is_exact(a) || n > 8 {
+    if n > MAX_SYMBOLIC && !is_exact(a) {
         return Ok(None);
     }
     if is_exact(a) {
-        // Gauss-Jordan con racionales.
-        let mut w: Mat = a
-            .iter()
-            .zip(identity(n))
-            .map(|(r, i)| r.iter().cloned().chain(i).collect())
-            .collect();
-        for k in 0..n {
-            let Some(p) = (k..n).find(|i| !w[*i][k].is_zero()) else {
-                return Err(S::SingularMatrix.into());
-            };
-            w.swap(p, k);
-            let inv = crate::simplify::pow(w[k][k].clone(), Expr::int(-1));
-            for e in w[k].iter_mut() {
-                *e = mul(vec![inv.clone(), e.clone()]);
-            }
-            let pivot = w[k].clone();
-            for (i, row) in w.iter_mut().enumerate() {
-                if i == k || row[k].is_zero() {
-                    continue;
-                }
-                let f = mul(vec![Expr::int(-1), row[k].clone()]);
-                for j in 0..2 * n {
-                    row[j] = add(vec![row[j].clone(), mul(vec![f.clone(), pivot[j].clone()])]);
-                }
-            }
-        }
-        let out: Mat = w.into_iter().map(|r| r[n..].to_vec()).collect();
-        return Ok(is_exact(&out).then_some(out));
+        let r = crate::gauss::reduce(&crate::gauss::with_identity(a), n);
+        return Ok(r.map(|r| r.rows.into_iter().map(|r| r[n..].to_vec()).collect()));
     }
     let inv = crate::simplify::pow(d, Expr::int(-1));
     let out = (0..n)

@@ -243,6 +243,14 @@ pub fn solve(a: &Dense, b: &Dense) -> Option<Solution> {
     })
 }
 
+/// Base ortonormal del núcleo con la tolerancia habitual.
+pub fn null_space(a: &Dense) -> Vec<Vec<f64>> {
+    match svd(a) {
+        Some(d) => kernel(a, rank_tol(a, &d.s)),
+        None => Vec::new(),
+    }
+}
+
 /// Base ortonormal del núcleo de `A`.
 fn kernel(a: &Dense, tol: f64) -> Vec<Vec<f64>> {
     let n = a[0].len();

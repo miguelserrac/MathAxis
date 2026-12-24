@@ -22,7 +22,7 @@ use mathaxis_core::{
     document::{Document, Mechanism, Pin, SimView, SpaceMode, View, ViewMode, MAX_STARTS},
     S,
 };
-use mathaxis_numeric::answer::{Mark, MarkKind};
+use mathaxis_numeric::answer::Mark;
 use mathaxis_render::{camera::OPEN_DISTANCE, Eye, Quality};
 use std::{
     collections::HashMap,
@@ -216,14 +216,7 @@ impl App {
         self.viewer.readout = stage::pair(world[0], world[1]);
         let spot = if let Some((_, k)) = near {
             let at = [k.at[0], k.at[1]];
-            let name = match k.kind {
-                MarkKind::Root => S::Root,
-                MarkKind::Max => S::Maximum,
-                MarkKind::Min => S::Minimum,
-                MarkKind::Cross => S::Crossing,
-                MarkKind::Contact => S::Contact,
-            };
-            Some((at, self.t(name).to_owned(), t.text))
+            Some((at, self.t(k.kind.name()).to_owned(), t.text))
         } else {
             self.engine
                 .trace_plane(&doc, &m, &w, c, 12.0, &|_| false)

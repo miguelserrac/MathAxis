@@ -2,6 +2,7 @@
 
 use mathaxis_core::{
     expr::{Expr, Func},
+    gauss,
     matrix::{dims, Mat},
     num::Num,
     simplify::{canonical, simplify},
@@ -20,43 +21,9 @@ pub fn rationals(a: &Mat) -> Option<Rows> {
         .collect()
 }
 
-/// Forma escalonada reducida y columnas con pivote; `None` si desborda.
-fn reduce(mut m: Rows, cols: usize) -> Option<(Rows, Vec<usize>)> {
-    let mut pivots = Vec::new();
-    let mut r = 0;
-    for c in 0..cols {
-        let Some(p) = (r..m.len()).find(|i| !m[*i][c].is_zero()) else {
-            continue;
-        };
-        m.swap(r, p);
-        let k = m[r][c].recip();
-        for x in &mut m[r] {
-            *x = x.mul(k);
-        }
-        for i in 0..m.len() {
-            if i == r || m[i][c].is_zero() {
-                continue;
-            }
-            let k = m[i][c].neg();
-            for j in 0..m[i].len() {
-                m[i][j] = m[i][j].add(k.mul(m[r][j]));
-            }
-        }
-        if m.iter().flatten().any(|x| !x.is_exact()) {
-            return None;
-        }
-        pivots.push(c);
-        r += 1;
-        if r == m.len() {
-            break;
-        }
-    }
-    Some((m, pivots))
-}
-
 pub fn rank(a: &Mat) -> Option<usize> {
     let (_, c) = dims(a);
-    reduce(rationals(a)?, c).map(|r| r.1.len())
+    gauss::reduce(a, c).map(|r| r.pivots.len())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,16 +40,13 @@ pub enum Solution {
 pub fn solve(a: &Mat, b: &Mat) -> Option<Solution> {
     let (_, n) = dims(a);
     let (_, k) = dims(b);
-    let (ra, rb) = (rationals(a)?, rationals(b)?);
-    let joined: Rows = ra
-        .into_iter()
-        .zip(rb)
-        .map(|(mut p, q)| {
-            p.extend(q);
-            p
-        })
+    let joined: Mat = a
+        .iter()
+        .zip(b)
+        .map(|(p, q)| p.iter().chain(q).cloned().collect())
         .collect();
-    let (m, pivots) = reduce(joined, n)?;
+    let full = gauss::reduce(&joined, n)?;
+    let (m, pivots) = (&full.rows, &full.pivots);
     let r = pivots.len();
     if m[r..]
         .iter()
@@ -93,23 +57,13 @@ pub fn solve(a: &Mat, b: &Mat) -> Option<Solution> {
     let mut x = vec![vec![Expr::int(0); k]; n];
     for (i, c) in pivots.iter().enumerate() {
         for j in 0..k {
-            x[*c][j] = Expr::Num(m[i][n + j]);
+            x[*c][j] = m[i][n + j].clone();
         }
     }
     if r == n {
         return Some(Solution::Unique(x));
     }
-    let kernel = (0..n)
-        .filter(|c| !pivots.contains(c))
-        .map(|free| {
-            let mut v = vec![Expr::int(0); n];
-            v[free] = Expr::int(1);
-            for (i, c) in pivots.iter().enumerate() {
-                v[*c] = Expr::Num(m[i][free].neg());
-            }
-            v
-        })
-        .collect();
+    let kernel = gauss::kernel(&full, n);
     Some(Solution::Infinite { x, kernel })
 }
 
@@ -181,4 +135,75 @@ pub fn eigen2(a: &Mat) -> Option<Eigen2> {
         vectors,
         diagonalizable,
     })
+}
+
+/// Autovalor con su multiplicidad y una base de su espacio propio.
+pub type Eigenspace = (Expr, usize, Vec<Vec<Expr>>);
+
+/// Autovalores y espacios propios de una matriz racional si todos los
+/// autovalores son racionales.
+pub fn eigen(a: &Mat) -> Option<Vec<Eigenspace>> {
+    let m = rationals(a)?;
+    let n = m.len();
+    if dims(a) != (n, n) || n > 8 {
+        return None;
+    }
+    // Polinomio característico por Faddeev-LeVerrier.
+    let mut c = vec![Num::ONE];
+    let mut b: Rows = vec![vec![Num::ZERO; n]; n];
+    for k in 1..=n {
+        // B ← A B + c I
+        let top = *c.last()?;
+        let mut next: Rows = (0..n)
+            .map(|i| {
+                (0..n)
+                    .map(|j| (0..n).fold(Num::ZERO, |s, l| s.add(m[i][l].mul(b[l][j]))))
+                    .collect()
+            })
+            .collect();
+        for (i, r) in next.iter_mut().enumerate() {
+            r[i] = r[i].add(top);
+        }
+        b = next;
+        let trace = (0..n).fold(Num::ZERO, |s, i| {
+            (0..n).fold(s, |s, l| s.add(m[i][l].mul(b[l][i])))
+        });
+        c.push(trace.mul(Num::ratio(-1, k as i128)));
+    }
+    if c.iter().any(|x| !x.is_exact()) {
+        return None;
+    }
+    c.reverse();
+    let r = mathaxis_core::rational::exact_roots(&c)?;
+    if !r.complete || r.roots.iter().any(|(e, _)| e.as_num().is_none()) {
+        return None;
+    }
+    let mut roots = r.roots;
+    roots.sort_by(|p, q| match (p.0.as_num(), q.0.as_num()) {
+        (Some(p), Some(q)) => p.cmp_value(q),
+        _ => std::cmp::Ordering::Equal,
+    });
+    roots
+        .into_iter()
+        .map(|(l, k)| {
+            let shifted: Mat = a
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    r.iter()
+                        .enumerate()
+                        .map(|(j, e)| {
+                            canonical(&if i == j {
+                                e.clone().sub(l.clone())
+                            } else {
+                                e.clone()
+                            })
+                        })
+                        .collect()
+                })
+                .collect();
+            let basis = gauss::kernel(&gauss::reduce(&shifted, n)?, n);
+            Some((l, k as usize, basis))
+        })
+        .collect()
 }

@@ -471,10 +471,15 @@ impl App {
     }
 
     /// Lo mismo, con otros cambios en el mismo paso de deshacer.
-    pub fn insert_with(
+    pub fn insert_with(&mut self, list: Vec<Command>, rows: Vec<String>, label: S) -> Vec<String> {
+        self.insert_around(list, rows, Vec::new(), label)
+    }
+
+    fn insert_around(
         &mut self,
         mut list: Vec<Command>,
         rows: Vec<String>,
+        after_rows: Vec<Command>,
         label: S,
     ) -> Vec<String> {
         self.seal();
@@ -500,6 +505,7 @@ impl App {
             .collect();
         list.extend(self.take_blank(blank));
         list.extend(adds);
+        list.extend(after_rows);
         let ids = self.run(Command::Batch(list), label);
         self.commit_all();
         if let Some(id) = ids.last() {
@@ -978,7 +984,22 @@ impl App {
             Cmd::Animate => self.animate(),
             Cmd::Tool(t) => match tools::rows(t, &self.engine.model, &self.doc, self.index()) {
                 Ok(rows) => {
-                    self.insert(rows, actions::tool_label(t));
+                    // Un número de términos avanza de uno en uno.
+                    let after = tools::counter(t, &rows).map(|(name, max)| Command::SetParam {
+                        name,
+                        patch: mathaxis_core::document::ParamPatch {
+                            min: Some(1.0),
+                            max: Some(max),
+                            step: Some(1.0),
+                            ..Default::default()
+                        },
+                    });
+                    self.insert_around(
+                        Vec::new(),
+                        rows,
+                        after.into_iter().collect(),
+                        actions::tool_label(t),
+                    );
                 }
                 Err(why) => self.error(self.t(why)),
             },

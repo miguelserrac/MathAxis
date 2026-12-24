@@ -734,13 +734,14 @@ impl Reader<'_> {
     fn matrix(&mut self, out: &mut Seq) {
         let mut rows: Vec<Vec<Seq>> = Vec::new();
         let mut flat: Vec<Seq> = Vec::new();
+        let mut semicolons = false;
         if self.depth > 60 {
             return;
         }
         self.depth += 1;
         loop {
             self.blanks();
-            if flat.is_empty() && self.peek() == Some('[') {
+            if !semicolons && flat.is_empty() && self.peek() == Some('[') {
                 self.i += 1;
                 rows.push(self.cells());
             } else {
@@ -750,7 +751,13 @@ impl Reader<'_> {
             }
             self.blanks();
             match self.peek() {
-                Some(',' | ';') => self.i += 1,
+                Some(',') => self.i += 1,
+                // `[1, 2; 3, 4]`: el punto y coma cierra la fila.
+                Some(';') => {
+                    self.i += 1;
+                    semicolons = true;
+                    rows.push(std::mem::take(&mut flat));
+                }
                 Some(']') => {
                     self.i += 1;
                     break;
@@ -768,7 +775,11 @@ impl Reader<'_> {
             });
             return;
         }
-        rows.extend(flat.into_iter().filter(|s| !s.is_empty()).map(|s| vec![s]));
+        if semicolons {
+            rows.push(flat);
+        } else {
+            rows.extend(flat.into_iter().filter(|s| !s.is_empty()).map(|s| vec![s]));
+        }
         let cols = rows.iter().map(Vec::len).max().unwrap_or(1);
         for r in &mut rows {
             r.resize(cols, Vec::new());

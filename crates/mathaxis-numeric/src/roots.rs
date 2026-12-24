@@ -179,7 +179,8 @@ impl Finder<'_> {
                 if z.abs() < y.abs() {
                     x = n;
                 }
-                e = (y / d).abs().max(e);
+                e = ((n - x).abs() + (y.abs().min(z.abs()) + f64::EPSILON * self.size) / d.abs())
+                    .max(2.0 * f64::EPSILON * x.abs());
             }
         }
         let y = self.at(x);
@@ -192,6 +193,18 @@ impl Finder<'_> {
         };
         if near && !steep {
             self.push(x, e, false);
+        }
+    }
+
+    /// Error de un punto donde la función da cero justo: el redondeo entre la
+    /// pendiente. Con pendiente casi nula puede haber muchos.
+    fn slack(&mut self, x: f64) -> f64 {
+        let d = self.dev.as_mut().map_or(f64::NAN, |d| d.at(&[x]).abs());
+        let e = f64::EPSILON * self.size.min(1.0) / d;
+        if e.is_finite() {
+            e.min(1e-6 * (1.0 + x.abs()))
+        } else {
+            1e-6 * (1.0 + x.abs())
         }
     }
 
@@ -238,9 +251,11 @@ impl Finder<'_> {
                     // Monótona: como mucho una raíz.
                     let (u, v) = (self.at(l), self.at(r));
                     if u == 0.0 {
-                        self.push(l, 0.0, false);
+                        let e = self.slack(l);
+                        self.push(l, e, false);
                     } else if v == 0.0 {
-                        self.push(r, 0.0, false);
+                        let e = self.slack(r);
+                        self.push(r, e, false);
                     } else if (u > 0.0) != (v > 0.0) {
                         self.cross(l, r);
                     }

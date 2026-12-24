@@ -18,15 +18,22 @@ pub fn tools() -> Vec<Tool> {
             "Evaluate an expression, matrix or calculation with the functions, matrices and \
              parameters of the open scene. Results are exact when possible and always include a \
              decimal value. Examples: \"sin(pi/3)\", \"f(2) + a\", \"A * B\", \"inv(A)\", \
-             \"x^2 + y\" with at {\"x\": 2, \"y\": \"pi\"}.",
+             \"x^2 + y\" with at {\"x\": 2, \"y\": \"pi\"}. Every calculation of the language works \
+             too: \"factor(x^4 - 1)\", \"expand((x + 1)^3)\", \"apart(1/(x^2 - 1))\", \
+             \"implicitdiff(x^2 + y^2 = 1, y, x)\", \"critical(x^3 - 3x + y^2)\", \
+             \"lagrange(x y, x^2 + y^2 = 1)\", \"descent(x^2 + y^2, (2, 1), 0.1, 20)\", \
+             \"length(x^2, x = 0..1)\", \"lineintegral((-y, x), (cos(t), sin(t)), t = 0..2pi)\", \
+             \"flux((x, y, z), sphere((0, 0, 0), 1))\", \"frenet((cos(t), sin(t), t), 1)\", \
+             \"riemann(x^2, 0, 1, 10, left)\", \"newton(x^2 - 2, 1, 5)\".",
             evaluate,
         ),
         tool(
             "differentiate",
             "Differentiate",
             Effect::Read,
-            "Symbolic derivative, partial derivative, gradient or Jacobian, optionally evaluated \
-             at a point.",
+            "Symbolic derivative, partial derivative, gradient, Jacobian, Hessian, divergence, curl \
+             or Laplacian, optionally evaluated at a point. steps explains a derivative rule by \
+             rule.",
             differentiate,
         ),
         tool(
@@ -48,10 +55,46 @@ pub fn tools() -> Vec<Tool> {
             "integrate",
             "Integrate",
             Effect::Read,
-            "Numeric definite integral with an error estimate: single, double or triple. Limits \
+            "Definite integral, exact when an antiderivative is known and always with a numeric value \
+             and its error estimate: single, double or triple. Limits \
              may be infinite (\"inf\") and inner limits may depend on the outer variables. \
              Integrable end-point singularities are supported; divergence is reported.",
             integrate,
+        ),
+        tool(
+            "integrate_symbolic",
+            "Find antiderivative",
+            Effect::Read,
+            "Antiderivative by rules: substitution, parts, partial fractions and trigonometric \
+             identities. It is only returned after checking that its derivative is the integrand. \
+             When none is found, \"found\" is false; use integrate for a numeric value.",
+            antiderivative,
+        ),
+        tool(
+            "limit",
+            "Limit",
+            Effect::Read,
+            "Limit of a function at a point or at infinity, from both sides or from one. Says when \
+             it does not exist and gives the one-sided values.",
+            limit,
+        ),
+        tool(
+            "series",
+            "Sums, products and Fourier series",
+            Effect::Read,
+            "Sum or product of a sequence, finite or infinite, with its convergence test, or the \
+             Fourier coefficients of a function.",
+            series,
+        ),
+        tool(
+            "solve",
+            "Solve equations",
+            Effect::Read,
+            "Solve an equation or a system of up to three nonlinear equations. Exact when \
+             possible; otherwise all the real solutions found in a region, which is -10 to 10 in \
+             each variable unless given. With complex, all the real and complex roots of a \
+             polynomial.",
+            solve,
         ),
         tool(
             "find_features",
@@ -66,8 +109,11 @@ pub fn tools() -> Vec<Tool> {
             "Linear algebra",
             Effect::Read,
             "Determinant, inverse, rank, trace, transpose, eigenvalues and eigenvectors, LU, QR, \
-             SVD, or the solution of A x = b (least squares or a parametric family when there is \
-             no unique solution).",
+             SVD, reduced row echelon form, null and column spaces, Gram-Schmidt, diagonalization, \
+             matrix exponential, change of basis, principal components of a point cloud, or the \
+             solution of A x = b (least squares or a parametric family when there is no unique \
+             solution). Rational matrices are computed exactly. steps lists the row operations of \
+             determinant, inverse, rank, rref, null_space, column_space and solve.",
             linear,
         ),
     ]
@@ -133,6 +179,7 @@ pub(super) fn answer_json(a: &Answer) -> Value {
             MarkKind::Max => "maximum",
             MarkKind::Min => "minimum",
             MarkKind::Cross => "intersection",
+            MarkKind::Saddle => "saddle",
         };
         v["points"] = a
             .marks
@@ -182,6 +229,11 @@ fn classify(m: &Model, text: &str) -> Result<Kind, String> {
 
 /// Calcula una orden escrita en el lenguaje de MathAxis.
 fn compute(c: &Ctx, text: &str, ctl: &Control) -> Res {
+    explained(c, text, false, ctl)
+}
+
+/// Como [`compute`], con el desarrollo si se pide y lo hay.
+fn explained(c: &Ctx, text: &str, steps: bool, ctl: &Control) -> Res {
     let (doc, m) = scene(c);
     let k = classify(&m, text)?;
     let decimals = text.contains('.') && !text.contains("..");
@@ -191,6 +243,10 @@ fn compute(c: &Ctx, text: &str, ctl: &Control) -> Res {
                 return Err(stopped());
             }
             let mut v = answer_json(&a);
+            if steps {
+                let all = a.steps.iter().flat_map(|d| d.to_text(Lang::En));
+                v["steps"] = json!(all.collect::<Vec<_>>());
+            }
             // Lo que hay que escribir para tener el mismo cálculo en la escena.
             v["input"] = json!(text);
             let detail = format!("{text} → {}", a.to_text(Lang::En).replace('\n', "; "));
@@ -300,6 +356,12 @@ enum DiffKind {
     Derivative,
     Gradient,
     Jacobian,
+    Hessian,
+    /// Of a tuple with two or three components.
+    Divergence,
+    /// Of a tuple with two or three components.
+    Curl,
+    Laplacian,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -318,6 +380,9 @@ struct DiffArgs {
     /// Point where the result is also evaluated.
     #[serde(default)]
     at: Point,
+    /// Also return the rules used, one line per step.
+    #[serde(default)]
+    steps: bool,
 }
 
 fn differentiate(c: &Ctx, a: DiffArgs) -> Res {
@@ -338,8 +403,12 @@ fn differentiate(c: &Ctx, a: DiffArgs) -> Res {
         }
         DiffKind::Gradient => format!("grad({f})"),
         DiffKind::Jacobian => format!("jacobian({f})"),
+        DiffKind::Hessian => format!("hessian({f})"),
+        DiffKind::Divergence => format!("div({f})"),
+        DiffKind::Curl => format!("curl({f})"),
+        DiffKind::Laplacian => format!("laplacian({f})"),
     };
-    let mut out = compute(c, &text, &ctl)?;
+    let mut out = explained(c, &text, a.steps, &ctl)?;
     if !a.at.is_empty() {
         let (doc, m) = scene(c);
         let Kind::Calc(k) = classify(&m, &text)? else {
@@ -425,6 +494,9 @@ struct IntegrateArgs {
     /// One to three limits, from the outermost to the innermost integral.
     #[schemars(length(min = 1, max = 3))]
     limits: Vec<Limit>,
+    /// Also return the antiderivative step by step when the value is exact.
+    #[serde(default)]
+    steps: bool,
     /// Time limit, 30000 by default and 120000 at most.
     timeout_ms: Option<u64>,
 }
@@ -442,7 +514,167 @@ fn integrate(c: &Ctx, a: IntegrateArgs) -> Res {
         .map(|l| format!("{}, {}, {}", l.variable.trim(), l.from.text(), l.to.text()))
         .collect();
     let text = format!("{op}({}, {})", a.expression.trim(), over.join(", "));
+    explained(c, &text, a.steps, &control(c, a.timeout_ms))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PrimitiveArgs {
+    expression: String,
+    /// Variable; x by default.
+    variable: Option<String>,
+    /// Also return the rules used, one line per step.
+    #[serde(default)]
+    steps: bool,
+}
+
+fn antiderivative(c: &Ctx, a: PrimitiveArgs) -> Res {
+    let x = a.variable.as_deref().unwrap_or("x").trim();
+    let text = format!("integral({}, {x})", a.expression.trim());
+    let mut out = explained(c, &text, a.steps, &control(c, None))?;
+    let found = out.value["lines"][0]["exact"] == true;
+    out.value["found"] = json!(found);
+    Ok(out)
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum LimitSide {
+    #[default]
+    Both,
+    Left,
+    Right,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LimitArgs {
+    expression: String,
+    /// Variable; x by default.
+    variable: Option<String>,
+    /// Where it tends: number, expression, "inf" or "-inf".
+    to: Scalar,
+    #[serde(default)]
+    side: LimitSide,
+}
+
+fn limit(c: &Ctx, a: LimitArgs) -> Res {
+    let x = a.variable.as_deref().unwrap_or("x").trim();
+    let side = match a.side {
+        LimitSide::Both => "",
+        LimitSide::Left => ", left",
+        LimitSide::Right => ", right",
+    };
+    let text = format!("limit({}, {x}, {}{side})", a.expression.trim(), a.to.text());
+    compute(c, &text, &control(c, None))
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum SeriesKind {
+    #[default]
+    Sum,
+    Product,
+    /// Coefficients up to "terms" of the function with period 2 half_period.
+    Fourier,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SeriesArgs {
+    /// General term such as "1/n^2", or the function for a Fourier series.
+    expression: String,
+    #[serde(default)]
+    kind: SeriesKind,
+    /// Index of a sum or product; n by default.
+    variable: Option<String>,
+    /// First index; 1 by default.
+    from: Option<Scalar>,
+    /// Last index; "inf" by default.
+    to: Option<Scalar>,
+    /// Harmonics of a Fourier series; 5 by default.
+    #[schemars(range(min = 1, max = 100))]
+    terms: Option<u32>,
+    /// Half of the period of a Fourier series; pi by default.
+    half_period: Option<Scalar>,
+    /// Time limit, 30000 by default and 120000 at most.
+    timeout_ms: Option<u64>,
+}
+
+fn series(c: &Ctx, a: SeriesArgs) -> Res {
+    let f = a.expression.trim();
+    let text = match a.kind {
+        SeriesKind::Sum | SeriesKind::Product => {
+            if a.terms.is_some() || a.half_period.is_some() {
+                return Err("terms and half_period are only for kind fourier.".into());
+            }
+            let op = if matches!(a.kind, SeriesKind::Sum) {
+                "sum"
+            } else {
+                "product"
+            };
+            let n = a.variable.as_deref().unwrap_or("n").trim();
+            let from = a.from.map_or("1".into(), |x| x.text());
+            let to = a.to.map_or("inf".into(), |x| x.text());
+            format!("{op}({f}, {n}, {from}, {to})")
+        }
+        SeriesKind::Fourier => {
+            if a.variable.is_some() || a.from.is_some() || a.to.is_some() {
+                return Err("A Fourier series takes terms and half_period, not an index.".into());
+            }
+            let l = a.half_period.map_or("pi".into(), |x| x.text());
+            format!("fourier({f}, {}, {l})", a.terms.unwrap_or(5))
+        }
+    };
     compute(c, &text, &control(c, a.timeout_ms))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SolveArgs {
+    /// One to three equations, such as ["x^2 + y^2 = 4", "y = sin(x)"]. Without an equals sign the
+    /// expression is set equal to zero.
+    #[schemars(length(min = 1, max = 3))]
+    equations: Vec<String>,
+    /// Unknowns, as many as equations; by default the symbols that are not parameters.
+    #[serde(default)]
+    variables: Vec<String>,
+    /// Interval of each variable where numeric solutions are searched, such as {"x": [0, 5]}.
+    #[serde(default)]
+    region: BTreeMap<String, [Scalar; 2]>,
+    /// All the real and complex roots of one polynomial equation.
+    #[serde(default)]
+    complex: bool,
+    /// Time limit, 30000 by default and 120000 at most.
+    timeout_ms: Option<u64>,
+}
+
+fn solve(c: &Ctx, a: SolveArgs) -> Res {
+    if !(1..=3).contains(&a.equations.len()) {
+        return Err("equations must have one to three entries.".into());
+    }
+    let ctl = control(c, a.timeout_ms);
+    let names = a.variables.iter().map(|v| v.trim().to_owned());
+    if a.complex {
+        let [e] = &a.equations[..] else {
+            return Err("complex takes a single polynomial equation.".into());
+        };
+        if !a.region.is_empty() {
+            return Err("complex returns every root: it takes no region.".into());
+        }
+        let f = match e.split_once('=') {
+            Some((l, r)) => format!("({}) - ({})", l.trim(), r.trim()),
+            None => e.trim().to_owned(),
+        };
+        let args: Vec<String> = std::iter::once(f).chain(names).collect();
+        return compute(c, &format!("polyroots({})", args.join(", ")), &ctl);
+    }
+    let mut args: Vec<String> = a.equations.iter().map(|e| e.trim().to_owned()).collect();
+    args.extend(names);
+    for (v, [lo, hi]) in &a.region {
+        args.push(format!("{} = {}..{}", v.trim(), lo.text(), hi.text()));
+    }
+    compute(c, &format!("solve({})", args.join(", ")), &ctl)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
@@ -525,6 +757,18 @@ enum MatrixOp {
     Lu,
     Qr,
     Svd,
+    /// Reduced row echelon form.
+    Rref,
+    NullSpace,
+    ColumnSpace,
+    /// Orthonormal basis from the columns.
+    GramSchmidt,
+    Diagonalize,
+    Exponential,
+    /// Coordinates of the vector "b" in the basis formed by the columns.
+    ChangeOfBasis,
+    /// Principal components; one point per row.
+    Pca,
     /// Solve A x = b; needs "b".
     Solve,
 }
@@ -535,8 +779,11 @@ struct LinearArgs {
     operation: MatrixOp,
     /// Name of a scene matrix, matrix text or rows of numbers. Up to 32 × 32.
     matrix: MatrixArg,
-    /// Right-hand side for solve.
+    /// Right-hand side for solve, or the vector for change_of_basis.
     b: Option<MatrixArg>,
+    /// Also return the row operations, one line per step.
+    #[serde(default)]
+    steps: bool,
 }
 
 fn linear(c: &Ctx, a: LinearArgs) -> Res {
@@ -551,12 +798,25 @@ fn linear(c: &Ctx, a: LinearArgs) -> Res {
         MatrixOp::Lu => "lu",
         MatrixOp::Qr => "qr",
         MatrixOp::Svd => "svd",
-        MatrixOp::Solve => {
-            let b =
-                a.b.ok_or("solve needs the right-hand side in \"b\".")?
-                    .text();
-            return compute(c, &format!("solve({m}, {b})"), &control(c, None));
-        }
+        MatrixOp::Rref => "rref",
+        MatrixOp::NullSpace => "null",
+        MatrixOp::ColumnSpace => "col",
+        MatrixOp::GramSchmidt => "gramschmidt",
+        MatrixOp::Diagonalize => "diagonalize",
+        MatrixOp::Exponential => "expm",
+        MatrixOp::Pca => "pca",
+        MatrixOp::Solve => "solve",
+        MatrixOp::ChangeOfBasis => "changebasis",
     };
-    compute(c, &format!("{op}({m})"), &control(c, None))
+    let text = match (a.operation, a.b) {
+        (MatrixOp::Solve | MatrixOp::ChangeOfBasis, Some(b)) => format!("{op}({m}, {})", b.text()),
+        (MatrixOp::Solve, None) => {
+            return Err("solve needs the right-hand side in \"b\".".into());
+        }
+        (MatrixOp::ChangeOfBasis, None) => {
+            return Err("change_of_basis needs the vector in \"b\".".into());
+        }
+        _ => format!("{op}({m})"),
+    };
+    explained(c, &text, a.steps, &control(c, None))
 }

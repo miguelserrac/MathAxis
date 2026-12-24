@@ -1,6 +1,9 @@
 //! De las filas del documento a objetos matemáticos listos para dibujar o calcular.
 
 mod construct;
+mod study;
+
+pub use study::{bend, hessian, side, Mode, Patch, Study};
 
 use crate::{
     calculus,
@@ -82,6 +85,8 @@ pub enum Calc {
         op: OpKind,
         result: Expr,
         conds: Vec<Cond>,
+        /// En una derivada: función, variable y orden.
+        of: Option<(Expr, Sym, u32)>,
     },
     Tangent {
         f: Expr,
@@ -134,6 +139,8 @@ pub enum Calc {
     Matrix(OpKind, Mat),
     Solve(Mat, Mat),
     Transform(Mat),
+    /// Las demás órdenes, con su dibujo.
+    Study(Study),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -503,6 +510,11 @@ impl Resolver<'_> {
         }
     }
 
+    /// La expresión es una matriz o un vector.
+    fn is_matrix(&mut self, e: &Expr) -> bool {
+        matches!(self.resolve(e, &[]), Ok(Expr::Matrix(_)))
+    }
+
     fn matrix_arg(&mut self, e: &Expr, bound: &[Sym]) -> Res<Mat> {
         match self.resolve(e, bound)? {
             Expr::Matrix(m) => Ok(m),
@@ -528,28 +540,34 @@ impl Resolver<'_> {
     }
 
     /// Órdenes que pueden formar parte de otra expresión.
+    /// Función, variable y orden de `diff(f, x, n)`.
+    fn derivative(&mut self, a: &[Expr], bound: &[Sym]) -> Res<(Expr, Sym, u32)> {
+        let (body, args) = self.function(&a[0], bound)?;
+        let var = match a.get(1) {
+            Some(v) => self.variable(v)?,
+            None => {
+                let v = Self::natural_vars(&body, args);
+                if v.len() > 1 {
+                    return Err(S::WhichVariable.into());
+                }
+                v[0].clone()
+            }
+        };
+        let n = match a.get(2) {
+            Some(n) => canonical(n)
+                .as_int()
+                .filter(|n| (0..=12).contains(n))
+                .ok_or_else(|| Msg::from(S::BadOrder))?,
+            None => 1,
+        };
+        Ok((body, var, n as u32))
+    }
+
     fn inline_op(&mut self, o: OpKind, a: &[Expr], bound: &[Sym]) -> Res<Expr> {
         Ok(match o {
             OpKind::Diff => {
-                let (body, args) = self.function(&a[0], bound)?;
-                let var = match a.get(1) {
-                    Some(v) => self.variable(v)?,
-                    None => {
-                        let v = Self::natural_vars(&body, args);
-                        if v.len() > 1 {
-                            return Err(S::WhichVariable.into());
-                        }
-                        v[0].clone()
-                    }
-                };
-                let n = match a.get(2) {
-                    Some(n) => canonical(n)
-                        .as_int()
-                        .filter(|n| (0..=12).contains(n))
-                        .ok_or_else(|| Msg::from(S::BadOrder))?,
-                    None => 1,
-                };
-                calculus::diff(&body, &var, n as u32)?
+                let (body, var, n) = self.derivative(a, bound)?;
+                calculus::diff(&body, &var, n)?
             }
             OpKind::Grad => {
                 let (body, args) = self.function(&a[0], bound)?;
@@ -581,14 +599,10 @@ impl Resolver<'_> {
                 }
                 scalar(&body)?;
                 let at = canonical(&self.resolve(&a[2], bound)?);
-                let n = canonical(&a[3])
-                    .as_int()
-                    .filter(|n| (0..=calculus::MAX_TAYLOR).contains(n))
-                    .ok_or_else(|| {
-                        Msg::with(S::BadTaylorOrder, [calculus::MAX_TAYLOR.to_string()])
-                    })?;
-                calculus::taylor(&body, &var, &at, n as usize)?
+                let n = canonical(&self.resolve(&a[3], bound)?);
+                self.taylor(&body, &var, &at, &n)?
             }
+            o if study::is_study(o, a) => self.embed(o, a, bound)?,
             o if o.is_geometric() => self.embedded(o, a)?,
             OpKind::Intersect if a.len() < 4 => self.embedded(o, a)?,
             OpKind::Tangent => {
@@ -1255,11 +1269,54 @@ impl Classifier<'_> {
     fn command(&mut self, o: OpKind, a: &[Expr]) -> Res<Kind> {
         let calc = |c| Ok(Kind::Calc(Box::new(c)));
         match o {
+            OpKind::Expand
+            | OpKind::Factor
+            | OpKind::Apart
+            | OpKind::ImplicitDiff
+            | OpKind::Hessian
+            | OpKind::Laplacian
+            | OpKind::Div
+            | OpKind::Curl => calc(Calc::Symbolic {
+                op: o,
+                result: self.r.embed(o, a, &[])?,
+                conds: Vec::new(),
+                of: None,
+            }),
+            OpKind::Curvature | OpKind::Torsion if a.len() == 1 => calc(Calc::Symbolic {
+                op: o,
+                result: self.r.embed(o, a, &[])?,
+                conds: Vec::new(),
+                of: None,
+            }),
+            OpKind::Sum | OpKind::Product => {
+                // Con más variables es una función, como una serie de Taylor.
+                let s = self.r.study(o, a)?;
+                let own = |v: &str| s.f[0].has_var(v) && *s.vars[0] != *v;
+                if ["x", "y"].into_iter().any(own) {
+                    let result = self.r.embed(o, a, &[])?;
+                    let conds = Vec::new();
+                    return calc(Calc::Symbolic {
+                        op: o,
+                        result,
+                        conds,
+                        of: None,
+                    });
+                }
+                calc(Calc::Study(s))
+            }
+            o if study::is_study(o, a) => calc(Calc::Study(self.r.study(o, a)?)),
             OpKind::Locus => self.r.locus(a),
             OpKind::Intersect if a.len() < 4 => construct::kind_of(self.r.figure(&whole_op(o, a))?),
             OpKind::Tangent if self.r.is_figure(&a[0]) => {
                 construct::kind_of(self.r.figure(&whole_op(o, a))?)
             }
+            OpKind::Length | OpKind::Area if !self.r.is_figure(&a[0]) => Err(Msg::with(
+                S::NeedsRanges,
+                [
+                    o.name().to_owned(),
+                    if o == OpKind::Area { "2" } else { "1" }.to_owned(),
+                ],
+            )),
             OpKind::Tangent if a.len() > 2 => Err(Msg::with(
                 S::WrongObject,
                 [o.name().to_owned(), a[0].to_string()],
@@ -1269,10 +1326,15 @@ impl Classifier<'_> {
             OpKind::Diff | OpKind::Grad | OpKind::Jacobian | OpKind::Taylor | OpKind::Transpose => {
                 let result = self.r.inline_op(o, a, &[])?;
                 let conds = Vec::new();
+                let of = match o {
+                    OpKind::Diff => Some(self.r.derivative(a, &[])?),
+                    _ => None,
+                };
                 calc(Calc::Symbolic {
                     op: o,
                     result,
                     conds,
+                    of,
                 })
             }
             OpKind::Tangent => {
@@ -1288,6 +1350,10 @@ impl Classifier<'_> {
                 let z = tangent_plane(&f, &p, &q)?;
                 calc(Calc::TangentPlane { f, a: p, b: q, z })
             }
+            OpKind::Integral if a.len() == 3 => Err(Msg::with(
+                S::Arity,
+                [o.name().into(), "2, 4".into(), "3".into()],
+            )),
             OpKind::Integral | OpKind::Integral2 | OpKind::Integral3 => {
                 let n = (a.len() - 1) / 3;
                 let mut over: Vec<Range> = Vec::new();
@@ -1414,6 +1480,14 @@ impl Classifier<'_> {
                     normal: get(&a[1])?,
                 })
             }
+            OpKind::Solve
+                if a.len() != 2
+                    || a.iter()
+                        .any(|e| matches!(e, Expr::Op(OpKind::Equation | OpKind::Interval, _)))
+                    || !self.r.is_matrix(&a[0]) =>
+            {
+                calc(Calc::Study(self.r.study(o, a)?))
+            }
             OpKind::Solve => {
                 let m = self.r.matrix_arg(&a[0], &[])?;
                 let b = self.r.matrix_arg(&a[1], &[])?;
@@ -1507,6 +1581,7 @@ impl Calc {
             }
             Calc::Matrix(_, m) | Calc::Transform(m) => m.iter().flatten().for_each(f),
             Calc::Solve(m, b) => m.iter().chain(b).flatten().for_each(f),
+            Calc::Study(s) => s.exprs(f),
         }
     }
 
@@ -1525,6 +1600,7 @@ impl Calc {
             Calc::TangentPlane { .. } | Calc::Contour { .. } => vec!["x", "y"],
             Calc::Integral { over, .. } => over.iter().map(|r| &*r.var).collect(),
             Calc::Matrix(..) | Calc::Solve(..) | Calc::Transform(_) => vec![],
+            Calc::Study(s) => s.bound(),
         }
     }
 }
@@ -1634,6 +1710,7 @@ impl Kind {
                 Calc::Integral { over, .. } if over.len() == 1 => Some(2),
                 Calc::Roots { .. } | Calc::Extrema { .. } | Calc::Intersect { .. } => Some(2),
                 Calc::Transform(m) => Some(m.len()),
+                Calc::Study(s) => s.dim,
                 _ => None,
             },
             _ => None,
@@ -1643,7 +1720,16 @@ impl Kind {
 
 /// Objeto que dibuja un resultado simbólico: la curva de una derivada, etc.
 pub fn symbolic_view(op: OpKind, e: &Expr) -> Option<Kind> {
-    if !matches!(op, OpKind::Diff | OpKind::Taylor) {
+    if op == OpKind::Curl {
+        return match e {
+            Expr::Tuple(v) => Some(Kind::Field(v.clone())),
+            _ => None,
+        };
+    }
+    if !matches!(
+        op,
+        OpKind::Diff | OpKind::Taylor | OpKind::Sum | OpKind::Product
+    ) {
         return None;
     }
     match e {
@@ -1664,6 +1750,7 @@ pub fn symbolic_view(op: OpKind, e: &Expr) -> Option<Kind> {
 pub fn calc_view(c: &Calc) -> Option<Kind> {
     match c {
         Calc::Symbolic { op, result, .. } => symbolic_view(*op, result),
+        Calc::Study(s) => s.show.first().cloned(),
         Calc::Tangent { line, .. } => Some(Kind::Curve(Curve::Y(line.clone()))),
         Calc::TangentPlane { z, .. } => {
             Some(Kind::Surface(Box::new(surface(SurfaceForm::Z, z.clone()))))

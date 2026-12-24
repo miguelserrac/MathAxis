@@ -516,14 +516,36 @@ impl Parser<'_> {
         Ok(e)
     }
 
-    /// Argumentos entre paréntesis.
+    /// `a = b` o `t = 0..1` como argumento de una orden.
+    fn relation(&mut self, lhs: Expr) -> R<Expr> {
+        self.expect(&Tok::Cmp(CmpOp::Eq), "=")?;
+        let rhs = self.expr()?;
+        if !self.eat(&Tok::DotDot) {
+            return Ok(Expr::Op(OpKind::Equation, vec![lhs, rhs]));
+        }
+        if !matches!(lhs, Expr::Var(_)) {
+            return Err(self.err(S::ExpectedRange));
+        }
+        let hi = self.expr()?;
+        Ok(Expr::Op(OpKind::Interval, vec![lhs, rhs, hi]))
+    }
+
     fn args(&mut self) -> R<Vec<Expr>> {
+        self.arguments(false)
+    }
+
+    /// Argumentos entre paréntesis.
+    fn arguments(&mut self, equations: bool) -> R<Vec<Expr>> {
         self.expect(&Tok::LParen, "(")?;
         let in_abs = std::mem::take(&mut self.in_abs);
         let mut v = Vec::new();
         if !self.eat(&Tok::RParen) {
             loop {
-                v.push(self.expr()?);
+                let mut e = self.expr()?;
+                if equations && self.peek() == Some(&Tok::Cmp(CmpOp::Eq)) {
+                    e = self.relation(e)?;
+                }
+                v.push(e);
                 if self.eat(&Tok::Comma) {
                     continue;
                 }
@@ -575,7 +597,7 @@ impl Parser<'_> {
                 if self.peek() != Some(&Tok::LParen) {
                     return Err(self.err(Msg::with(S::NeedsParens, [o.name().to_owned()])));
                 }
-                let v = self.args()?;
+                let v = self.arguments(o.takes_equations())?;
                 self.check_arity(at, o.name(), o.arity(), v.len())?;
                 Ok(Expr::Op(o, v))
             }
@@ -767,20 +789,4 @@ pub fn is_inf(e: &Expr) -> bool {
         Expr::Mul(v) => v.iter().any(is_inf),
         _ => false,
     }
-}
-
-/// Órdenes que devuelven un objeto dibujable y no solo un valor.
-pub fn draws(o: OpKind) -> bool {
-    matches!(
-        o,
-        OpKind::Tangent
-            | OpKind::TangentPlane
-            | OpKind::Taylor
-            | OpKind::Revolve
-            | OpKind::Contour
-            | OpKind::Transform
-            | OpKind::Vector
-            | OpKind::Plane
-            | OpKind::Diff
-    )
 }

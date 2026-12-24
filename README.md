@@ -83,8 +83,13 @@ acimutal y φ medido desde el eje +z.
 
 **Órdenes de cálculo:** `diff`, `grad`, `jacobian`, `tangent`, `tangentplane`,
 `taylor`, `integral`, `integral2`, `integral3`, `roots`, `extrema`, `intersect`,
-`revolve` y `contour`. **De álgebra:** `transpose`, `det`, `inv`, `rank`,
-`trace`, `solve`, `eig`, `lu`, `qr`, `svd` y `transform`. **De geometría:** `segment`,
+`revolve`, `contour`, `limit`, `sum`, `product`, `fourier`, `riemann`, `newton`,
+`solve`, `polyroots`, `expand`, `factor`, `apart`, `implicitdiff`, `critical`,
+`hessian`, `lagrange`, `descent`, `div`, `curl`, `laplacian`, `lineintegral`,
+`surfaceintegral`, `flux`, `length`, `area`, `curvature`, `torsion` y `frenet`.
+**De álgebra:** `transpose`, `det`, `inv`, `rank`, `trace`, `solve`, `rref`, `null`,
+`col`, `gramschmidt`, `changebasis`, `diagonalize`, `expm`, `pca`, `eig`, `lu`, `qr`,
+`svd` y `transform`. **De geometría:** `segment`,
 `line`, `ray`, `circle`, `polygon`, `midpoint`, `center`, `perpendicular`,
 `parallel`, `bisector`, `pointon`, `locus`, `sphere`, `cylinder`, `cone`,
 `prism`, `pyramid`, los cinco poliedros regulares, `distance`, `angle`, `length`,
@@ -119,12 +124,21 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 ### Cálculo y álgebra
 
-- Derivadas exactas, simplificación que conserva el dominio y series de Taylor.
-- Integrales numéricas, también impropias, con error estimado y aviso si no
-  convergen. No hay integración simbólica.
-- Raíces, extremos e intersecciones en un intervalo.
-- Matrices de hasta 32 × 32: resultados exactos en 2 × 2, número de condición,
-  matrices no diagonalizables y sistemas incompatibles o indeterminados.
+- Derivadas exactas, primitivas comprobadas al derivarlas y simplificación que
+  conserva el dominio. **Mostrar pasos** explica derivadas, primitivas y reducción
+  de matrices.
+- Integrales definidas, también impropias: valor exacto si se conoce la primitiva y
+  siempre el numérico, con error estimado y aviso si no convergen.
+- Límites, sumas y productos infinitos con su criterio de convergencia, y series de
+  Taylor y Fourier.
+- Ecuaciones y sistemas de hasta tres incógnitas, con todas las soluciones de una
+  región; raíces complejas, extremos e intersecciones.
+- Puntos críticos, multiplicadores de Lagrange, descenso por gradiente, integrales
+  de línea y superficie, flujo, curvatura, torsión y triedro de Frenet.
+- Sumas de Riemann y método de Newton dibujados paso a paso.
+- Matrices de hasta 32 × 32, exactas si son racionales: forma escalonada, inversa,
+  núcleo, imagen, diagonalización, exponencial y componentes principales. Número de
+  condición y sistemas incompatibles o indeterminados.
 - Visualización de una transformación lineal, de la identidad a la matriz o por
   los pasos de su SVD.
 
@@ -154,6 +168,10 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 ### Límites conocidos
 
+- La búsqueda de primitivas es por reglas: puede no encontrar una que exista. En ese
+  caso lo dice y queda la integral numérica.
+- Las soluciones numéricas de una ecuación se buscan en una región, de −10 a 10 en
+  cada variable si no se indica otra.
 - Las curvas y superficies implícitas que tocan el cero sin cambiar de signo se
   dibujan cuando la causa se reconoce en la fórmula: potencias pares, valores
   absolutos, cuadrados perfectos aunque estén desarrollados y `sin u = ±1` o
@@ -219,10 +237,10 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 | --- | --- |
 | Escena | `get_scene`, `add_expression`, `update_expression`, `remove_expression`, `set_visibility`, `set_parameter`, `animate_parameter` |
 | Geometría | `construct`, `move_point` |
-| Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `find_features`, `linear_algebra` |
+| Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `integrate_symbolic`, `limit`, `series`, `solve`, `find_features`, `linear_algebra` |
 | Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section` |
 | Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `capture_view` |
-| Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `undo`, `redo` |
+| Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `batch`, `undo`, `redo` |
 
 ## Compilar desde el código
 

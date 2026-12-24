@@ -96,9 +96,12 @@ pub fn is_letter(c: char) -> bool {
     c.is_ascii_alphabetic() || ('α'..='ω').contains(&c) || ('Α'..='Ω').contains(&c) || c == 'ϕ'
 }
 
+/// Variantes de una orden: el lado de un límite, la regla de una suma de Riemann.
+pub const MODES: [&str; 4] = ["left", "right", "mid", "trapezoid"];
+
 /// Palabras que no existían en los proyectos de la versión 1 del formato.
 fn is_recent(name: &str) -> bool {
-    OpKind::from_name(name).is_some_and(OpKind::is_geometric)
+    OpKind::from_name(name).is_some_and(OpKind::is_recent) || MODES.contains(&name)
 }
 
 fn known(s: &[char]) -> Option<(Tok, usize)> {
@@ -139,6 +142,9 @@ fn vocabulary(s: &[char], old: bool) -> Option<(Tok, usize)> {
     check("tau", &|| Tok::Const(Const::Tau));
     check("inf", &|| Tok::Const(Const::Inf));
     check("map", &|| Tok::Map);
+    for m in MODES {
+        check(m, &|| Tok::Ident(sym(m), 0));
+    }
     if let Some((Tok::Func(Func::Gamma), n)) = &best {
         let next = s[*n..].iter().find(|c| !c.is_whitespace());
         if next != Some(&'(') {

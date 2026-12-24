@@ -418,11 +418,7 @@ pub fn pieces(p: &Painter, m: &Map, list: &[Piece], own: Color32, style: &Style,
             }
             Prim::Name(q, s) => {
                 let at = m.to_screen([q[0], q[1]]);
-                let g = p.layout_no_wrap(
-                    s.clone(),
-                    egui::FontId::new(15.0, theme::math()),
-                    visible(own, dark),
-                );
+                let g = p.layout_no_wrap(s.clone(), egui::FontId::new(15.0, theme::math()), c);
                 p.galley(at + vec2(7.0, -5.0 - g.size().y), g, c);
             }
             Prim::Label(q, s) => {

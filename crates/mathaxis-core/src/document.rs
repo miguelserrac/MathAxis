@@ -1487,6 +1487,29 @@ impl Session {
         Ok(created)
     }
 
+    /// Sustituye el contenido en un solo paso de deshacer, como resultado de
+    /// varios cambios hechos aparte.
+    pub fn replace(&mut self, doc: Document, label: impl Into<String>) -> Result<(), Msg> {
+        let mut doc = doc;
+        doc.validate()?;
+        if doc == *self.doc {
+            return Ok(());
+        }
+        self.undo.push(Entry {
+            doc: self.doc.clone(),
+            label: label.into(),
+            origin: self.origin.clone(),
+        });
+        if self.undo.len() > MAX_HISTORY {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.doc = Arc::new(doc);
+        self.revision += 1;
+        self.seal();
+        Ok(())
+    }
+
     /// Retoca el último cambio sin añadir otro paso de deshacer.
     pub fn amend(&mut self, f: impl FnOnce(&mut Document)) {
         self.transient(f);
