@@ -1301,6 +1301,8 @@ impl App {
     /// Avisos breves sobre la barra de estado.
     pub fn show_notices(&mut self) {
         let running = self.exporting();
+        // En una presentación solo interrumpe lo que ha fallado.
+        let all = self.show.is_none();
         if self.notices.is_empty() && !running {
             return;
         }
@@ -1333,7 +1335,8 @@ impl App {
                             crate::widgets::progress(ui, e.ctl.progress());
                         });
                 }
-                for (k, n) in self.notices.iter().enumerate() {
+                let list = self.notices.iter().enumerate();
+                for (k, n) in list.filter(|(_, n)| all || n.error) {
                     let line = if n.error { ALERT } else { t.border };
                     Frame::new()
                         .fill(t.card)

@@ -788,7 +788,7 @@ impl App {
             .expressions
             .iter()
             .all(|r| r.data.is_none() && (!r.is_expression() || r.input.trim().is_empty()));
-        if nothing {
+        if nothing && self.show.is_none() {
             let r = flat.or(solid).unwrap_or(full);
             let g = ui.painter().layout_no_wrap(
                 self.t(S::ViewerHint).into(),

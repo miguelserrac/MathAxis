@@ -456,7 +456,7 @@ pub fn fit(s: &Study, value: &dyn Fn(&str) -> Option<f64>, ctl: &Control) -> Res
         errors: deviation
             .filter(|_| !dependent && converged)
             .map(|d| solved.spread.iter().map(|v| d * v.sqrt()).collect()),
-        r2: (spread > 0.0).then(|| 1.0 - cost / spread),
+        r2: (spread > 0.0).then_some(1.0 - cost / spread),
         deviation,
         points: n,
         skipped: rows - n,

@@ -388,7 +388,7 @@ impl Basins {
             y[k] += s * 0.3 * self.reach;
             let first = off(&y);
             let end = self.path(ev, y);
-            let last = end.and_then(|p| p.last().map(&off));
+            let last = end.and_then(|p| p.last().map(off));
             last.is_some_and(|d| d < 0.5 * first.max(0.05 * self.reach))
         })
     }
