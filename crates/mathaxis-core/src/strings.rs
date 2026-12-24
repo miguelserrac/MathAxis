@@ -1541,7 +1541,7 @@ strings! {
     HomeDrop = "También puedes soltar aquí proyectos y archivos de datos" | "You can also drop projects and data files here",
     SavedViews = "Vistas guardadas" | "Saved views",
     SaveView = "Guardar la vista" | "Save view",
-    SaveViewShort = "Guardar" | "Save",
+    SaveViewShort = "Guardar vista" | "Save view",
     ViewNumber = "Vista {0}" | "View {0}",
     ShortGo = "Ir a" | "Go to",
     Views = "Vistas" | "Views",
