@@ -3,6 +3,8 @@
 use super::*;
 use crate::complex::{self, UNIT};
 
+/// Iteraciones de un fractal.
+const MAX_COUNT: u32 = 5000;
 /// Términos de una suma escrita con `sum`.
 const MAX_SUM: i64 = 200;
 
@@ -87,11 +89,85 @@ impl Resolver<'_> {
     }
 }
 
+/// Un fractal dentro de otra fórmula.
+fn inside(e: &Expr) -> Option<OpKind> {
+    let mut found = None;
+    let is = |e: &Expr| match e {
+        Expr::Op(o @ (OpKind::Mandelbrot | OpKind::Julia), _) => Some(*o),
+        _ => None,
+    };
+    for o in [OpKind::Mandelbrot, OpKind::Julia] {
+        if e.any(&|e| is(e) == Some(o)) {
+            found = Some(o);
+        }
+    }
+    found
+}
+
 impl Classifier<'_> {
+    fn fractal(&mut self, o: OpKind, a: &[Expr]) -> Res<Kind> {
+        let count = match a.get(1) {
+            Some(n) => canonical(&self.r.resolve(n, &[])?)
+                .as_int()
+                .filter(|n| (1..=i64::from(MAX_COUNT)).contains(n))
+                .ok_or_else(|| Msg::with(S::FractalCount, [MAX_COUNT.to_string()]))?
+                as u32,
+            None if o == OpKind::Newton => 60,
+            None => 400,
+        };
+        let mut bound = own();
+        let set = match o {
+            OpKind::Mandelbrot => {
+                bound.push(sym("c"));
+                FractalSet::Mandelbrot
+            }
+            OpKind::Julia => FractalSet::Julia,
+            _ => FractalSet::Newton,
+        };
+        let f = self.r.resolve(&a[0], &bound)?;
+        scalar(&f)?;
+        if self.r.has_list(&f) {
+            return Err(S::ComplexFamily.into());
+        }
+        if set == FractalSet::Mandelbrot && !(f.has_var("c") && f.has_var("z")) {
+            return Err(S::FractalC.into());
+        }
+        if !has(&f, &["z", "x", "y"]) {
+            return Err(S::FractalZ.into());
+        }
+        let step = if set == FractalSet::Newton {
+            let odd = |e: &Expr| matches!(e, Expr::Op(..) | Expr::Fn(Func::Abs, _));
+            if f.any(&odd) || has(&f, &["x", "y"]) {
+                return Err(S::ComplexDerivative.into());
+            }
+            let d = calculus::diff(&f, "z", 1)?;
+            Expr::var("z").sub(Expr::Mul(vec![f.clone(), d.recip()]))
+        } else {
+            f.clone()
+        };
+        // Comprueba ya que se puede calcular.
+        crate::program::Program::iteration(&step)?;
+        Ok(Kind::Fractal(Box::new(Fractal {
+            set,
+            f,
+            step,
+            count,
+        })))
+    }
+
     pub(super) fn complex(&mut self, row: &ComplexRow) -> Res<Kind> {
         let mut body = self.r.nested(&row.body)?;
         if let Some(v) = &row.arg {
             body = body.subst1(v, &Expr::var("z"));
+        }
+        if let Expr::Op(o @ (OpKind::Mandelbrot | OpKind::Julia | OpKind::Newton), a) = &body {
+            if !row.ranges.is_empty() {
+                return Err(S::RangeMisplaced.into());
+            }
+            return self.fractal(*o, a);
+        }
+        if let Some(o) = inside(&body) {
+            return Err(Msg::with(S::FractalAlone, [o.name().to_owned()]));
         }
         let mut bound = own();
         bound.extend(row.ranges.iter().map(|r| r.var.clone()));

@@ -271,6 +271,9 @@ const SYNTAX: &[(S, &[(&str, S)])] = &[
                 "complex: e^(i t) + e^(3 i t)/3, t = 0..2pi",
                 S::HelpComplexCurve,
             ),
+            ("complex: mandelbrot(z^2 + c)", S::HelpMandelbrot),
+            ("complex: julia(z^2 - 0.8 + 0.156i)", S::Julia),
+            ("complex: newton(z^3 - 1)", S::HelpNewtonFractal),
         ],
     ),
     (
@@ -299,6 +302,13 @@ const SYNTAX: &[(S, &[(&str, S)])] = &[
             ("θ'' = -sin(θ) - k θ'", S::HelpSecond),
             ("x(0) = 1", S::HelpInitial),
             ("map: x -> r x (1 - x)", S::MapSystem),
+            ("pde: u_t = 0.1 u_xx, x = 0..1, t = 0..2", S::HelpPde),
+            ("u(x, 0) = sin(pi x)", S::HelpPdeInit),
+            ("u(0, t) = 0", S::HelpPdeEdge),
+            ("u_x(1, t) = 0", S::HelpPdeSlope),
+            ("u(0, t) = u(1, t)", S::HelpPdeWrap),
+            ("pde: u_tt = laplacian(u), t = 0..3", S::HelpPdeWave),
+            ("pde: laplacian(u) = -1", S::HelpPdeSteady),
         ],
     ),
 ];
@@ -962,6 +972,16 @@ mod tests {
                 }
                 if *e == "x' = y" {
                     add("y' = -x");
+                }
+                // Una condición necesita su ecuación, y una ecuación, su principio.
+                if e.starts_with("u(") || e.starts_with("u_x(") {
+                    add("pde: u_t = u_xx");
+                }
+                if e.contains("u_t = ") && !e.contains("u(x") || e.contains("0, t") {
+                    add("u(x, 0) = 1");
+                }
+                if e.contains("u_tt") {
+                    add("u(x, y, 0) = x y");
                 }
                 s.define_missing(None);
                 let m = Model::build(s.doc());

@@ -82,6 +82,9 @@ omitirse: `2x`, `x y`, `(x+1)(x-1)`. Los nombres griegos se convierten solos:
 | Función compleja | `complex: w = (z^2-1)/(z^2+1)` |
 | Sucesión | `a_{n+1} = 0.5 a_n + 1`, `a_0 = 1` |
 | Mapa discreto | `map: x -> r x (1 - x)` |
+| Fractal | `complex: mandelbrot(z^2 + c)`, `complex: julia(z^2 - 0.8 + 0.156i)`, `complex: newton(z^3 - 1)` |
+| Ecuación en derivadas parciales | `pde: u_t = 0.1 u_xx, x = 0..1, t = 0..2` |
+| Sus condiciones | `u(x, 0) = sin(pi x)`, `u(0, t) = 0`, `u_x(1, t) = 0`, `u(0, t) = u(1, t)` |
 | Ajuste a unos datos | `y_1 ~ m x_1 + b`, `y_1 ~ a e^(-b x_1) + c` |
 | Columnas de una tabla | `(x_1, ln(y_1))`, `mean(y_1)`, `y = x_1 x^2` |
 
@@ -182,8 +185,17 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 - Retratos de fase con nulclinas y equilibrios clasificados según la
   linealización; un clic añade una trayectoria.
 - Series temporales, varias condiciones iniciales, barridos y bifurcaciones.
+- Exponentes de Lyapunov con su error estándar, para un sistema o a lo largo de un
+  parámetro.
+- Cuencas de atracción con sus atractores: puntos, ciclos y atractores extraños.
+- Conjuntos de Mandelbrot, de Julia y de Newton de cualquier fórmula, en la GPU.
+- **Ecuaciones en derivadas parciales** en 1D y 2D: calor, ondas, advección,
+  reacción y difusión, Laplace y Poisson, con valor, derivada o periodicidad en los
+  bordes. Se ven como perfil, mapa de color o superficie, y cada solución dice su
+  esquema, su límite de estabilidad y su error estimado.
 - Lorenz, Rössler, Van der Pol, Lotka-Volterra, péndulos, Duffing, Robertson, dos
-  cuerpos, SIR y mapa logístico, listos para usar.
+  cuerpos, SIR, mapa logístico, calor, cuerda vibrante, Burgers, membrana, Laplace y
+  Gray-Scott, listos para usar.
 
 ![Retrato de fases en el tema claro](docs/mathaxis-light.png)
 
@@ -211,6 +223,13 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
   dibujan cuando la causa se reconoce en la fórmula: potencias pares, valores
   absolutos, cuadrados perfectos aunque estén desarrollados y `sin u = ±1` o
   `cos u = ±1`. En otros casos hay que reescribir la ecuación.
+- Las EDP se resuelven con diferencias finitas en un intervalo o un rectángulo. Las
+  derivadas terceras y cuartas solo se admiten en 1D, y no hay tratamiento especial de
+  las ondas de choque: sin difusión, un frente muy brusco oscila.
+- Los atractores se buscan siguiendo soluciones de la zona visible: una cuenca muy
+  pequeña puede pasar inadvertida.
+- Un fractal se puede ampliar hasta unas 10¹³ veces. A partir de unas 10⁵ lo calcula la
+  CPU, más despacio.
 - La GPU calcula en precisión simple. Con un zoom muy profundo en 3D las
   superficies pasan a calcularse en la CPU, con menos detalle, y el visor lo indica.
 
@@ -273,7 +292,7 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 | Escena | `get_scene`, `add_expression`, `update_expression`, `remove_expression`, `set_visibility`, `set_parameter`, `animate_parameter`, `set_clock`, `set_angle_unit`, `resample`, `to_latex` |
 | Geometría | `construct`, `move_point` |
 | Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `integrate_symbolic`, `limit`, `series`, `solve`, `find_features`, `linear_algebra` |
-| Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section` |
+| Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section`, `lyapunov`, `basins`, `solve_pde` |
 | Datos | `import_data`, `fit_model` |
 | Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `capture_view` |
 | Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `batch`, `undo`, `redo` |

@@ -127,7 +127,7 @@ impl<'a> Flow<'a> {
         out
     }
 
-    fn param(&self, name: &str) -> Option<f64> {
+    pub(crate) fn param(&self, name: &str) -> Option<f64> {
         let k = self.f.prog.params.iter().position(|p| **p == *name)?;
         Some(self.f.params[k])
     }

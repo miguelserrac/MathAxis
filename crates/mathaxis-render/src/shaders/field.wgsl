@@ -4,8 +4,11 @@ struct Item {
     // Ancho y alto en píxeles, muestras por lado y opacidad.
     size: vec4f,
     // Ajustes propios de cada dibujo.
-    look: vec4f,
+    look: array<vec4f, 4>,
     params: array<vec4f, 16>,
+    // Raíces o atractores y el número de cada uno.
+    points: array<vec4f, 64>,
+    tags: array<vec4f, 16>,
 }
 @group(0) @binding(0) var<uniform> item: Item;
 
@@ -33,6 +36,17 @@ fn encode(c: vec3f) -> vec3f {
     let low = c * 12.92;
     let high = 1.055 * pow(max(c, vec3f(1e-9)), vec3f(1.0 / 2.4)) - 0.055;
     return select(high, low, c <= vec3f(0.0031308));
+}
+
+fn decode(c: vec3f) -> vec3f {
+    let high = pow((c + 0.055) / 1.055, vec3f(2.4));
+    return select(high, c / 12.92, c <= vec3f(0.04045));
+}
+
+// Colores que se distinguen entre sí para raíces y atractores.
+fn category(k: i32, l: f32) -> vec3f {
+    var h = array<f32, 12>(0.95, 4.45, 2.6, 5.4, 1.65, 0.35, 3.5, 4.95, 1.3, 5.95, 2.1, 4.0);
+    return oklch(l, 0.13, h[k % 12]);
 }
 
 @fragment

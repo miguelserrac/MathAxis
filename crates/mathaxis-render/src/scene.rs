@@ -359,6 +359,16 @@ pub fn mesh_shape(
     color: [u8; 4],
     flags: u32,
 ) -> Shape {
+    mesh_painted(m, to_local, &|_| color, flags)
+}
+
+/// Como [`mesh_shape`], con un color para cada vértice.
+pub fn mesh_painted(
+    m: &Mesh,
+    to_local: &dyn Fn([f64; 3]) -> [f64; 3],
+    color: &dyn Fn(usize) -> [u8; 4],
+    flags: u32,
+) -> Shape {
     let points = m.points.iter().map(|p| to_local(*p)).collect();
     let n = Mesh {
         points,
@@ -369,17 +379,19 @@ pub fn mesh_shape(
         .points
         .iter()
         .zip(n.normals())
-        .map(|(p, n)| Vertex {
+        .enumerate()
+        .map(|(k, (p, n))| Vertex {
             q: f(*p),
             flags,
             normal: f(n),
-            color,
+            color: color(k),
         })
         .collect();
+    let translucent = (0..m.points.len()).any(|k| color(k)[3] < 255);
     Shape::Mesh {
         vertices: Arc::new(vertices),
         indices: Arc::new(m.triangles.iter().flatten().copied().collect()),
-        translucent: color[3] < 255,
+        translucent,
     }
 }
 

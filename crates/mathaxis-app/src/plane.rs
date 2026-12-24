@@ -103,6 +103,7 @@ pub fn tone_color(t: Tone, own: Color32, dark: bool) -> Color32 {
     match t {
         Tone::Own => visible(own, dark),
         Tone::Muted => Tokens::get(dark).muted,
+        Tone::Ink => Color32::WHITE,
         Tone::Palette(i) => visible(palette(i), dark),
         Tone::Ramp(x) => visible(ramp(x), dark),
     }

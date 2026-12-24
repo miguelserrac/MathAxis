@@ -395,7 +395,7 @@ pub fn words() -> &'static [String] {
         let ops = OpKind::ALL.iter().filter(|o| !o.is_complex());
         v.extend(ops.map(|o| o.name().to_owned()));
         v.extend(GREEK.iter().map(|g| g.0.to_owned()));
-        v.extend(["pi", "tau", "inf", "map", "complex"].map(String::from));
+        v.extend(["pi", "tau", "inf", "map", "complex", "pde"].map(String::from));
         v.extend(RECIPROCALS.map(|r| r.0.to_owned()));
         v.retain(|w| w.starts_with(is_letter));
         v.sort_by_key(|w| std::cmp::Reverse(w.len()));
@@ -743,7 +743,7 @@ impl Reader<'_> {
         let mut name = sym.map_or(w, |c| c.to_string());
         if self.peek() == Some('_') {
             self.i += 1;
-            let s = self.subscript();
+            let s = self.derivatives(&name).unwrap_or_else(|| self.subscript());
             name = format!("{name}_{{{}}}", to_text(&s));
             out.push(Node::Sub(s));
         }
@@ -753,9 +753,19 @@ impl Reader<'_> {
         }
         if self.ctx.functions.iter().any(|f| **f == *name)
             || self.ctx.states.iter().any(|f| **f == *name)
+            || self.unknown(&name)
         {
             self.call(out);
         }
+    }
+
+    /// Incógnita de una EDP o una de sus derivadas, que se evalúan en un punto.
+    fn unknown(&self, name: &str) -> bool {
+        let base = name.split('_').next().unwrap_or(name);
+        self.ctx
+            .unknowns
+            .iter()
+            .any(|u| **u == *name || **u == *base)
     }
 
     fn call(&mut self, out: &mut Seq) {
@@ -772,6 +782,25 @@ impl Reader<'_> {
         } else {
             self.i = back;
         }
+    }
+
+    /// Las letras seguidas de `u_xx` son una sola derivada de la incógnita.
+    fn derivatives(&mut self, name: &str) -> Option<Seq> {
+        let head: String = self.c.iter().take(4).collect();
+        if head != "pde:" && !self.unknown(name) {
+            return None;
+        }
+        let all: Seq = self.c[self.i..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric())
+            .map(|c| Node::Char(*c))
+            .collect();
+        let own = |n: &Node| matches!(n, Node::Char('x' | 'y' | 't'));
+        if all.is_empty() || !all.iter().all(own) {
+            return None;
+        }
+        self.i += all.len();
+        Some(all)
     }
 
     fn subscript(&mut self) -> Seq {

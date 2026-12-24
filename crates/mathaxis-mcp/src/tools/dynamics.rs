@@ -3,16 +3,19 @@
 use super::*;
 use mathaxis_core::{
     document::{
-        Crossing, Document, Event, Method, Poincare, SectionKind, SimView, Simulation, ViewMode,
-        MAX_KEEP, MAX_STARTS, MAX_SWEEP,
+        Crossing, Document, EdgeRule, Event, Method, PdeLook, Poincare, SectionKind, SimView,
+        Simulation, ViewMode, MAX_KEEP, MAX_STARTS, MAX_SWEEP, PDE_NODES,
     },
     Command,
 };
 use mathaxis_numeric::{
+    basins::{Basins, Shape},
+    lyapunov::{Effort, Motion},
     maps::Diagram,
     ode::{Stop, Track},
+    pde::{self as fields, End, Scheme},
     phase::{self, Stability},
-    system::{run, Cuts, Run, Source},
+    system::{self, run, Cuts, Run, Source},
     Control,
 };
 use serde_json::json;
@@ -57,6 +60,36 @@ pub fn tools() -> Vec<Tool> {
             "Sweep a parameter and record the long-term behaviour: the visited values of a map, or \
              the local maxima or Poincaré section of a differential system.",
             bifurcation,
+        ),
+        tool(
+            "lyapunov",
+            "Lyapunov exponents",
+            Effect::Edit,
+            "Lyapunov exponents of a differential system or of a map, with their standard error: a \
+             positive one means chaos. With parameter, from and to, the largest exponent along \
+             that parameter, drawn as a curve.",
+            exponents,
+        ),
+        tool(
+            "basins",
+            "Basins of attraction",
+            Effect::Edit,
+            "Attractors of a differential system with 2 to 4 states (fixed points, cycles and \
+             strange attractors) and the part of a region of the plane that ends at each one, \
+             drawn as a coloured map. Other states start at their initial value.",
+            basins,
+        ),
+        tool(
+            "solve_pde",
+            "Partial differential equation",
+            Effect::Edit,
+            "Solve a partial differential equation in one or two dimensions by the method of \
+             lines: heat, waves, advection, reaction and diffusion, or the equilibrium of \
+             Laplace and Poisson. Equations: \"pde: u_t = 0.1 u_xx, x = 0..1, t = 0..2\", with \
+             the conditions in rows of their own: \"u(x, 0) = sin(pi x)\", \"u(0, t) = 0\", \
+             \"u_x(1, t) = 0\" or \"u(0, t) = u(1, t)\". Returns values, the stability of the \
+             scheme and an estimate of the error.",
+            pde,
         ),
     ]
 }
@@ -249,6 +282,90 @@ struct BifurcationArgs {
     max_points: Option<usize>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct LyapunovArgs {
+    #[serde(flatten)]
+    which: Which,
+    /// Parameter to sweep. Without it, all the exponents for the current values.
+    parameter: Option<String>,
+    from: Option<f64>,
+    to: Option<f64>,
+    /// Values of the parameter; 600 by default for a map and 200 for a differential system.
+    #[schemars(range(min = 2, max = 4000))]
+    count: Option<u32>,
+    method: Option<MethodArg>,
+    /// Parameter values returned, 2 to 500; 50 by default.
+    #[schemars(range(min = 2, max = 500))]
+    max_points: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct BasinsArgs {
+    #[serde(flatten)]
+    which: Which,
+    /// Range [min, max] of the two states that span the plane.
+    x: [f64; 2],
+    y: [f64; 2],
+    /// The two states of the plane, in order; the first two by default.
+    axes: Option<[String; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum EdgeArg {
+    /// Nothing flows through the edge: the derivative across it is 0.
+    Insulated,
+    /// The value is 0.
+    Zero,
+    /// The two ends of the axis are joined.
+    Periodic,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PdeDrawing {
+    /// One dimension: u(x) at the time shown. Two dimensions: a colour map.
+    #[default]
+    Plane,
+    /// One dimension: colour map with time upwards.
+    Map,
+    /// Surface u(x, t), or u(x, y) at the time shown.
+    Surface,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PdePoint {
+    x: f64,
+    /// In two dimensions.
+    y: Option<f64>,
+    /// Not needed for an equilibrium; the final time by default.
+    t: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct PdeArgs {
+    #[serde(flatten)]
+    which: Which,
+    /// Intervals along the longest side: 200 by default in one dimension and 128 in two.
+    #[schemars(range(min = 8, max = 4000))]
+    nodes: Option<u32>,
+    /// Fixed time step. Without it the step adapts, which is always stable.
+    step: Option<f64>,
+    /// Condition of the edges for which none is written; insulated by default.
+    edges: Option<EdgeArg>,
+    /// Points where the solution is wanted.
+    #[serde(default)]
+    at: Vec<PdePoint>,
+    /// How to draw it.
+    #[serde(default)]
+    drawing: PdeDrawing,
+    /// Unknown to draw, for a system.
+    variable: Option<String>,
+    /// Points of the final profile returned in one dimension, 2 to 500; 21 by default.
+    #[schemars(range(min = 2, max = 500))]
+    max_points: Option<usize>,
+}
+
 /// Documento con el sistema preparado, todavía sin mostrar.
 struct Ready {
     session: Session,
@@ -263,6 +380,7 @@ fn variables(m: &Model) -> BTreeSet<String> {
         .filter_map(|i| Source::of(m, i))
         .flat_map(|s| match s {
             Source::Ode(o) => o.vars.iter().map(|v| v.to_string()).collect(),
+            Source::Pde(p) => p.vars.iter().map(|v| v.to_string()).collect(),
             Source::Map(m) => vec![m.var.to_string()],
             Source::Terms(s) => vec![s.name.to_string()],
         })
@@ -287,8 +405,8 @@ fn prepare(doc: &Document, w: &Which) -> Result<Ready, String> {
         if names.is_empty() {
             return Err(
                 "The equations do not define a system. Write derivatives as x' or \
-                        x'', or a map as \
-                        map: x -> r x (1 - x)."
+                        x'', a map as map: x -> r x (1 - x), or a partial differential \
+                        equation as pde: u_t = u_xx."
                     .into(),
             );
         }
@@ -298,6 +416,7 @@ fn prepare(doc: &Document, w: &Which) -> Result<Ready, String> {
                 Source::of(&m, *i).is_some_and(|x| {
                     let mut one = match x {
                         Source::Ode(o) => o.vars,
+                        Source::Pde(p) => p.vars,
                         Source::Map(m) => vec![m.var],
                         Source::Terms(s) => vec![s.name],
                     }
@@ -463,11 +582,16 @@ fn frame(c: &Ctx, r: &mut Ready, dims: usize) {
 fn describe(r: &Ready) -> Value {
     let vars: Vec<String> = match &r.source {
         Source::Ode(o) => o.vars.iter().map(|v| v.to_string()).collect(),
+        Source::Pde(p) => p.vars.iter().map(|v| v.to_string()).collect(),
         Source::Map(m) => vec![m.var.to_string()],
         Source::Terms(s) => vec![s.name.to_string()],
     };
     json!({
-        "kind": if r.source.is_map() { "map" } else { "ode" },
+        "kind": match r.source {
+            Source::Ode(_) => "ode",
+            Source::Pde(_) => "pde",
+            _ => "map",
+        },
         "variables": vars,
         "states": r.source.states(),
     })
@@ -882,4 +1006,333 @@ fn bifurcation(c: &Ctx, a: BifurcationArgs) -> Res {
     shown(&mut v, &r, a.which.show);
     let detail = format!("{} · {name}", r.source.key());
     Ok(Out::new(v, detail))
+}
+
+/// `k` posiciones repartidas entre `n`, con la primera y la última.
+fn spread(n: usize, k: usize) -> impl Iterator<Item = usize> {
+    let k = k.min(n);
+    (0..k).map(move |i| i * (n - 1) / k.saturating_sub(1).max(1))
+}
+
+fn exponents(c: &Ctx, a: LyapunovArgs) -> Res {
+    let max = a.max_points.unwrap_or(50);
+    if !(2..=500).contains(&max) {
+        return Err("max_points must be between 2 and 500.".into());
+    }
+    let base = c.hub.session.lock().doc().clone();
+    let mut r = prepare(&base, &a.which)?;
+    if matches!(r.source, Source::Terms(_)) {
+        return Err(fail(mathaxis_core::strings::S::WhyTerms.into()));
+    }
+    if let Some(m) = a.method {
+        r.sim.method = m.into();
+    }
+    let ctl = control(c, a.which.timeout_ms);
+    let mut detail = r.source.key();
+    let mut v;
+    if let Some(name) = &a.parameter {
+        let name = canonical(name);
+        if r.session.doc().param(&name).is_none() {
+            return Err(format!("\"{name}\" is not a parameter of the system."));
+        }
+        let (Some(from), Some(to)) = (a.from, a.to) else {
+            return Err("A sweep needs from and to.".into());
+        };
+        let map = r.source.is_map();
+        let y = &mut r.sim.study;
+        y.param.clone_from(&name);
+        (y.from, y.to) = (from, to);
+        y.count = a.count.unwrap_or(if map { 600 } else { 200 });
+        if y.count > MAX_SWEEP {
+            return Err(format!("count must be at most {MAX_SWEEP}."));
+        }
+        r.sim.view = SimView::Lyapunov;
+        let out = solve(&r, &ctl)?.lyapunov;
+        // Tramos seguidos del parámetro en los que hay caos.
+        let wide = if map { 5e-3 } else { 1e-2 };
+        let chaos = out.iter().filter(|p| p.1.is_some_and(|l| l > wide)).count();
+        v = json!({
+            "system": describe(&r),
+            "parameter": name,
+            "columns": [name, "largest_exponent"],
+            "rows": spread(out.len(), max).map(|i| json!([out[i].0, out[i].1])).collect::<Vec<_>>(),
+            "positive_fraction": chaos as f64 / out.len().max(1) as f64,
+        });
+        detail += &format!(" · {name}");
+    } else {
+        if a.from.is_some() || a.to.is_some() || a.count.is_some() {
+            return Err("from, to and count need a parameter.".into());
+        }
+        r.sim.check().map_err(fail)?;
+        let doc = r.session.doc().clone();
+        let value = known(&doc, &Model::build(&doc), &ctl);
+        let e = system::exponents(&r.source, &r.sim, &value, Effort::FULL, &ctl).map_err(fail)?;
+        v = json!({
+            "system": describe(&r),
+            "exponents": e.values,
+            "standard_errors": e.errors,
+            "averaged_time": e.time,
+            "motion": match e.motion() {
+                Motion::Chaos => "chaotic",
+                Motion::Neutral => "periodic_or_quasiperiodic",
+                Motion::Settles => "converges",
+            },
+            "kaplan_yorke_dimension": e.dimension(),
+        });
+    }
+    if a.which.show {
+        r.session
+            .execute(Command::SetSimulation(Box::new(r.sim.clone())), "")
+            .map_err(fail)?;
+        let dims = if a.parameter.is_some() {
+            2
+        } else {
+            r.source.states().len()
+        };
+        frame(c, &mut r, dims);
+        publish(c, &base, &mut r, "lyapunov")?;
+    }
+    shown(&mut v, &r, a.which.show);
+    Ok(Out::new(v, detail))
+}
+
+fn basins(c: &Ctx, a: BasinsArgs) -> Res {
+    let fine = |r: &[f64; 2]| r[0].is_finite() && r[1].is_finite() && r[0] < r[1];
+    if !fine(&a.x) || !fine(&a.y) {
+        return Err("x and y must be [min, max] with min < max.".into());
+    }
+    let base = c.hub.session.lock().doc().clone();
+    let mut r = prepare(&base, &a.which)?;
+    let Source::Ode(sys) = r.source.clone() else {
+        return Err("basins needs a differential system, not a map.".into());
+    };
+    let axes = match &a.axes {
+        Some([x, y]) => [state(&r, x)?, state(&r, y)?],
+        None => [0, 1],
+    };
+    if axes[0] == axes[1] {
+        return Err("axes must be two different states.".into());
+    }
+    r.sim.view = SimView::Basins;
+    r.sim.axes = axes.to_vec();
+    r.sim.check().map_err(fail)?;
+    let ctl = control(c, a.which.timeout_ms);
+    let doc = r.session.doc().clone();
+    let value = known(&doc, &Model::build(&doc), &ctl);
+    let b = Basins::find(&sys, &value, &r.sim, axes, [a.x, a.y], &ctl).map_err(fail)?;
+    if ctl.is_cancelled() {
+        return Err(calc::stopped());
+    }
+    let list: Vec<Value> = b
+        .attractors
+        .iter()
+        .map(|a| {
+            json!({
+                "type": match a.shape {
+                    Shape::Point => "fixed_point",
+                    Shape::Cycle => "cycle",
+                    Shape::Strange => "strange_or_quasiperiodic",
+                },
+                "at": a.points[0][..b.n],
+                "share": a.share,
+            })
+        })
+        .collect();
+    let detail = format!("{} · {}", r.source.key(), list.len());
+    let mut v = json!({
+        "system": describe(&r),
+        "attractors": list,
+        "escaping_share": b.escaping,
+        "undecided_share": b.unsettled,
+    });
+    if b.attractors.is_empty() {
+        v["notes"] = json!(["No attractor was found from this region."]);
+    }
+    if a.which.show {
+        r.session
+            .execute(Command::SetSimulation(Box::new(r.sim.clone())), "")
+            .map_err(fail)?;
+        r.session.transient(|d| {
+            d.view.mode = ViewMode::D2;
+            let mid = |r: [f64; 2]| (r[0] + r[1]) / 2.0;
+            d.view.plane.center = [mid(a.x), mid(a.y)];
+            d.view.plane.stretch = 1.0;
+            d.view.plane.width = (a.x[1] - a.x[0]).max(1.6 * (a.y[1] - a.y[0]));
+        });
+        publish(c, &base, &mut r, "basins")?;
+    }
+    shown(&mut v, &r, a.which.show);
+    Ok(Out::new(v, detail))
+}
+
+fn pde(c: &Ctx, a: PdeArgs) -> Res {
+    let max = a.max_points.unwrap_or(21);
+    if !(2..=500).contains(&max) {
+        return Err("max_points must be between 2 and 500.".into());
+    }
+    if a.at.len() > 1000 {
+        return Err("At most 1000 points.".into());
+    }
+    let base = c.hub.session.lock().doc().clone();
+    let mut r = prepare(&base, &a.which)?;
+    let Source::Pde(sys) = r.source.clone() else {
+        return Err(
+            "solve_pde needs a partial differential equation, such as pde: u_t = u_xx.".into(),
+        );
+    };
+    let shown_var = match &a.variable {
+        Some(v) => state(&r, v)?,
+        None => 0,
+    };
+    let q = &mut r.sim.pde;
+    q.shown = shown_var;
+    if let Some(n) = a.nodes {
+        if !PDE_NODES[sys.dims - 1].contains(&n) {
+            let k = &PDE_NODES[sys.dims - 1];
+            return Err(format!(
+                "nodes must be between {} and {}.",
+                k.start(),
+                k.end()
+            ));
+        }
+        q.nodes = n;
+    }
+    if let Some(h) = a.step {
+        q.step = h;
+    }
+    if let Some(e) = a.edges {
+        q.edges = match e {
+            EdgeArg::Insulated => EdgeRule::Insulated,
+            EdgeArg::Zero => EdgeRule::Zero,
+            EdgeArg::Periodic => EdgeRule::Periodic,
+        };
+    }
+    q.look = match a.drawing {
+        PdeDrawing::Map => PdeLook::Map,
+        _ => PdeLook::Profile,
+    };
+    r.sim.check().map_err(fail)?;
+    if sys.dims == 2 && a.at.iter().any(|p| p.y.is_none()) {
+        return Err("Each point needs x and y.".into());
+    }
+    let ctl = control(c, a.which.timeout_ms);
+    let doc = r.session.doc().clone();
+    let value = known(&doc, &Model::build(&doc), &ctl);
+    let stops: Vec<f64> = a.at.iter().filter_map(|p| p.t).collect();
+    let s = fields::solve(&sys, &r.sim, &stops, &value, &ctl).map_err(fail)?;
+    let h = &s.health;
+    if matches!(h.end, End::Cancelled(_)) {
+        return Err(calc::stopped());
+    }
+    let last = s.times.last().copied().unwrap_or(0.0);
+    let mut points = Vec::new();
+    for p in &a.at {
+        let t = p.t.unwrap_or(last);
+        let at = [p.x, p.y.unwrap_or(0.0)];
+        if !s.steady() && !(s.times[0]..=last).contains(&t) {
+            return Err(format!(
+                "The solution goes from t = {} to t = {last}.",
+                s.times[0]
+            ));
+        }
+        let mut o = json!({ "x": p.x });
+        if sys.dims == 2 {
+            o["y"] = json!(at[1]);
+        }
+        if !s.steady() {
+            o["t"] = json!(t);
+        }
+        for (v, name) in s.vars.iter().enumerate() {
+            let x = s
+                .value(v, at, t)
+                .ok_or_else(|| format!("({}, {}) is outside the domain.", at[0], at[1]))?;
+            o[name] = json!(x);
+        }
+        points.push(o);
+    }
+    let mut notes: Vec<String> = Vec::new();
+    if h.assumed > 0 {
+        notes.push(format!(
+            "{} edge conditions were not given and follow the option edges ({}); with pure \
+             advection the solution leaves freely.",
+            h.assumed,
+            match r.sim.pde.edges {
+                EdgeRule::Insulated => "insulated",
+                EdgeRule::Zero => "zero",
+                EdgeRule::Periodic => "periodic",
+            }
+        ));
+    }
+    if !sys.assumed.is_empty() {
+        notes.push(format!(
+            "Ranges not given were taken as 0..1: {}.",
+            sys.assumed.join(", ")
+        ));
+    }
+    if h.unstable {
+        notes.push(format!(
+            "The step is above the stability limit ({:.3e}): the solution is not reliable.",
+            h.stable_step
+        ));
+    }
+    let mut v = json!({
+        "system": describe(&r),
+        "dimensions": s.dims,
+        "nodes": s.nodes[..s.dims],
+        "domain": (0..s.dims).map(|k| json!([s.lo[k], s.hi[k]])).collect::<Vec<_>>(),
+        "scheme": match h.scheme {
+            Scheme::Chebyshev => "runge_kutta_chebyshev",
+            Scheme::Explicit => "explicit_runge_kutta_5",
+            Scheme::Fixed => "classic_runge_kutta_fixed_step",
+            Scheme::Newton => "newton_equilibrium",
+        },
+        "steps": h.steps,
+        "stable": !h.unstable,
+        "error_estimate": h.error,
+        "range": s.vars.iter().zip(&s.range).map(|(n, r)| (n.clone(), json!(r)))
+            .collect::<serde_json::Map<_, _>>(),
+        "notes": notes,
+    });
+    if !points.is_empty() {
+        v["values"] = json!(points);
+    }
+    if !s.steady() {
+        v["times"] = json!([s.times[0], last]);
+        v["largest_stable_explicit_step"] = json!(h.stable_step);
+        v["stop"] = json!(match h.end {
+            End::Done => "completed",
+            End::BlewUp(_) => "blew_up",
+            End::Exhausted(_) => "too_many_steps",
+            End::Cancelled(_) => "cancelled",
+        });
+        if let End::BlewUp(t) | End::Exhausted(t) = h.end {
+            v["stopped_at"] = json!(t);
+        }
+    }
+    if s.dims == 1 {
+        let mut cols = vec!["x".to_owned()];
+        cols.extend(s.vars.iter().cloned());
+        let k = s.times.len() - 1;
+        let w = (s.hi[0] - s.lo[0]) / (s.nodes[0] - 1) as f64;
+        let row = |i: usize| {
+            let mut o = vec![s.lo[0] + w * i as f64];
+            o.extend((0..s.vars.len()).map(|v| f64::from(s.frame(k, v)[i])));
+            o
+        };
+        v["columns"] = json!(cols);
+        v["final_profile"] = json!(spread(s.nodes[0], max).map(row).collect::<Vec<_>>());
+    }
+    if a.which.show {
+        r.session
+            .execute(Command::SetSimulation(Box::new(r.sim.clone())), "")
+            .map_err(fail)?;
+        let dims = match a.drawing {
+            PdeDrawing::Surface => 3,
+            _ => 2,
+        };
+        frame(c, &mut r, dims);
+        publish(c, &base, &mut r, "solve_pde")?;
+    }
+    shown(&mut v, &r, a.which.show);
+    Ok(Out::new(v, r.source.key()))
 }

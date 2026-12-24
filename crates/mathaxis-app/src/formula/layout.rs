@@ -221,9 +221,7 @@ impl Builder {
             let class = class_of(s, i, &words);
             let class = match (class, prev) {
                 // Un signo al principio o tras otro es unario.
-                (Class::Bin, None | Some(Class::Bin | Class::Rel | Class::Punct | Class::Open)) => {
-                    Class::Ord
-                }
+                (Class::Bin, None | Some(Class::Bin | Class::Rel | Class::Punct)) => Class::Ord,
                 (c, _) => c,
             };
             let gap = match (prev, class) {
@@ -233,7 +231,7 @@ impl Builder {
                 (_, Class::Bin) | (Some(Class::Bin), _) => 0.21,
                 (Some(Class::Punct), _) => 0.18,
                 (Some(Class::Tail), Class::Ord | Class::Word) => 0.15,
-                (Some(Class::Ord), Class::Word) => 0.14,
+                (Some(Class::Ord | Class::Open), Class::Word) => 0.14,
                 _ => 0.0,
             } * size;
             let is_script = matches!(n, Node::Sup(_) | Node::Sub(_));
@@ -470,7 +468,7 @@ fn upright(s: &Seq, complex: bool) -> Vec<Part> {
         }
         for (a, b) in split_words(&run) {
             let w: String = run[a..b].iter().collect();
-            let head = matches!(w.as_str(), "map" | "complex" | "for");
+            let head = matches!(w.as_str(), "map" | "complex" | "pde" | "for");
             if b - a > 1 && (is_function(&w) || head) {
                 mark(a, b);
             }

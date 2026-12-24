@@ -664,7 +664,11 @@ impl App {
                 r.kind.dim().is_some()
                     || matches!(
                         r.kind,
-                        Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_) | Kind::Error
+                        Kind::Ode(_)
+                            | Kind::Pde(_)
+                            | Kind::Map { .. }
+                            | Kind::Sequence(_)
+                            | Kind::Error
                     )
             })
     }

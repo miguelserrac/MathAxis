@@ -2,14 +2,22 @@
 //! la ventana, la exportación de imágenes y las capturas sin ventana.
 
 use crate::{
-    engine::Engine,
+    engine::{field::Reading, Engine},
     plane::{self, Map},
     theme::{self, Tokens},
 };
 use egui::{
     pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2,
 };
-use mathaxis_core::document::{Document, ViewMode};
+use mathaxis_core::{
+    document::{Document, ViewMode},
+    model::FractalSet,
+    strings::{Lang, Msg, S},
+};
+use mathaxis_numeric::{
+    basins::{Fate, Shape},
+    fractal::End,
+};
 use mathaxis_render::{
     field::{domain_color, encode},
     Eye, Field, Fields, Quality, Renderer,
@@ -145,7 +153,11 @@ pub fn paint_plane(
     let ctx = p.ctx().clone();
     let images = e.fields(doc, &m, f64::from(p.pixels_per_point()));
     let colored = !images.is_empty();
-    for f in images {
+    // La rueda explica los argumentos: solo hace falta con funciones complejas.
+    let hues = images
+        .iter()
+        .any(|(i, _)| matches!(e.model.rows[*i].kind, mathaxis_core::Kind::Complex(_)));
+    for (_, f) in images {
         let show = Show {
             field: f,
             frame: ctx.cumulative_pass_nr(),
@@ -185,11 +197,13 @@ pub fn paint_plane(
         let r = &doc.expressions[i];
         plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
     }
-    if colored {
+    if hues {
         let raise = if reserve == Vec2::ZERO { 0.0 } else { 36.0 };
         wheel(&p, rect, raise, t);
     }
     legend(&p, rect, doc, e, t, reserve, &drawn);
+    let raise = if reserve == Vec2::ZERO { 0.0 } else { 36.0 };
+    scales(&p, rect, doc, e, t, raise, false);
     for q in doc.view.pins.iter().filter(|q| q.flat) {
         pin(
             &p,
@@ -224,6 +238,130 @@ pub fn complex_text(z: [f64; 2], w: [f64; 2]) -> String {
         short(w[0].hypot(w[1])),
         short(w[1].atan2(w[0]))
     )
+}
+
+/// Lo que dice una imagen del plano en un punto.
+pub fn reading(at: [f64; 2], r: &Reading, lang: Lang) -> String {
+    let count = |k: f64| mathaxis_core::num::fmt_sig(k.max(0.0), 4);
+    let of = |s: S, v: &[String]| Msg::with(s, v.to_vec()).text(lang);
+    match r {
+        Reading::Complex(w) => complex_text(at, *w),
+        Reading::Values(list, t) => {
+            let mut s = pair(at[0], at[1]);
+            for (n, v) in list {
+                s += &format!("   {n} ≈ {}", short(*v));
+            }
+            if let Some(t) = t {
+                s += &format!("   𝑡 = {}", short(*t));
+            }
+            s
+        }
+        Reading::Orbit(_, end, root, n) => {
+            let what = match (end, root) {
+                (End::Inside, _) if matches!(r, Reading::Orbit(FractalSet::Newton, ..)) => {
+                    of(S::OrbitLost, &[n.to_string()])
+                }
+                (End::Inside, _) => of(S::OrbitInside, &[n.to_string()]),
+                (End::Escaped(k), _) => of(S::OrbitEscapes, &[count(*k)]),
+                (End::Root(_, k), Some(z)) => of(S::OrbitRoot, &[complex(*z), count(*k)]),
+                (End::Root(..), None) => of(S::OrbitLost, &[n.to_string()]),
+                (End::Undefined, _) => S::OrbitUndefined.text(lang).into(),
+            };
+            format!("{}   {what}", complex(at))
+        }
+        Reading::Fate(f, who) => {
+            let what = match (f, who) {
+                (Fate::Reaches(_, t), Some((shape, k))) => {
+                    let name = attractor(*shape).text(lang).to_lowercase();
+                    of(S::FateReaches, &[(k + 1).to_string(), name, count(*t)])
+                }
+                (Fate::Escapes, _) => S::FateEscapes.text(lang).into(),
+                (Fate::Unsettled(t), _) => of(S::FateUnsettled, &[count(*t)]),
+                (Fate::Reaches(..), None) => String::new(),
+            };
+            format!("{}   {what}", pair(at[0], at[1]))
+        }
+    }
+}
+
+/// Nombre de un tipo de atractor.
+pub fn attractor(s: Shape) -> S {
+    match s {
+        Shape::Point => S::AttractorPoint,
+        Shape::Cycle => S::AttractorCycle,
+        Shape::Strange => S::AttractorStrange,
+    }
+}
+
+/// Barras con la escala de colores de cada imagen o superficie, abajo a la
+/// izquierda.
+fn scales(
+    p: &Painter,
+    rect: Rect,
+    doc: &Document,
+    e: &mut Engine,
+    t: &Tokens,
+    raise: f32,
+    solid: bool,
+) {
+    if rect.width() < 260.0 || rect.height() < 220.0 {
+        return;
+    }
+    let (w, h, pad) = (150.0, 10.0, 9.0);
+    let mut low = rect.bottom() - 12.0 - raise;
+    for s in e.scales(doc, solid).iter().take(3) {
+        let font = FontId::new(13.0, theme::math());
+        let name = p.layout_no_wrap(s.name.clone(), font, t.text);
+        let side = name.size().x + 8.0;
+        let size = vec2(w + side + 2.0 * pad, 40.0);
+        let b = Rect::from_min_size(pos2(rect.left() + 12.0, low - size.y), size);
+        low = b.top() - 6.0;
+        let line = Stroke::new(1.0, t.border);
+        p.rect(b, theme::RADIUS, t.panel, line, StrokeKind::Inside);
+        let at = pos2(
+            b.left() + pad,
+            b.top() + pad + h / 2.0 - name.size().y / 2.0,
+        );
+        p.galley(at, name, t.text);
+        let left = b.left() + pad + side;
+        let top = b.top() + pad;
+        let mut m = egui::Mesh::default();
+        let n = 48;
+        for k in 0..=n {
+            let u = k as f32 / n as f32;
+            let [r, g, b] = s.map.rgb(f64::from(u));
+            let c = Color32::from_rgb(r, g, b);
+            m.colored_vertex(pos2(left + u * w, top), c);
+            m.colored_vertex(pos2(left + u * w, top + h), c);
+            if k > 0 {
+                let i = 2 * k as u32;
+                m.add_triangle(i - 2, i - 1, i);
+                m.add_triangle(i - 1, i, i + 1);
+            }
+        }
+        p.add(egui::Shape::mesh(m));
+        // Un cero con ruido de cálculo se escribe como cero.
+        let size = s.range[1] - s.range[0];
+        let clean = |x: f64| if x.abs() < 1e-6 * size { 0.0 } else { x };
+        for (u, v, a) in [
+            (0.0, clean(s.range[0]), Align2::LEFT_TOP),
+            (
+                0.5,
+                clean((s.range[0] + s.range[1]) / 2.0),
+                Align2::CENTER_TOP,
+            ),
+            (1.0, clean(s.range[1]), Align2::RIGHT_TOP),
+        ] {
+            let text = mathaxis_core::num::fmt_sig(v, 3);
+            p.text(
+                pos2(left + u * w, top + h + 3.0),
+                a,
+                text,
+                theme::mono(10.0),
+                t.text2,
+            );
+        }
+    }
 }
 
 /// Rueda de color: qué argumento tiene cada tono.
@@ -364,6 +502,7 @@ pub fn paint_space(
         compass(&p, rect, &s.eye, raise, t);
     }
     legend(&p, rect, doc, e, t, Vec2::ZERO, &[]);
+    scales(&p, rect, doc, e, t, raise.max(36.0), true);
     for q in doc.view.pins.iter().filter(|q| !q.flat) {
         if let Some(a) = at(q.at) {
             pin(&p, a, &coords_text(q.at, doc.view.coords), t);

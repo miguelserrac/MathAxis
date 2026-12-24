@@ -253,15 +253,21 @@ fn dynamics_views() {
         w.exec(Cmd::New);
         w.exec(Cmd::Preset(p.id));
         w.shot(&format!("sistema-{}", p.id));
-        let solid = ["lorenz", "rossler"].contains(&p.id);
+        let solid = ["lorenz", "rossler", "membrane"].contains(&p.id);
         let mode = w.app().doc.view.mode;
         assert_eq!(mode == ViewMode::D3, solid, "{}: {mode:?}", p.id);
         w.app().viewer.fit = true;
         w.settle();
         let a = w.app();
         let (_, s) = a.system().expect(p.id);
-        let r = a.engine.solution(&s.key()).expect(p.id);
-        assert!(r.is_ok(), "{}: {:?}", p.id, r.as_ref().as_ref().err());
+        let e = if s.is_pde() {
+            let r = a.engine.last_pde(&s.key()).expect(p.id);
+            r.as_ref().as_ref().err()
+        } else {
+            let r = a.engine.solution(&s.key()).expect(p.id);
+            r.as_ref().as_ref().err()
+        };
+        assert!(e.is_none(), "{}: {e:?}", p.id);
         w.shot(&format!("encuadre-{}", p.id));
     }
     w.app().hub.session.lock().mark_saved();

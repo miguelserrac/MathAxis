@@ -104,7 +104,7 @@ fn collect(sweep: &Sweep, ctl: &Control, one: impl Fn(f64) -> Option<Vec<f64>> +
 }
 
 /// Sustituye el valor de un parámetro del programa.
-fn with_param<'a>(b: &Bound<'a>, name: &str, x: f64) -> Bound<'a> {
+pub(crate) fn with_param<'a>(b: &Bound<'a>, name: &str, x: f64) -> Bound<'a> {
     let mut b = b.clone();
     if let Some(k) = b.prog.params.iter().position(|p| **p == *name) {
         b.params[k] = x;

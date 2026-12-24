@@ -256,6 +256,10 @@ pub fn row_table(
 /// Órbita, trayectorias, barrido o diagrama de un sistema.
 pub fn system_table(app: &App, src: &Source) -> Option<Table> {
     let key = src.key();
+    if src.is_pde() {
+        let s = app.engine.last_pde(&key)?.as_ref().as_ref().ok()?;
+        return Some(s.table(&key, app.engine.pde_time(&key)));
+    }
     let sim = app.doc.simulation(&key);
     let r = app.engine.solution(&key)?;
     Some(r.as_ref().as_ref().ok()?.table(&key, &sim))
@@ -326,14 +330,12 @@ impl App {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for (i, row) in doc.expressions.iter().enumerate() {
-                    if let Some(src @ (Source::Ode(_) | Source::Map(_) | Source::Terms(_))) =
-                        self.engine.source(i).filter(|_| {
-                            matches!(
-                                self.engine.model.rows[i].kind,
-                                Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_)
-                            ) && self.engine.leaders(&doc).contains(&i)
-                        })
-                    {
+                    if let Some(src) = self.engine.source(i).filter(|_| {
+                        matches!(
+                            self.engine.model.rows[i].kind,
+                            Kind::Ode(_) | Kind::Pde(_) | Kind::Map { .. } | Kind::Sequence(_)
+                        ) && self.engine.leaders(&doc).contains(&i)
+                    }) {
                         any |= self.system_summary(ui, i, &src);
                         continue;
                     }
@@ -395,20 +397,35 @@ impl App {
     fn system_summary(&mut self, ui: &mut Ui, i: usize, src: &Source) -> bool {
         let t = Tokens::of(ui);
         let key = src.key();
-        let Some(Ok(r)) = self.engine.solution(&key).map(|r| &**r) else {
-            return false;
-        };
         let mut lines: Vec<String> = Vec::new();
-        for (k, x) in r.tracks.iter().enumerate() {
+        if src.is_pde() {
+            let Some(Ok(s)) = self.engine.last_pde(&key).map(|r| &**r) else {
+                return false;
+            };
+            let n = s.nodes[..s.dims].iter().map(|n| n.to_string());
+            let n = n.collect::<Vec<_>>().join(" × ");
+            let last = s.times.last().map_or("—".into(), |t| fmt_sig(*t, 5));
+            for (v, r) in s.vars.iter().zip(&s.range) {
+                let k = [&n, &last, &fmt_sig(r[0], 6), &fmt_sig(r[1], 6)];
+                lines.push(format!("{v}: {}", self.tf(S::PdeSummary, &k.map(|x| &**x))));
+            }
+        }
+        let run = match self.engine.solution(&key).map(|r| &**r) {
+            Some(Ok(r)) => Some(r),
+            _ if src.is_pde() => None,
+            _ => return false,
+        };
+        let tracks = run.map_or(&[][..], |r| &r.tracks);
+        for (k, x) in tracks.iter().enumerate() {
             let last = x.t.last().copied().unwrap_or(0.0);
             let end = if x.is_empty() {
                 Vec::new()
             } else {
                 x.state(x.len() - 1).to_vec()
             };
-            let end = r
-                .states
+            let end = run
                 .iter()
+                .flat_map(|r| &r.states)
                 .zip(end)
                 .map(|(n, v)| format!("{n} = {}", fmt_sig(v, 7)))
                 .collect::<Vec<_>>()
@@ -424,7 +441,7 @@ impl App {
                 ],
             ));
         }
-        if !r.orbit.is_empty() {
+        if let Some(r) = run.filter(|r| !r.orbit.is_empty()) {
             let last = r.orbit.last().copied().unwrap_or(f64::NAN);
             lines.push(self.tf(
                 S::OrbitSummary,
@@ -434,7 +451,7 @@ impl App {
                 ],
             ));
         }
-        if let Some(d) = &r.diagram {
+        if let Some(d) = run.and_then(|r| r.diagram.as_ref()) {
             lines.push(self.tf(S::DiagramSummary, &[&d.points.len().to_string()]));
         }
         ui.horizontal(|ui| {
@@ -518,6 +535,9 @@ impl App {
                 .num(self.table.from)
                 .num(self.table.to);
             if let Some((_, s)) = self.system() {
+                let own = self.engine.last_pde(&s.key());
+                k.add(own.map(|r| Arc::as_ptr(r) as usize));
+                k.num(self.engine.pde_time(&s.key()));
                 k.add(
                     self.engine
                         .solution(&s.key())

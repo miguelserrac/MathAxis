@@ -3,12 +3,14 @@
 mod construct;
 mod data;
 mod list;
+mod pde;
 mod plane;
 mod sequence;
 mod study;
 
 pub use data::{columnar, length, Series, TableModel};
 use list::is_list;
+pub use pde::{Edge, PdeSystem, DERIVATIVES, PDE};
 pub use sequence::Sequence;
 pub use study::{bend, hessian, side, Mode, Patch, Study};
 
@@ -186,6 +188,9 @@ pub enum Kind {
     /// Ecuación o condición inicial del sistema indicado.
     Ode(usize),
     Init(usize),
+    /// Ecuación o condición del sistema de EDP indicado.
+    Pde(usize),
+    PdeCond(usize),
     Map {
         var: Sym,
         rhs: Expr,
@@ -196,6 +201,8 @@ pub enum Kind {
     },
     /// Función de `z`: se dibuja con el color de su argumento.
     Complex(Box<Expr>),
+    /// Conjunto que se dibuja repitiendo una función de `z`.
+    Fractal(Box<Fractal>),
     /// Sucesión cuyos términos dependen de varios anteriores o de su lugar.
     Sequence(Box<Sequence>),
     /// Valor inicial del mapa de la fila indicada.
@@ -253,10 +260,31 @@ impl OdeSystem {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FractalSet {
+    /// Valores de `c` cuya órbita desde 0 no se escapa.
+    Mandelbrot,
+    /// Puntos de partida cuya órbita no se escapa.
+    Julia,
+    /// Raíz a la que llega el método de Newton desde cada punto.
+    Newton,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fractal {
+    pub set: FractalSet,
+    /// Función escrita, de `z` y, en Mandelbrot, de `c`.
+    pub f: Expr,
+    /// Función que se repite.
+    pub step: Expr,
+    pub count: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub rows: Vec<RowModel>,
     pub systems: Vec<OdeSystem>,
+    pub pdes: Vec<PdeSystem>,
     pub ctx: ParseCtx,
     /// Alguna fila tiene muestras que dependen de la semilla del proyecto.
     pub sampled: bool,
@@ -1034,7 +1062,9 @@ impl Classifier<'_> {
                 })
             }
             // Los sistemas se construyen aparte.
-            RowAst::Ode(..) | RowAst::Init(..) => Ok(Kind::Empty),
+            RowAst::Ode(..) | RowAst::Init(..) | RowAst::Pde(..) | RowAst::PdeCond(..) => {
+                Ok(Kind::Empty)
+            }
             RowAst::Complex(r) => self.complex(r),
         }
     }
@@ -1752,6 +1782,8 @@ impl Kind {
             | Kind::Param(..)
             | Kind::Ode(_)
             | Kind::Init(_)
+            | Kind::Pde(_)
+            | Kind::PdeCond(_)
             | Kind::Start(_)
             | Kind::Func => {}
             Kind::Value(e) => f(e),
@@ -1779,6 +1811,7 @@ impl Kind {
             }
             Kind::Region(c) => conds(c, f),
             Kind::Complex(e) => f(e),
+            Kind::Fractal(x) => f(&x.f),
             Kind::Point(v) | Kind::Field(v) => v.iter().for_each(f),
             Kind::Vector { origin, dir } => origin.iter().chain(dir).for_each(f),
             Kind::Plane { point, normal } => point.iter().chain(normal).for_each(f),
@@ -1817,6 +1850,7 @@ impl Kind {
             }
             Kind::Region(_) => vec!["x", "y"],
             Kind::Complex(_) => vec!["x", "y", "z", crate::complex::UNIT],
+            Kind::Fractal(_) => vec!["x", "y", "z", "c", crate::complex::UNIT],
             Kind::Field(v) => ["x", "y", "z"][..v.len()].to_vec(),
             Kind::Map { var, .. } => vec![&**var],
             Kind::Sequence(s) => s.back.iter().chain([&s.letter]).map(|v| &**v).collect(),
@@ -1835,7 +1869,11 @@ impl Kind {
     pub fn dim(&self) -> Option<usize> {
         match self {
             Kind::Curve(Curve::Param { pos, .. }) => Some(pos.len()),
-            Kind::Curve(_) | Kind::Region(_) | Kind::Sequence(_) | Kind::Complex(_) => Some(2),
+            Kind::Curve(_)
+            | Kind::Region(_)
+            | Kind::Sequence(_)
+            | Kind::Complex(_)
+            | Kind::Fractal(_) => Some(2),
             Kind::Surface(_) | Kind::Plane { .. } => Some(3),
             Kind::Implicit { dim, .. } => Some(*dim),
             Kind::Geo(g) => Some(g.dim()),
@@ -2226,7 +2264,17 @@ impl Model {
             }
             rows.push(m);
         }
-        let (systems, errors) = build_systems(&mut c.r, &parsed);
+        let (systems, mut errors) = build_systems(&mut c.r, &parsed);
+        let (pdes, conds, wrong) = pde::build(&mut c.r, &model.ctx.unknowns, &parsed);
+        errors.extend(wrong);
+        for (k, s) in pdes.iter().enumerate() {
+            for &i in &s.rows {
+                rows[i].kind = Kind::Pde(k);
+            }
+        }
+        for (i, (k, _)) in &conds {
+            rows[*i].kind = Kind::PdeCond(*k);
+        }
         for (k, s) in systems.iter().enumerate() {
             for &i in &s.rows {
                 rows[i].kind = Kind::Ode(k);
@@ -2298,6 +2346,19 @@ impl Model {
                     t.collect_vars(&mut free);
                 }
             }
+            if let Kind::Pde(k) = m.kind {
+                let s = &pdes[k];
+                own.extend(s.own());
+                let at = s.rows.iter().position(|r| *r == i);
+                let ends = s.space.iter().flatten().chain(&s.time);
+                at.iter()
+                    .map(|j| &s.rhs[*j])
+                    .chain(ends)
+                    .for_each(|e| e.collect_vars(&mut free));
+            }
+            if let Some((_, own)) = conds.get(&i) {
+                free.extend(own.iter().cloned());
+            }
             for v in free {
                 if own.contains(&v) {
                     continue;
@@ -2306,7 +2367,12 @@ impl Model {
                     // En un sistema no hay dónde repartir los elementos.
                     if matches!(
                         m.kind,
-                        Kind::Ode(_) | Kind::Init(_) | Kind::Map { .. } | Kind::Sequence(_)
+                        Kind::Ode(_)
+                            | Kind::Init(_)
+                            | Kind::Pde(_)
+                            | Kind::PdeCond(_)
+                            | Kind::Map { .. }
+                            | Kind::Sequence(_)
                     ) {
                         m.error = Some(whole(S::ListNotHere.into(), &doc.expressions[i].input));
                     }
@@ -2335,6 +2401,7 @@ impl Model {
         }
         model.rows = rows;
         model.systems = systems;
+        model.pdes = pdes;
         model
     }
 
@@ -2433,7 +2500,7 @@ impl Model {
     fn dim(&self, r: &RowModel) -> Option<usize> {
         match &r.kind {
             Kind::Ode(i) => Some(self.systems.get(*i)?.states.len().clamp(2, 3)),
-            Kind::Map { .. } => Some(2),
+            Kind::Map { .. } | Kind::Pde(_) => Some(2),
             k => k.dim(),
         }
     }

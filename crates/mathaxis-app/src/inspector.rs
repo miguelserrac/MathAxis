@@ -14,15 +14,23 @@ use crate::{
 };
 use egui::{vec2, DragValue, Id, Margin, RichText, ScrollArea, TextEdit, Ui};
 use mathaxis_core::{
+    colormap::Colormap,
     document::{
-        Coords, Crossing, Event, Method, RowType, SectionKind, SimView, Simulation, SpaceMode,
-        Style, ViewMode, MAX_CLIPS, MAX_EVENTS, MAX_KEEP, MAX_SECTION, MAX_SWEEP,
+        Coords, Crossing, EdgeRule, Event, Method, PdeLook, RowType, SectionKind, SimView,
+        Simulation, SpaceMode, Style, ViewMode, MAX_CLIPS, MAX_EVENTS, MAX_KEEP, MAX_SECTION,
+        MAX_SWEEP,
     },
-    model::{Curve, Kind, SurfaceForm},
+    model::{Curve, FractalSet, Kind, PdeSystem, SurfaceForm},
     num::fmt_sig,
+    strings::Lang,
     Calc, S,
 };
-use mathaxis_numeric::{ode::Stop, phase::Stability};
+use mathaxis_numeric::{
+    lyapunov::Motion,
+    ode::Stop,
+    pde::{End, Scheme, Solution},
+    phase::Stability,
+};
 
 /// Integradores con su nombre, del más general al más específico.
 pub const METHODS: [(Method, S); 4] = [
@@ -41,6 +49,10 @@ pub struct Forms {
     pub latex: Vec<String>,
     /// Resultados con el desarrollo desplegado.
     pub steps: std::collections::BTreeSet<String>,
+    /// Sistemas para los que se han pedido los exponentes de Lyapunov.
+    pub exponents: std::collections::BTreeSet<String>,
+    /// Punto e instante en los que se consulta una EDP.
+    pub spot: Option<[f64; 3]>,
 }
 
 impl Default for Forms {
@@ -52,6 +64,8 @@ impl Default for Forms {
             copied: Vec::new(),
             latex: Vec::new(),
             steps: Default::default(),
+            exponents: Default::default(),
+            spot: None,
         }
     }
 }
@@ -80,16 +94,71 @@ pub fn kind_name(k: &Kind) -> S {
         Kind::Field(_) => S::Field,
         Kind::Ode(_) => S::OdeSystem,
         Kind::Init(_) | Kind::Start(_) => S::InitialValue,
+        Kind::Pde(_) => S::PdeObject,
+        Kind::PdeCond(_) => S::PdeCondition,
         Kind::Map { ref var, .. } if var.contains('_') => S::SequenceLabel,
         Kind::Map { .. } => S::MapSystem,
         Kind::Sequence(_) => S::SequenceLabel,
         Kind::Func => S::Function,
         Kind::Table(_) => S::TableObject,
         Kind::Complex(_) => S::ComplexFunction,
+        Kind::Fractal(f) => match f.set {
+            FractalSet::Mandelbrot => S::Mandelbrot,
+            FractalSet::Julia => S::Julia,
+            FractalSet::Newton => S::NewtonFractal,
+        },
         Kind::Each(..) => S::ListObject,
         Kind::Calc(c) if matches!(**c, Calc::Complex { .. }) => S::ComplexNumber,
         Kind::Calc(_) => S::Calculation,
     }
+}
+
+/// Selector de mapa de color con una muestra del elegido.
+pub fn colormap_form(ui: &mut Ui, name: &str, lang: Lang, m: &mut Colormap) {
+    let items = Colormap::ALL.map(|m| (m, m.label().text(lang).to_owned()));
+    field(ui, name, |ui| {
+        let w = ui.available_width();
+        widgets::combo(ui, "colormap", m, &items, w)
+    });
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
+    let mut mesh = egui::Mesh::default();
+    let n = 48;
+    for k in 0..=n {
+        let t = k as f32 / n as f32;
+        let [red, g, b] = m.rgb(f64::from(t));
+        let c = egui::Color32::from_rgb(red, g, b);
+        let x = egui::lerp(r.x_range(), t);
+        mesh.colored_vertex(egui::pos2(x, r.top()), c);
+        mesh.colored_vertex(egui::pos2(x, r.bottom()), c);
+        if k > 0 {
+            let i = 2 * k as u32;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i, i + 1);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Color con el que se dibuja la raíz o el atractor `k`.
+fn tag_color(k: usize) -> egui::Color32 {
+    let [r, g, b] = mathaxis_render::field::encode(mathaxis_render::field::category(k, 0.66));
+    egui::Color32::from_rgb(r, g, b)
+}
+
+/// Subíndice de una cifra.
+fn sub(k: usize) -> String {
+    let digit = |c: char| char::from_u32('₀' as u32 + c.to_digit(10).unwrap_or(0));
+    k.to_string().chars().filter_map(digit).collect()
+}
+
+/// Valor con su error estándar, con las cifras que este permite.
+pub fn with_error(v: f64, d: f64) -> String {
+    if d <= 0.0 || !d.is_finite() {
+        return fmt_sig(v, 5);
+    }
+    let places = (1.0 - d.log10().floor()).clamp(0.0, 10.0) as usize;
+    let v = format!("{v:.places$}").replace('-', "−");
+    format!("{v} ± {}", fmt_sig(d, 2))
 }
 
 pub fn stability_name(s: Stability) -> S {
@@ -264,6 +333,11 @@ impl App {
                     self.system_form(ui, i, &s);
                 }
             }
+            Kind::Pde(_) | Kind::PdeCond(_) => {
+                if let Some(Source::Pde(s)) = self.engine.source(i) {
+                    self.pde_form(ui, &s);
+                }
+            }
             Kind::Calc(_) | Kind::Value(_) | Kind::Geo(_) => {
                 self.full_answer(ui, i);
                 if let Kind::Calc(c) = &m.kind {
@@ -272,6 +346,7 @@ impl App {
                     }
                 }
             }
+            Kind::Fractal(_) => self.fractal_card(ui, i),
             Kind::Point(p) => {
                 let v = &self.engine.values;
                 let at: Vec<f64> = p
@@ -682,6 +757,8 @@ impl App {
             (SimView::Sweep, S::Sweep),
             (SimView::Bifurcation, S::Bifurcation),
             (SimView::Poincare, S::Poincare),
+            (SimView::Basins, S::Basins),
+            (SimView::Lyapunov, S::Lyapunov),
         ];
         let items: Vec<(SimView, String)> = views
             .iter()
@@ -718,12 +795,12 @@ impl App {
             ui.checkbox(&mut s.nullclines, self.t(S::Nullclines));
             ui.checkbox(&mut s.equilibria, self.t(S::Equilibria));
         }
-        if matches!(s.view, SimView::Sweep | SimView::Bifurcation) {
+        if s.view.is_study() {
             self.study_form(ui, i, &mut s, &states, map);
         }
         if s.view == SimView::Poincare {
             self.section_form(ui, &key, &mut s);
-        } else if !map && s.view != SimView::Bifurcation {
+        } else if !map && !matches!(s.view, SimView::Bifurcation | SimView::Lyapunov) {
             self.events_form(ui, &key, &mut s);
         }
         if s != old {
@@ -742,6 +819,12 @@ impl App {
         if matches!(src, Source::Map(_)) {
             self.cycle_card(ui, &key);
         }
+        if s.view == SimView::Basins {
+            self.basins_card(ui, &key);
+        }
+        if !matches!(src, Source::Terms(_)) {
+            self.exponents_card(ui, i, &key, &s);
+        }
     }
 
     /// Motivo por el que una solución se detuvo o puede no ser fiable.
@@ -758,6 +841,21 @@ impl App {
     pub fn run_warnings(&self, key: &str) -> Vec<String> {
         let l = self.lang();
         let mut out = Vec::new();
+        match self.engine.last_pde(key).map(|r| &**r) {
+            Some(Err(e)) => out.push(e.text(l)),
+            Some(Ok(s)) => {
+                let h = &s.health;
+                if h.unstable {
+                    out.push(self.tf(S::PdeUnstable, &[&fmt_sig(h.stable_step, 3)]));
+                }
+                match h.end {
+                    End::BlewUp(t) => out.push(self.tf(S::PdeBlewUp, &[&fmt_sig(t, 4)])),
+                    End::Exhausted(t) => out.push(self.tf(S::PdeExhausted, &[&fmt_sig(t, 4)])),
+                    End::Done | End::Cancelled(_) => {}
+                }
+            }
+            None => {}
+        }
         match self.engine.solution(key).map(|r| &**r) {
             Some(Err(e)) => out.push(e.text(l)),
             Some(Ok(r)) => {
@@ -838,7 +936,11 @@ impl App {
     }
 
     fn axes_form(&mut self, ui: &mut Ui, s: &mut Simulation, states: &[String]) {
-        if states.len() < 2 || matches!(s.view, SimView::Series | SimView::Bifurcation) {
+        let plain = matches!(
+            s.view,
+            SimView::Series | SimView::Bifurcation | SimView::Lyapunov
+        );
+        if states.len() < 2 || plain {
             return;
         }
         let flat = self.doc.view.mode == ViewMode::D2;
@@ -871,8 +973,15 @@ impl App {
         states: &[String],
         map: bool,
     ) {
-        let bif = s.view == SimView::Bifurcation;
-        self.section(ui, if bif { S::Bifurcation } else { S::Sweep });
+        let bif = s.view != SimView::Sweep;
+        self.section(
+            ui,
+            match s.view {
+                SimView::Bifurcation => S::Bifurcation,
+                SimView::Lyapunov => S::Lyapunov,
+                _ => S::Sweep,
+            },
+        );
         let params: Vec<(String, String)> = self
             .engine
             .params_of(i)
@@ -904,7 +1013,7 @@ impl App {
                     .range(2..=if bif { MAX_SWEEP } else { dynamics::MAX_TRACKS }),
             )
         });
-        if !bif {
+        if s.view != SimView::Bifurcation {
             return;
         }
         let names: Vec<(usize, String)> = states
@@ -1144,6 +1253,335 @@ impl App {
         );
     }
 
+    /// Datos de un fractal y, si es de Newton, sus raíces con su color.
+    fn fractal_card(&mut self, ui: &mut Ui, i: usize) {
+        let doc = self.doc.clone();
+        let Some(o) = self.engine.orbits_of(&doc, i) else {
+            return;
+        };
+        let limit = self.t(S::FractalLimit);
+        card(ui, |ui| widgets::kv(ui, limit, &o.count.to_string()));
+        if o.roots.is_empty() {
+            return;
+        }
+        self.section(ui, S::FractalRoots);
+        card(ui, |ui| {
+            for (k, z) in o.roots.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    widgets::swatch(ui, tag_color(k));
+                    ui.label(RichText::new(stage::complex(*z)).font(theme::mono(11.5)));
+                });
+            }
+        });
+        let list = o
+            .roots
+            .iter()
+            .map(|z| format!("z ≈ {}", stage::complex(*z)));
+        self.forms.copied.extend(list);
+    }
+
+    /// Atractores de las cuencas dibujadas, con su color y lo que ocupan.
+    fn basins_card(&mut self, ui: &mut Ui, key: &str) {
+        let t = Tokens::of(ui);
+        self.section(ui, S::Attractors);
+        let Some(b) = self.engine.last_basins(key).cloned() else {
+            return;
+        };
+        let note = |ui: &mut Ui, s: &str| {
+            ui.label(RichText::new(s).size(11.5).color(t.text2));
+        };
+        let b = match &*b {
+            Ok(b) => b,
+            Err(e) => return note(ui, e.text(self.lang()).as_ref()),
+        };
+        let percent = |x: f64| format!("{} %", fmt_sig(100.0 * x, 3));
+        if b.attractors.is_empty() {
+            note(ui, self.t(S::NoAttractors));
+        }
+        for (k, a) in b.attractors.iter().enumerate() {
+            let name = format!("{} · {}", k + 1, self.t(stage::attractor(a.shape)));
+            let at: Vec<String> = a.points[0][..b.n].iter().map(|x| fmt_sig(*x, 5)).collect();
+            let at = format!("({})", at.join(", "));
+            let part = percent(a.share);
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    widgets::swatch(ui, tag_color(a.tag));
+                    ui.label(RichText::new(&name).font(theme::strong(12.0)));
+                });
+                widgets::kv(ui, self.t(S::Point), &at);
+                widgets::kv(ui, self.t(S::BasinShare), &part);
+            });
+            self.forms.copied.push(format!("{name}: {at}; {part}"));
+        }
+        for (l, x) in [
+            (S::BasinEscapes, b.escaping),
+            (S::BasinUnsettled, b.unsettled),
+        ] {
+            if x > 0.0 {
+                widgets::kv(ui, self.t(l), &percent(x));
+            }
+        }
+        ui.label(
+            RichText::new(self.t(S::BasinNote))
+                .size(11.0)
+                .color(t.muted),
+        );
+    }
+
+    /// Ajustes, fiabilidad y valores de una EDP.
+    fn pde_form(&mut self, ui: &mut Ui, s: &PdeSystem) {
+        let key = s.key();
+        let old = self.doc.simulation(&key);
+        let mut sim = old.clone();
+        self.warnings(ui, &key);
+        let q = &mut sim.pde;
+        let steady = s.is_steady();
+        if s.dims == 1 && !steady {
+            let items = [(PdeLook::Profile, S::PdeProfile), (PdeLook::Map, S::PdeMap)]
+                .map(|(v, n)| (v, self.t(n).to_owned()));
+            field(ui, self.t(S::PdeLookLabel), |ui| {
+                let w = ui.available_width();
+                widgets::combo(ui, "pde-look", &mut q.look, &items, w)
+            });
+        }
+        if s.vars.len() > 1 {
+            let names = s.vars.iter().enumerate();
+            let items: Vec<(usize, String)> =
+                names.map(|(k, v)| (k, crate::engine::italic(v))).collect();
+            field(ui, self.t(S::PdeShown), |ui| {
+                let w = ui.available_width();
+                widgets::combo(ui, "pde-shown", &mut q.shown, &items, w)
+            });
+        }
+        self.section(ui, S::PdeMesh);
+        let sizes: &[u32] = match s.dims {
+            1 => &[50, 100, 200, 400, 800, 1600],
+            _ => &[32, 64, 96, 128, 192, 256, 384],
+        };
+        let mut items: Vec<(u32, String)> = vec![(0, self.t(S::MethodAuto).to_owned())];
+        items.extend(sizes.iter().map(|n| (*n, n.to_string())));
+        if !items.iter().any(|x| x.0 == q.nodes) {
+            // Un número elegido por MCP o a mano en el proyecto.
+            items.push((q.nodes, q.nodes.to_string()));
+        }
+        field(ui, self.t(S::PdeNodes), |ui| {
+            let w = ui.available_width();
+            widgets::combo(ui, "pde-nodes", &mut q.nodes, &items, w)
+        });
+        let last = self.engine.last_pde(&key).cloned();
+        let done = last.as_ref().and_then(|r| r.as_ref().as_ref().ok());
+        if !steady {
+            let items = [(false, S::PdeAdaptive), (true, S::PdeFixed)]
+                .map(|(v, n)| (v, self.t(n).to_owned()));
+            let mut fixed = q.step > 0.0;
+            let changed = field(ui, self.t(S::PdeStep), |ui| {
+                let w = ui.available_width();
+                widgets::combo(ui, "pde-step", &mut fixed, &items, w)
+            });
+            if changed {
+                // El mayor que es estable, con algo de margen.
+                let h = done.map_or(1e-3, |r| 0.8 * r.health.stable_step);
+                q.step = if fixed { h.clamp(1e-9, 1e3) } else { 0.0 };
+            }
+            if q.step > 0.0 {
+                field(ui, "", |ui| {
+                    let speed = q.step * 0.01;
+                    ui.add_sized(
+                        vec2(ui.available_width(), 22.0),
+                        DragValue::new(&mut q.step)
+                            .speed(speed)
+                            .range(1e-9..=1e3)
+                            .max_decimals(9),
+                    )
+                });
+            }
+        }
+        let assumed = done.map_or(0, |r| r.health.assumed);
+        if assumed > 0 || q.edges != EdgeRule::Insulated {
+            let items = [
+                (EdgeRule::Insulated, S::PdeInsulated),
+                (EdgeRule::Zero, S::PdeZero),
+                (EdgeRule::Periodic, S::PdePeriodic),
+            ]
+            .map(|(v, n)| (v, self.t(n).to_owned()));
+            field(ui, self.t(S::PdeEdges), |ui| {
+                let w = ui.available_width();
+                widgets::combo(ui, "pde-edges", &mut q.edges, &items, w)
+            });
+        }
+        if sim != old {
+            if sim.pde.look != old.pde.look {
+                self.viewer.fit = true;
+            }
+            self.simulate(&key, |x| *x = sim.clone());
+        }
+        if let Some(r) = done {
+            self.pde_health(ui, s, r);
+            self.pde_spot(ui, &key, r);
+        }
+    }
+
+    fn pde_health(&mut self, ui: &mut Ui, s: &PdeSystem, r: &Solution) {
+        let t = Tokens::of(ui);
+        self.section(ui, S::PdeHealth);
+        let h = &r.health;
+        let scheme = match h.scheme {
+            Scheme::Chebyshev => S::PdeChebyshev,
+            Scheme::Explicit => S::PdeExplicit,
+            Scheme::Fixed => S::PdeFixedStep,
+            Scheme::Newton => S::PdeNewton,
+        };
+        let n: Vec<String> = r.nodes[..r.dims].iter().map(|n| n.to_string()).collect();
+        let steps = match h.rejected {
+            0 => h.steps.to_string(),
+            k => self.tf(S::PdeStepsBoth, &[&h.steps.to_string(), &k.to_string()]),
+        };
+        let mut rows = vec![
+            (S::PdeScheme, self.t(scheme).to_owned()),
+            (S::PdeMeshUsed, n.join(" × ")),
+            (S::PdeStepsUsed, steps),
+        ];
+        if let Some(e) = h.error {
+            rows.push((S::PdeError, format!("≈ {}", fmt_sig(e, 2))));
+        }
+        if !r.steady() && h.stable_step < 1e100 {
+            rows.push((S::PdeStableStep, format!("≤ {}", fmt_sig(h.stable_step, 3))));
+        }
+        card(ui, |ui| {
+            for (k, v) in &rows {
+                widgets::kv(ui, self.t(*k), v);
+            }
+        });
+        for (k, v) in rows {
+            self.forms.copied.push(format!("{}: {v}", self.t(k)));
+        }
+        let mut notes = Vec::new();
+        if !s.assumed.is_empty() {
+            let list: Vec<&str> = s.assumed.iter().map(|v| &**v).collect();
+            notes.push(self.tf(S::PdeAssumedRange, &[&list.join(", ")]));
+        }
+        if h.assumed > 0 {
+            notes.push(self.tf(S::PdeAssumedEdges, &[&h.assumed.to_string()]));
+        }
+        for n in notes {
+            ui.label(RichText::new(n).size(11.0).color(t.muted));
+        }
+    }
+
+    /// Valor de las incógnitas en un punto y un instante.
+    fn pde_spot(&mut self, ui: &mut Ui, key: &str, r: &Solution) {
+        let t = Tokens::of(ui);
+        self.section(ui, S::AtPoint);
+        let end = r.times.last().copied().unwrap_or(0.0);
+        let mid = |k: usize| (r.lo[k] + r.hi[k]) / 2.0;
+        // Mientras se reproduce, el instante es el que se ve.
+        let playing = self.engine.play.get(key).is_some_and(|p| p.playing);
+        let mut at = self.forms.spot.unwrap_or([mid(0), mid(1), end]);
+        if playing {
+            at[2] = self.engine.pde_time(key);
+        }
+        let mut names = vec![("𝑥", 0, [r.lo[0], r.hi[0]])];
+        if r.dims == 2 {
+            names.push(("𝑦", 1, [r.lo[1], r.hi[1]]));
+        }
+        if !r.steady() {
+            names.push(("𝑡", 2, [r.times[0], end]));
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let n = names.len() as f32;
+            let w = (ui.available_width() - 20.0 * n) / n;
+            for (name, k, range) in &names {
+                ui.label(RichText::new(*name).color(t.text2));
+                at[*k] = at[*k].clamp(range[0], range[1]);
+                ui.add_sized(
+                    vec2(w, 22.0),
+                    DragValue::new(&mut at[*k])
+                        .speed((range[1] - range[0]) / 200.0)
+                        .range(range[0]..=range[1])
+                        .max_decimals(6),
+                );
+            }
+        });
+        self.forms.spot = Some(at);
+        let list: Vec<(String, String)> = r
+            .vars
+            .iter()
+            .enumerate()
+            .map(|(k, v)| {
+                let x = r.value(k, [at[0], at[1]], at[2]);
+                // Solo las cifras que el error estimado deja creer.
+                let e = r.health.error.unwrap_or(0.0).max(1e-9 * r.scale(k));
+                let x = x.map_or("—".into(), |x| {
+                    let n = (x.abs() / e).log10() + 2.0;
+                    let n = if n < 0.0 {
+                        0
+                    } else {
+                        n.clamp(1.0, 9.0) as usize
+                    };
+                    format!("≈ {}", if n == 0 { "0".into() } else { fmt_sig(x, n) })
+                });
+                (crate::engine::italic(v), x)
+            })
+            .collect();
+        card(ui, |ui| {
+            for (n, v) in &list {
+                widgets::kv(ui, n, v);
+            }
+        });
+        for (n, v) in list {
+            self.forms.copied.push(format!("{n} {v}"));
+        }
+    }
+
+    /// Exponentes de Lyapunov: se calculan al pedirlos y siguen al sistema.
+    fn exponents_card(&mut self, ui: &mut Ui, i: usize, key: &str, s: &Simulation) {
+        self.section(ui, S::LyapunovExponents);
+        if !self.forms.exponents.contains(key) {
+            if list::wide(ui, Icon::Lyapunov, self.t(S::LyapunovCompute)) {
+                self.forms.exponents.insert(key.to_owned());
+            }
+            return;
+        }
+        let t = Tokens::of(ui);
+        let r = self.engine.exponents(i, s);
+        if let Some(p) = self.engine.exponents_progress(key) {
+            widgets::progress(ui, p);
+        }
+        let Some(r) = r else { return };
+        let e = match &*r {
+            Ok(e) => e,
+            Err(e) => {
+                ui.label(RichText::new(e.text(self.lang())).size(11.5).color(t.text2));
+                return;
+            }
+        };
+        let motion = match e.motion() {
+            Motion::Chaos => S::LyapunovChaos,
+            Motion::Neutral => S::LyapunovNeutral,
+            Motion::Settles => S::LyapunovSettles,
+        };
+        let mut rows: Vec<(String, String)> = e
+            .values
+            .iter()
+            .zip(&e.errors)
+            .enumerate()
+            .map(|(k, (v, d))| (format!("𝜆{}", sub(k + 1)), with_error(*v, *d)))
+            .collect();
+        if let Some(d) = e.dimension() {
+            rows.push((self.t(S::LyapunovDimension).into(), fmt_sig(d, 4)));
+        }
+        rows.push((self.t(S::LyapunovTime).into(), fmt_sig(e.time, 4)));
+        card(ui, |ui| {
+            ui.label(RichText::new(self.t(motion)).font(theme::strong(12.0)));
+            for (k, v) in &rows {
+                widgets::kv(ui, k, v);
+            }
+        });
+        let lines = rows.iter().map(|(k, v)| format!("{k}: {v}"));
+        self.forms.copied.extend(lines);
+    }
+
     fn cycle_card(&mut self, ui: &mut Ui, key: &str) {
         let Some(Ok(r)) = self.engine.solution(key).map(|r| &**r) else {
             return;
@@ -1187,7 +1625,10 @@ impl App {
         self.row_title(ui, i);
         let row = self.doc.expressions[i].clone();
         let kind = self.engine.model.rows[i].kind.clone();
-        let system = matches!(kind, Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_));
+        let system = matches!(
+            kind,
+            Kind::Ode(_) | Kind::Pde(_) | Kind::Map { .. } | Kind::Sequence(_)
+        );
         if kind.dim().is_none() && !system {
             widgets::empty(ui, self.t(S::NothingDrawn));
             return;
@@ -1226,7 +1667,7 @@ impl App {
             ui.checkbox(&mut s.streamlines, self.t(S::Streamlines));
             ui.checkbox(&mut s.flow, self.t(S::FlowAnimation));
         }
-        if !solid {
+        if !solid && !matches!(kind, Kind::Complex(_) | Kind::Fractal(_)) {
             self.section(ui, S::Line);
             field(ui, self.t(S::Width), |ui| {
                 widgets::slider(ui, &mut s.width, 0.5..=12.0, false)
@@ -1248,6 +1689,11 @@ impl App {
         }
         if matches!(kind, Kind::Point(_) | Kind::Geo(_) | Kind::Curve(_)) {
             ui.checkbox(&mut s.trail, self.t(S::LeaveTrail));
+        }
+        if matches!(&kind, Kind::Pde(_))
+            || matches!(&kind, Kind::Fractal(f) if f.set != FractalSet::Newton)
+        {
+            colormap_form(ui, self.t(S::ColormapLabel), self.lang(), &mut s.colormap);
         }
         self.own_domain(ui, &kind, &mut s);
         if s != row.style {

@@ -1,9 +1,10 @@
 //! Sistemas dinámicos preparados.
 
 use crate::{
+    colormap::Colormap,
     document::{
-        Bounds, Command, Crossing, Mechanism, ParamPatch, Plane2, Poincare, SimView, Simulation,
-        SpaceMode, Study, ViewMode,
+        Bounds, Command, Crossing, Mechanism, ParamPatch, PdeLook, PdeOptions, Plane2, Poincare,
+        SimView, Simulation, SpaceMode, Study, ViewMode,
     },
     strings::S,
     Document,
@@ -27,6 +28,10 @@ pub struct Preset {
     bounds: Option<[[f64; 2]; 3]>,
     /// Centro, ancho y escala vertical del plano.
     plane: ([f64; 2], f64, f64),
+    /// Dibujo de una EDP y cuál de sus incógnitas.
+    look: PdeLook,
+    shown: usize,
+    map: Colormap,
 }
 
 const BASE: Preset = Preset {
@@ -44,6 +49,16 @@ const BASE: Preset = Preset {
     mode: ViewMode::D2,
     bounds: None,
     plane: ([0.0, 0.0], 10.0, 1.0),
+    look: PdeLook::Profile,
+    shown: 0,
+    map: Colormap::Ember,
+};
+
+const PDE: Preset = Preset {
+    system: "pde u",
+    view: SimView::Trajectory,
+    plane: ([0.5, 0.5], 1.6, 1.0),
+    ..BASE
 };
 
 pub const ALL: &[Preset] = &[
@@ -282,6 +297,104 @@ pub const ALL: &[Preset] = &[
         plane: ([0.5, 0.5], 1.9, 1.0),
         ..BASE
     },
+    Preset {
+        id: "double-well",
+        name: S::SysDoubleWell,
+        rows: &["x' = y", "y' = x - x^3 - k y", "x(0) = 2", "y(0) = 1"],
+        params: &[("k", 0.15, 0.0, 1.0)],
+        system: "x,y",
+        duration: 60.0,
+        view: SimView::Basins,
+        plane: ([0.0, 0.0], 5.0, 1.0),
+        ..BASE
+    },
+    Preset {
+        id: "heat",
+        name: S::SysHeat,
+        rows: &[
+            "pde: u_t = k u_xx, x = 0..1, t = 0..1",
+            "u(x, 0) = sin(π x) + 0.5 sin(4 π x)",
+            "u(0, t) = 0",
+            "u(1, t) = 0",
+        ],
+        params: &[("k", 0.1, 0.01, 1.0)],
+        ..PDE
+    },
+    Preset {
+        id: "string",
+        name: S::SysString,
+        rows: &[
+            "pde: u_tt = c^2 u_xx, x = 0..1, t = 0..4",
+            "u(x, 0) = 0.2 exp(-150 (x - 0.3)^2)",
+            "u(0, t) = 0",
+            "u(1, t) = 0",
+        ],
+        params: &[("c", 1.0, 0.1, 3.0)],
+        look: PdeLook::Map,
+        map: Colormap::Balance,
+        plane: ([0.5, 2.0], 1.2, 3.0),
+        ..PDE
+    },
+    Preset {
+        id: "burgers",
+        name: S::SysTraffic,
+        rows: &[
+            "pde: u_t = ν u_xx - u u_x, x = 0..1, t = 0..1",
+            "u(x, 0) = sin(2 π x)",
+            "u(0, t) = 0",
+            "u(1, t) = 0",
+        ],
+        params: &[("ν", 0.01, 0.005, 0.1)],
+        map: Colormap::Balance,
+        plane: ([0.5, 0.0], 1.2, 2.0),
+        ..PDE
+    },
+    Preset {
+        id: "membrane",
+        name: S::SysMembrane,
+        rows: &[
+            "pde: u_tt = laplacian(u), x = 0..1, y = 0..1, t = 0..2",
+            "u(x, y, 0) = 0.4 exp(-80 ((x - 0.35)^2 + (y - 0.4)^2))",
+            "u(0, y, t) = 0",
+            "u(1, y, t) = 0",
+            "u(x, 0, t) = 0",
+            "u(x, 1, t) = 0",
+        ],
+        mode: ViewMode::D3,
+        bounds: Some([[0.0, 1.0], [0.0, 1.0], [-0.5, 0.5]]),
+        ..PDE
+    },
+    Preset {
+        id: "laplace",
+        name: S::SysPoisson,
+        rows: &[
+            "pde: laplacian(u) = 0, x = 0..1, y = 0..1",
+            "u(0, y) = 0",
+            "u(1, y) = 0",
+            "u(x, 0) = 0",
+            "u(x, 1) = sin(π x)",
+        ],
+        ..PDE
+    },
+    Preset {
+        id: "gray-scott",
+        name: S::SysGrayScott,
+        rows: &[
+            "pde: u_t = 0.2 laplacian(u) - u v^2 + F (1 - u), x = 0..128, y = 0..128, t = 0..3000",
+            "pde: v_t = 0.1 laplacian(v) + u v^2 - (F + k) v",
+            "u(x, y, 0) = 1 - 0.5 exp(-((x - 64)^2 + (y - 60)^2)/60)",
+            "v(x, y, 0) = 0.25 exp(-((x - 64)^2 + (y - 60)^2)/60)",
+            "u(0, y, t) = u(128, y, t)",
+            "u(x, 0, t) = u(x, 128, t)",
+            "v(0, y, t) = v(128, y, t)",
+            "v(x, 0, t) = v(x, 128, t)",
+        ],
+        params: &[("F", 0.037, 0.01, 0.08), ("k", 0.06, 0.04, 0.07)],
+        system: "pde u,v",
+        shown: 1,
+        plane: ([64.0, 64.0], 160.0, 1.0),
+        ..PDE
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static Preset> {
@@ -292,6 +405,9 @@ impl Preset {
     /// Cambios que añaden el sistema al documento y encuadran su dibujo.
     pub fn commands(&self, doc: &Document) -> Command {
         let mut list: Vec<Command> = self.rows.iter().map(|r| Command::add(*r)).collect();
+        if self.map != Colormap::Ember {
+            list.insert(1, Command::PaintLast(self.map));
+        }
         let names = self.params.iter().map(|p| p.0.to_owned()).collect();
         list.push(Command::AddParams(names));
         for (name, value, min, max) in self.params {
@@ -342,6 +458,11 @@ impl Preset {
             mechanism: self.mechanism,
             study,
             poincare,
+            pde: PdeOptions {
+                look: self.look,
+                shown: self.shown,
+                ..Default::default()
+            },
             ..Default::default()
         })));
         let mut v = doc.view.clone();

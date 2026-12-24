@@ -12,7 +12,9 @@ use crate::{
 use egui::Color32;
 use mathaxis_core::{
     calculus,
-    document::{Document, Fill, Mechanism, Row, SimView, Simulation, SpaceMode, Style, View},
+    document::{
+        Document, Fill, Mechanism, PdeLook, Row, SimView, Simulation, SpaceMode, Style, View,
+    },
     expr::{Expr, OpKind, Sym},
     geo::Geo,
     model::{calc_view, Calc, Curve, Dom, Kind, Model, Surface, SurfaceForm},
@@ -28,6 +30,7 @@ use mathaxis_geometry::{
 };
 use mathaxis_numeric::{
     answer::{answer, Answer, Mark, MarkKind},
+    lyapunov::Exponents,
     ode::Track,
     roots::{self, Curve1, ExtremumKind},
     Control,
@@ -43,7 +46,8 @@ use std::{
 };
 
 mod extent;
-mod field;
+pub mod field;
+pub mod pde;
 mod trace;
 mod zone;
 
@@ -78,6 +82,9 @@ pub struct Trace {
     last: Option<Arc<Vec<Piece>>>,
 }
 
+/// Separa los sistemas de EDP de los de EDO al contarlos.
+const PDES: usize = 1 << 20;
+
 /// Posiciones y figuras que recuerda un rastro.
 const PATH: usize = 6000;
 const GHOSTS: usize = 160;
@@ -101,6 +108,12 @@ pub struct Engine {
     solids: Jobs<Res<Solid>>,
     rasters: Jobs<Res<Arc<mathaxis_render::field::Raster>>>,
     shaders: HashMap<String, field::Shaded>,
+    fractals: Jobs<Res<Arc<mathaxis_numeric::fractal::Orbits>>>,
+    /// Cuencas de cada sistema en la zona visible.
+    basins: Jobs<Res<mathaxis_numeric::basins::Basins>>,
+    pdes: Jobs<Res<mathaxis_numeric::pde::Solution>>,
+    /// Exponentes de Lyapunov de los sistemas para los que se han pedido.
+    exponents: Jobs<Res<Exponents>>,
     /// Sombreadores que la GPU no admite: se dibujan con la CPU.
     pub broken: mathaxis_render::Broken,
     meshes: Jobs<Option<(Shape, Place)>>,
@@ -164,6 +177,10 @@ impl Engine {
             solids: Jobs::new(notify.clone(), sync),
             rasters: Jobs::new(notify.clone(), sync),
             shaders: HashMap::new(),
+            fractals: Jobs::new(notify.clone(), sync),
+            basins: Jobs::new(notify.clone(), sync),
+            pdes: Jobs::new(notify.clone(), sync),
+            exponents: Jobs::new(notify.clone(), sync),
             broken: Default::default(),
             meshes: Jobs::new(notify.clone(), sync),
             traces: Jobs::new(notify.clone(), sync),
@@ -208,6 +225,9 @@ impl Engine {
                         k.debug(&r.kind).add(r.decimals);
                         if let Kind::Ode(i) | Kind::Init(i) = r.kind {
                             k.debug(&self.model.systems[i]);
+                        }
+                        if let Kind::Pde(i) | Kind::PdeCond(i) = r.kind {
+                            k.debug(&self.model.pdes[i]);
                         }
                     })
                 })
@@ -345,6 +365,10 @@ impl Engine {
         self.answers.sweep();
         self.solids.sweep();
         self.rasters.sweep();
+        self.fractals.sweep();
+        self.basins.sweep();
+        self.pdes.sweep();
+        self.exponents.sweep();
         if self.shaders.len() > 64 {
             self.shaders.clear();
         }
@@ -367,6 +391,10 @@ impl Engine {
             + self.flats.busy()
             + self.solids.busy()
             + self.rasters.busy()
+            + self.fractals.busy()
+            + self.basins.busy()
+            + self.pdes.busy()
+            + self.exponents.busy()
             + self.meshes.busy()
             + self.runs.busy()
             + self.portraits.busy()
@@ -408,6 +436,7 @@ impl Engine {
     pub fn companions(&self, i: usize) -> Vec<usize> {
         match self.model.rows.get(i).map(|r| &r.kind) {
             Some(Kind::Ode(k) | Kind::Init(k)) => self.model.systems[*k].rows.clone(),
+            Some(Kind::Pde(k) | Kind::PdeCond(k)) => self.model.pdes[*k].rows.clone(),
             _ => vec![i],
         }
     }
@@ -419,6 +448,13 @@ impl Engine {
             // Un sistema usa los parámetros de todas sus filas.
             for (r, x) in m.rows.iter().enumerate() {
                 if r != i && matches!(x.kind, Kind::Ode(j) | Kind::Init(j) if j == k) {
+                    v.extend(x.uses.iter().map(|s| s.to_string()));
+                }
+            }
+        }
+        if let Kind::Pde(k) | Kind::PdeCond(k) = m.rows[i].kind {
+            for (r, x) in m.rows.iter().enumerate() {
+                if r != i && matches!(x.kind, Kind::Pde(j) | Kind::PdeCond(j) if j == k) {
                     v.extend(x.uses.iter().map(|s| s.to_string()));
                 }
             }
@@ -506,6 +542,14 @@ impl Engine {
                             .all(|j| self.model.rows[*j].missing.is_empty());
                         ok && seen.insert(k)
                     }
+                    Kind::Pde(k) => {
+                        let own = |x: &mathaxis_core::model::RowModel| {
+                            matches!(x.kind, Kind::Pde(j) | Kind::PdeCond(j) if j == k)
+                        };
+                        let rows = &self.model.rows;
+                        let ok = rows.iter().filter(|x| own(x)).all(|x| x.missing.is_empty());
+                        ok && seen.insert(PDES + k)
+                    }
                     Kind::Map { .. } | Kind::Sequence(_) => r.missing.is_empty(),
                     _ => false,
                 }
@@ -515,7 +559,7 @@ impl Engine {
 
     /// Solución de un sistema con su configuración.
     pub fn run(&mut self, i: usize, sim: &Simulation) -> Option<Arc<Res<Run>>> {
-        let src = self.source(i)?;
+        let src = self.source(i).filter(|s| !s.is_pde())?;
         let cuts = Cuts::of(&self.model, &src, sim);
         let k = key(|k| {
             k.add(self.row_key(i));
@@ -532,16 +576,17 @@ impl Engine {
                 trail: 0.0,
                 axes: Vec::new(),
                 view: match sim.view {
-                    v @ (SimView::Bifurcation | SimView::Sweep | SimView::Poincare) => v,
+                    v if v.is_study() || v == SimView::Poincare => v,
                     _ => SimView::Trajectory,
                 },
                 nullclines: false,
                 direction_field: false,
                 equilibria: false,
                 mechanism: Mechanism::None,
-                study: match sim.view {
-                    SimView::Bifurcation | SimView::Sweep => sim.study.clone(),
-                    _ => Default::default(),
+                study: if sim.view.is_study() {
+                    sim.study.clone()
+                } else {
+                    Default::default()
                 },
                 ..sim.clone()
             };
@@ -555,11 +600,37 @@ impl Engine {
     }
 
     pub fn run_progress(&self, system: &str) -> Option<f32> {
-        self.runs.progress(system)
+        self.runs
+            .progress(system)
+            .or_else(|| self.basins.progress(system))
+            .or_else(|| self.pdes.progress(system))
+            .or_else(|| self.exponents.progress(system))
     }
 
     pub fn cancel_run(&mut self, system: &str) {
         self.runs.cancel(system);
+        self.basins.cancel(system);
+        self.pdes.cancel(system);
+        self.exponents.cancel(system);
+    }
+
+    pub fn exponents_progress(&self, system: &str) -> Option<f32> {
+        self.exponents.progress(system)
+    }
+
+    /// Exponentes de Lyapunov del sistema de la fila `i`.
+    pub fn exponents(&mut self, i: usize, sim: &Simulation) -> Option<Arc<Res<Exponents>>> {
+        let src = self.source(i)?;
+        let k = key(|k| {
+            k.add(self.row_key(i));
+            k.debug(&(sim.method, sim.step, sim.rtol, sim.atol));
+        });
+        let (sim, v) = (sim.clone(), self.values.clone());
+        self.exponents
+            .get(&src.key(), k, &mut self.patience, move |ctl| {
+                let effort = mathaxis_numeric::lyapunov::Effort::FULL;
+                mathaxis_numeric::system::exponents(&src, &sim, &value(&v), effort, ctl)
+            })
     }
 
     pub fn portrait(
@@ -627,6 +698,16 @@ impl Engine {
                 return Some(e.clone());
             }
         }
+        if let Some(Kind::Pde(k)) = self.model.row(id).map(|r| &r.kind) {
+            let k = self.model.pdes.get(*k)?;
+            // Se avisa en la primera ecuación del sistema.
+            let first = k.rows.first().and_then(|r| self.model.rows.get(*r));
+            if first.is_some_and(|r| r.id == id) {
+                if let Some(Err(e)) = self.last_pde(&k.key()).map(|s| &**s) {
+                    return Some(e.clone());
+                }
+            }
+        }
         match self.solids.peek(id).map(|a| &**a) {
             Some(Err(e)) => Some(e.clone()),
             _ => None,
@@ -642,6 +723,15 @@ impl Engine {
         let Some(src) = self.source(i) else { return xy };
         let sim = doc.simulation(&src.key());
         let st = src.states();
+        if let Source::Pde(s) = &src {
+            let x = "𝑥".to_owned();
+            return match (s.dims, sim.pde.look) {
+                (2, _) => xy,
+                (_, PdeLook::Map) if !s.is_steady() => [x, "𝑡".into()],
+                _ if st.len() > 1 => [x, String::new()],
+                _ => [x, italic(&st[0])],
+            };
+        }
         let ax = dynamics::axes(&sim, st.len(), 2);
         let name = |k: usize| italic(&st[*ax.get(k).unwrap_or(&0)]);
         // `a_n` ya lleva su subíndice.
@@ -654,6 +744,7 @@ impl Engine {
             (true, _) if matches!(src, Source::Terms(_)) => {
                 [italic(&st[0][st[0].len() - 2..st[0].len() - 1]), name(0)]
             }
+            (_, SimView::Lyapunov) if !y.param.is_empty() => [italic(&y.param), "𝜆".into()],
             (true, SimView::Series) => ["𝑛".into(), format!("{}ₙ", stem(0))],
             (true, _) => [format!("{}ₙ", stem(0)), format!("{}ₙ₊₁", stem(0))],
             (false, SimView::Series) => ["𝑡".into(), String::new()],
@@ -668,6 +759,11 @@ impl Engine {
         let mut out = Vec::new();
         for i in self.leaders(doc) {
             let Some(src) = self.source(i) else { continue };
+            if src.is_pde() {
+                let list = self.pde_legend(doc, i);
+                out.extend(list.into_iter().map(|(s, t)| (i, s, t)));
+                continue;
+            }
             let sim = doc.simulation(&src.key());
             let st = src.states();
             let y = &sim.study;
@@ -830,6 +926,9 @@ impl Engine {
 
     fn system_plane(&mut self, doc: &Document, i: usize, w: &Window) -> Option<Vec<Piece>> {
         let src = self.source(i)?;
+        if src.is_pde() {
+            return self.pde_plane(doc, i);
+        }
         let id = src.key();
         let sim = doc.simulation(&id);
         let run = self.run(i, &sim);
@@ -847,6 +946,9 @@ impl Engine {
             };
             if sim.view == SimView::Series {
                 return Some(dynamics::orbit_series(&r.orbit[..n], r.first));
+            }
+            if sim.view == SimView::Lyapunov {
+                return Some(dynamics::exponent_curve(&r.lyapunov));
             }
             // La telaraña de un ciclo se repite: basta con las primeras vueltas.
             let web = &r.orbit[..n.min(400)];
@@ -875,6 +977,7 @@ impl Engine {
                 out.push(Piece::new(Prim::Dots(Arc::new(d.points.clone()))).alpha(0.75));
             }
             SimView::Sweep => out.extend(sweep_pieces(&r.sweep, &sim, &ax)),
+            SimView::Lyapunov => out.extend(dynamics::exponent_curve(&r.lyapunov)),
             SimView::Series => {
                 out.extend(dynamics::series(&r.tracks, time));
                 out.extend(dynamics::event_marks(&r.tracks, time, &|h| {
@@ -909,6 +1012,19 @@ impl Engine {
                 out.extend(dynamics::event_marks(&r.tracks, time, &|h| {
                     vec![dynamics::place(&ax, &h.y)]
                 }));
+                // Sobre los colores de las cuencas, los de la lista se confunden.
+                if sim.view == SimView::Basins {
+                    out.iter_mut().for_each(|p| p.tone = Tone::Ink);
+                    if let Some(Ok(b)) = self.last_basins(&id).map(|b| &**b) {
+                        out.extend(b.attractors.iter().flat_map(|a| {
+                            let own = if a.points.len() > 1 { 0.45 } else { 1.2 };
+                            a.points.iter().map(move |p| {
+                                let at = [p[b.axes[0]], p[b.axes[1]], 0.0];
+                                Piece::new(Prim::Point(at)).tone(Tone::Ink).width(own)
+                            })
+                        }));
+                    }
+                }
             }
         }
         Some(out)
@@ -1126,6 +1242,15 @@ impl Engine {
             items.push(lines(space::region_outline(&eye, &r, t.accent)));
         }
         for i in self.leaders(doc) {
+            if let Some((shape, place)) = self.pde_solid(doc, i, &eye) {
+                items.push(item("", shape, place, false));
+                let row = &doc.expressions[i];
+                let front = self.pde_front(doc, i).unwrap_or_default();
+                let front: Vec<&Piece> = front.iter().collect();
+                let to = |p| here.local(p);
+                let (s, _) = space::shapes(&front, hex(&row.color), &row.style, dark, &to);
+                items.extend(s.into_iter().map(|s| item("", s, here, false)));
+            }
             if let Some((k, p)) = self.system_space(doc, i) {
                 let row = &doc.expressions[i];
                 let id = format!("{}|s", row.id);
@@ -1229,6 +1354,11 @@ impl Engine {
 
     fn space_axes(&self, doc: &Document) -> Vec<String> {
         for i in self.leaders(doc) {
+            if let Some(Source::Pde(s)) = self.source(i) {
+                let shown = doc.simulation(&s.key()).pde.shown.min(s.vars.len() - 1);
+                let depth = if s.dims == 2 { "𝑦" } else { "𝑡" };
+                return vec!["𝑥".into(), depth.into(), italic(&s.vars[shown])];
+            }
             if let Some(src @ Source::Ode(_)) = self.source(i) {
                 let st = src.states();
                 if st.len() >= 3 {
@@ -1246,13 +1376,13 @@ impl Engine {
     /// Trayectorias de un sistema, con la clave de lo que las determina.
     fn system_space(&mut self, doc: &Document, i: usize) -> Option<(u64, Arc<Vec<Piece>>)> {
         let src = self.source(i)?;
-        if src.is_map() {
+        if src.is_map() || src.is_pde() {
             return None;
         }
         let id = src.key();
         let sim = doc.simulation(&id);
         let n = src.states().len();
-        if n < 2 || sim.view == SimView::Bifurcation {
+        if n < 2 || matches!(sim.view, SimView::Bifurcation | SimView::Lyapunov) {
             return None;
         }
         let ax = dynamics::axes(&sim, n, n.min(3));
@@ -1472,6 +1602,10 @@ impl Engine {
 
     /// Duración total de una solución, para la reproducción.
     pub fn span(&self, system: &str) -> Option<(f64, f64)> {
+        if let Some(Ok(s)) = self.pdes.peek(system).map(|s| &**s) {
+            let t = &s.times;
+            return (t.len() > 1).then(|| (t[0], t[t.len() - 1]));
+        }
         let r = self.runs.peek(system)?;
         let r = r.as_ref().as_ref().ok()?;
         if !r.orbit.is_empty() {

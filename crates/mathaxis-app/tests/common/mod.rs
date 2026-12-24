@@ -47,7 +47,8 @@ impl Window {
 
     /// Deja pasar fotogramas hasta que no queda ningún cálculo.
     pub fn settle(&mut self) {
-        let end = Instant::now() + Duration::from_secs(20);
+        // Con margen: varias pruebas comparten procesador y GPU por software.
+        let end = Instant::now() + Duration::from_secs(90);
         let mut calm = 0;
         while calm < 4 && Instant::now() < end {
             self.0.step();

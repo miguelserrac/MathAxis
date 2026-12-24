@@ -23,6 +23,7 @@ use mathaxis_core::{
         ViewMode, MAX_CLIPS,
     },
     examples,
+    model::FractalSet,
     model::{Kind, SurfaceForm},
     parser::ParseCtx,
     presets, project,
@@ -849,6 +850,7 @@ impl App {
                     Kind::Field(_)
                     | Kind::Param(..)
                     | Kind::Ode(_)
+                    | Kind::Pde(_)
                     | Kind::Map { .. }
                     | Kind::Sequence(_),
                 ) => None,
@@ -860,15 +862,22 @@ impl App {
             // La barra espaciadora también vale para el reloj.
             Cmd::Play if self.system().is_none() && self.clock().is_some() => None,
             Cmd::Play | Cmd::Restart if self.system().is_none() => Some(S::WhySystem),
+            Cmd::Play | Cmd::Restart if matches!(self.system(), Some((_, Source::Pde(s))) if s.is_steady()) => {
+                Some(S::PdeSteadyStill)
+            }
             Cmd::Method(_) => match self.system() {
                 Some((_, Source::Ode(_))) => None,
                 _ => Some(S::WhyOde),
             },
             Cmd::SimView(v) => match self.system() {
                 None => Some(S::WhySystem),
+                Some((_, Source::Pde(_))) => Some(S::PdeOwn),
                 Some((_, Source::Terms(_))) if *v != SimView::Series => Some(S::WhyTerms),
                 Some((_, Source::Map(_)))
-                    if matches!(v, SimView::Phase | SimView::Sweep | SimView::Poincare) =>
+                    if matches!(
+                        v,
+                        SimView::Phase | SimView::Sweep | SimView::Poincare | SimView::Basins
+                    ) =>
                 {
                     Some(S::WhyOde)
                 }
@@ -878,10 +887,12 @@ impl App {
                 Some((_, Source::Ode(s))) if *v == SimView::Poincare && s.states.len() < 2 => {
                     Some(S::WhySection)
                 }
-                Some((i, _))
-                    if matches!(v, SimView::Bifurcation | SimView::Sweep)
-                        && self.engine.params_of(i).is_empty() =>
+                Some((_, Source::Ode(s)))
+                    if *v == SimView::Basins && !mathaxis_numeric::basins::suits(&s) =>
                 {
+                    Some(S::WhyBasins)
+                }
+                Some((i, _)) if v.is_study() && self.engine.params_of(i).is_empty() => {
                     Some(S::WhyParameter)
                 }
                 _ => None,
@@ -1147,6 +1158,25 @@ impl App {
                 );
                 self.after_system(ids);
             }
+            Cmd::Pde => {
+                let rows = [
+                    "pde: u_t = 0.1 u_xx, x = 0..1, t = 0..2",
+                    "u(x, 0) = sin(pi x)",
+                    "u(0, t) = 0",
+                    "u(1, t) = 0",
+                ];
+                let ids = self.insert(rows.map(String::from).into(), S::PdeLabel);
+                self.after_system(ids);
+            }
+            Cmd::Fractal(f) => {
+                let row = match f {
+                    FractalSet::Mandelbrot => "complex: mandelbrot(z^2 + c)",
+                    FractalSet::Julia => "complex: julia(z^2 - 0.8 + 0.156i)",
+                    FractalSet::Newton => "complex: newton(z^3 - 1)",
+                };
+                let ids = self.insert(vec![row.into()], Cmd::Fractal(f).label());
+                self.after_system(ids);
+            }
             Cmd::Map => {
                 let ids = self.insert(
                     vec!["map: x -> r x (1 - x)".into(), "x(0) = 0.4".into()],
@@ -1173,6 +1203,9 @@ impl App {
                     let ids = self.run(Command::Batch(list), p.name);
                     self.selected = ids.first().cloned();
                     self.engine.play.remove(p.system);
+                    // La vista ya es la que pide el sistema.
+                    self.refresh();
+                    self.drawables = self.count_drawables();
                 }
             }
             Cmd::Method(m) => {
@@ -1312,7 +1345,9 @@ impl App {
         match kind {
             Kind::Field(_) => self.style(&id, |s| s.flow ^= true),
             Kind::Param(name, _) => self.toggle_param(&name),
-            Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_) => self.toggle_play(),
+            Kind::Ode(_) | Kind::Pde(_) | Kind::Map { .. } | Kind::Sequence(_) => {
+                self.toggle_play()
+            }
             Kind::Calc(_) => self.viewer.morph = Some((id, 0.0)),
             _ => {}
         }
@@ -1352,7 +1387,7 @@ impl App {
         let Some((_, s)) = self.system() else { return };
         let key = s.key();
         let sim = self.doc.simulation(&key);
-        if !sim.view.moves() {
+        if !sim.view.moves() && !s.is_pde() {
             self.sim_view(if matches!(s, Source::Terms(_)) {
                 SimView::Series
             } else {
@@ -1395,7 +1430,7 @@ impl App {
             if let Some(x) = section.filter(|_| s.poincare.expr.trim().is_empty()) {
                 (s.poincare.expr, s.poincare.direction) = x;
             }
-            if !matches!(v, SimView::Bifurcation | SimView::Sweep) {
+            if !v.is_study() {
                 return;
             }
             // Primer estudio: el primer parámetro en todo su intervalo.
@@ -1415,7 +1450,7 @@ impl App {
                 s.study.count = if map { 1000 } else { 240 };
             }
         });
-        if matches!(v, SimView::Bifurcation | SimView::Poincare) {
+        if v.is_study() && v != SimView::Sweep || matches!(v, SimView::Poincare | SimView::Basins) {
             self.settings.inspector = true;
             self.tab = InspectorTab::Analysis;
         }
@@ -1550,6 +1585,14 @@ impl App {
                 self.refresh();
             }
         }
+        // Un fractal cabe en unas pocas unidades: la vista inicial lo deja pequeño.
+        let m = &self.engine.model;
+        if first
+            && m.drawable()
+                .any(|r| matches!(r.kind, Kind::Fractal(_) | Kind::Pde(_)))
+        {
+            self.viewer.fit = true;
+        }
         self.drawables = n;
     }
 
@@ -1643,7 +1686,7 @@ impl App {
         let keys: Vec<String> = self.engine.play.keys().cloned().collect();
         for k in keys {
             let span = self.engine.span(&k);
-            let speed = self.doc.simulation(&k).speed;
+            let speed = self.doc.simulation(&k).speed * self.engine.pace(&k);
             let Some(p) = self.engine.play.get_mut(&k) else {
                 continue;
             };

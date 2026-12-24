@@ -161,6 +161,10 @@ impl Host for Remote {
             .into());
         };
         let sim = doc.simulation(&src.key());
+        if let system::Source::Pde(s) = src {
+            let r = mathaxis_numeric::pde::solve(s, &sim, &[], &value(&v), ctl).map_err(en)?;
+            return Ok(r.table(&src.key(), r.times.last().copied().unwrap_or(0.0)));
+        }
         let cuts = system::Cuts::of(&m, src, &sim).map_err(en)?;
         let run = system::run(src, &sim, &cuts, &value(&v), ctl).map_err(en)?;
         Ok(run.table(&src.key(), &sim))

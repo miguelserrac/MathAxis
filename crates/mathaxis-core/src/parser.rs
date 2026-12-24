@@ -2,8 +2,8 @@
 
 use crate::{
     complex::UNIT,
-    expr::{Branch, CmpOp, Cond, Const, Expr, Func, OpKind, Sym},
-    lexer::{beheaded, headed, lex, lex_complex, SynError, Tok, Token},
+    expr::{sym, Branch, CmpOp, Cond, Const, Expr, Func, OpKind, Sym},
+    lexer::{beheaded, headed, lex, lex_complex, lex_pde, split_derivative, SynError, Tok, Token},
     num::Num,
     strings::{Msg, S},
 };
@@ -23,6 +23,8 @@ pub struct ParseCtx {
     pub plain: BTreeSet<Sym>,
     /// Funciones definidas en filas `complex:`, que solo valen en ellas.
     pub complex: BTreeSet<Sym>,
+    /// Incógnitas de las filas `pde:`.
+    pub unknowns: BTreeSet<Sym>,
 }
 
 /// Intervalo de un parámetro: `t = 0..6pi`.
@@ -49,6 +51,10 @@ pub enum RowAst {
     Map(Sym, Expr),
     /// `complex: w = z^2`.
     Complex(Box<ComplexRow>),
+    /// `pde: u_t = 0.1 u_xx, x = 0..1`.
+    Pde(Expr, Expr, Vec<Range>),
+    /// `u(x, 0) = sin(pi x)`.
+    PdeCond(Box<PdeCond>),
     /// `y_1 ~ m x_1 + b`: ajuste de un modelo a unos datos.
     Fit(Expr, Expr),
 }
@@ -64,6 +70,8 @@ impl RowAst {
             RowAst::Eq(a, b, _) | RowAst::Init(_, _, a, b) | RowAst::Fit(a, b) => all(&[a, b]),
             RowAst::Ineq(c) => c.iter().any(|c| all(&[&c.lhs, &c.rhs])),
             RowAst::Complex(r) => all(&[&r.body]),
+            RowAst::Pde(a, b, _) => all(&[a, b]),
+            RowAst::PdeCond(c) => all(&[&c.value]) || c.args.iter().any(|e| all(&[e])),
         }
     }
 }
@@ -76,6 +84,18 @@ pub struct ComplexRow {
     pub arg: Option<Sym>,
     pub body: Expr,
     pub ranges: Vec<Range>,
+}
+
+/// Condición inicial o de contorno de una EDP.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PdeCond {
+    pub var: Sym,
+    /// Derivada que se impone: `x` en `u_x(0, t) = 0`.
+    pub der: Option<Sym>,
+    pub args: Vec<Expr>,
+    pub value: Expr,
+    /// Extremo opuesto en `u(0, t) = u(1, t)`.
+    pub wrap: Option<Vec<Expr>>,
 }
 
 /// Profundidad máxima de anidamiento.
@@ -91,6 +111,8 @@ struct Parser<'a> {
     depth: u32,
     /// Hay un valor absoluto abierto y `|` lo cierra.
     in_abs: bool,
+    /// Fila de números complejos.
+    complex: bool,
     src: &'a str,
     /// Argumentos de la función que se define y letras de un sistema: no son
     /// coordenadas angulares.
@@ -120,7 +142,7 @@ fn func_head(t: &[Token], ctx: &ParseCtx) -> Option<(Sym, Vec<Sym>, usize)> {
     let Tok::Ident(name, 0) = &t.first()?.tok else {
         return None;
     };
-    if ctx.states.contains(name) || t.get(1)?.tok != Tok::LParen {
+    if ctx.states.contains(name) || ctx.unknowns.contains(name) || t.get(1)?.tok != Tok::LParen {
         return None;
     }
     let mut args = Vec::new();
@@ -147,6 +169,31 @@ fn func_head(t: &[Token], ctx: &ParseCtx) -> Option<(Sym, Vec<Sym>, usize)> {
 pub fn scan<'a>(rows: impl Iterator<Item = &'a str> + Clone) -> ParseCtx {
     let mut ctx = ParseCtx::default();
     for r in rows.clone() {
+        if let Some(k) = headed(r, "pde") {
+            let Ok(t) = lex_pde(&beheaded(r, k)) else {
+                continue;
+            };
+            for (i, x) in t.iter().enumerate() {
+                match &x.tok {
+                    Tok::Ident(n, 0) => {
+                        if let Some((v, _)) = split_derivative(n) {
+                            ctx.unknowns.insert(sym(v));
+                        }
+                    }
+                    Tok::Op(OpKind::Laplacian) => {
+                        if let Some(Token {
+                            tok: Tok::Ident(v, 0),
+                            ..
+                        }) = t.get(i + 2)
+                        {
+                            ctx.unknowns.insert(v.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
         let Ok(t) = lex(r) else { continue };
         if let [Token {
             tok: Tok::Ident(n, p),
@@ -190,6 +237,9 @@ pub fn scan<'a>(rows: impl Iterator<Item = &'a str> + Clone) -> ParseCtx {
             }
             continue;
         }
+        if headed(r, "pde").is_some() {
+            continue;
+        }
         let Ok(t) = lex(r) else { continue };
         if let Some((name, ..)) = func_head(&t, &ctx) {
             if !RESERVED.contains(&&*name) {
@@ -215,6 +265,15 @@ pub fn parse_row(input: &str, ctx: &ParseCtx) -> R<RowAst> {
     if let Some(k) = headed(input, "complex") {
         return complex_row(&beheaded(input, k), ctx);
     }
+    if let Some(k) = headed(input, "pde") {
+        return pde_row(&beheaded(input, k), ctx);
+    }
+    if !ctx.unknowns.is_empty() {
+        let toks = lex_pde(input)?;
+        if condition_end(&toks, ctx).is_some() {
+            return pde_condition(input, toks, ctx);
+        }
+    }
     let toks = lex(input)?;
     if toks.is_empty() {
         return Ok(RowAst::Empty);
@@ -227,6 +286,7 @@ pub fn parse_row(input: &str, ctx: &ParseCtx) -> R<RowAst> {
         end: n,
         depth: 0,
         in_abs: false,
+        complex: false,
         src: input,
         plain: ctx.plain.iter().cloned().collect(),
     };
@@ -351,6 +411,115 @@ pub fn parse_row(input: &str, ctx: &ParseCtx) -> R<RowAst> {
     Ok(RowAst::Ineq(conds))
 }
 
+fn plain_parser<'a>(toks: Vec<Token>, src: &'a str, ctx: &'a ParseCtx) -> Parser<'a> {
+    Parser {
+        toks,
+        i: 0,
+        ctx,
+        end: src.chars().count(),
+        depth: 0,
+        in_abs: false,
+        complex: false,
+        src,
+        plain: ctx.plain.iter().cloned().collect(),
+    }
+}
+
+fn pde_row(input: &str, ctx: &ParseCtx) -> R<RowAst> {
+    let toks = lex_pde(input)?;
+    if condition_end(&toks, ctx).is_some() {
+        return pde_condition(input, toks, ctx);
+    }
+    let mut p = plain_parser(toks, input, ctx);
+    let lhs = p.expr()?;
+    p.expect(&Tok::Cmp(CmpOp::Eq), "=")?;
+    let rhs = p.expr()?;
+    let ranges = p.ranges_upto(3)?;
+    p.finish()?;
+    Ok(RowAst::Pde(lhs, rhs, ranges))
+}
+
+/// Incógnita y derivada con las que empieza `u_x(0, t)`.
+fn unknown_head(t: &[Token], ctx: &ParseCtx) -> Option<(Sym, Option<Sym>)> {
+    let [Token {
+        tok: Tok::Ident(n, 0),
+        ..
+    }, Token {
+        tok: Tok::LParen, ..
+    }, ..] = t
+    else {
+        return None;
+    };
+    if let Some(v) = ctx.unknowns.get(n) {
+        return Some((v.clone(), None));
+    }
+    let (v, d) = split_derivative(n)?;
+    Some((ctx.unknowns.get(v)?.clone(), Some(sym(d))))
+}
+
+/// Lugar que sigue al paréntesis que se abre en `from`.
+fn after_paren(t: &[Token], from: usize) -> Option<usize> {
+    let mut open = 0;
+    for (k, x) in t.iter().enumerate().skip(from) {
+        match x.tok {
+            Tok::LParen => open += 1,
+            Tok::RParen => {
+                open -= 1;
+                if open == 0 {
+                    return Some(k + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Lugar del signo igual de `u(0, t) = …`, si la fila es una condición.
+fn condition_end(t: &[Token], ctx: &ParseCtx) -> Option<usize> {
+    unknown_head(t, ctx)?;
+    let k = after_paren(t, 1)?;
+    (t.get(k)?.tok == Tok::Cmp(CmpOp::Eq)).then_some(k)
+}
+
+fn pde_condition(input: &str, toks: Vec<Token>, ctx: &ParseCtx) -> R<RowAst> {
+    let head = unknown_head(&toks, ctx).zip(condition_end(&toks, ctx));
+    let ((var, der), eq) = head.ok_or_else(|| SynError::new(0, 1, S::MissingOperand))?;
+    // `u(0, t) = u(1, t)`: el otro lado es la misma incógnita en otro lugar.
+    let other = unknown_head(&toks[eq + 1..], ctx);
+    let wraps = after_paren(&toks, eq + 2) == Some(toks.len());
+    let mut p = plain_parser(toks, input, ctx);
+    let args = |p: &mut Parser<'_>, at: usize| -> R<Vec<Expr>> {
+        p.i = at + 2;
+        let mut out = vec![p.expr()?];
+        while p.eat(&Tok::Comma) {
+            out.push(p.expr()?);
+        }
+        p.expect(&Tok::RParen, ")")?;
+        Ok(out)
+    };
+    let own = args(&mut p, 0)?;
+    let mut wrap = None;
+    let value = match other.filter(|_| wraps) {
+        Some((v, d)) if v == var && d == der => {
+            wrap = Some(args(&mut p, eq + 1)?);
+            Expr::int(0)
+        }
+        _ => {
+            p.i = eq + 1;
+            p.expr()?
+        }
+    };
+    p.finish()?;
+    Ok(RowAst::PdeCond(Box::new(PdeCond {
+        var,
+        der,
+        args: own,
+        value,
+        wrap,
+    })))
+}
+
 fn complex_row(input: &str, ctx: &ParseCtx) -> R<RowAst> {
     let toks = lex_complex(input)?;
     // Los ángulos de un número complejo se miden siempre en radianes.
@@ -368,6 +537,7 @@ fn complex_row(input: &str, ctx: &ParseCtx) -> R<RowAst> {
         end: input.chars().count(),
         depth: 0,
         in_abs: false,
+        complex: true,
         src: input,
         plain: Vec::new(),
     };
@@ -487,6 +657,10 @@ impl Parser<'_> {
 
     /// `, t = 0..2pi` tras una expresión.
     fn ranges(&mut self) -> R<Vec<Range>> {
+        self.ranges_upto(2)
+    }
+
+    fn ranges_upto(&mut self, most: usize) -> R<Vec<Range>> {
         let mut out: Vec<Range> = Vec::new();
         while self.eat(&Tok::Comma) {
             let Some(Tok::Ident(var, 0)) = self.peek().cloned() else {
@@ -503,7 +677,7 @@ impl Parser<'_> {
             let (lo, hi) = self.ends(&var, lo, hi);
             out.push(Range { var, lo, hi });
         }
-        if out.len() > 2 {
+        if out.len() > most {
             return Err(self.err(S::TooManyRanges));
         }
         Ok(out)
@@ -835,7 +1009,12 @@ impl Parser<'_> {
                     return Err(self.err(Msg::with(S::NeedsParens, [o.name().to_owned()])));
                 }
                 let mut v = self.arguments(o.takes_equations())?;
-                self.check_arity(at, o.name(), o.arity(), v.len())?;
+                let arity = match o {
+                    // El fractal: `newton(z^3 - 1)`.
+                    OpKind::Newton if self.complex => (1, 2),
+                    o => o.arity(),
+                };
+                self.check_arity(at, o.name(), arity, v.len())?;
                 if matches!(o, OpKind::Random | OpKind::Randn) && v.len() == 1 {
                     // Cada muestra sin semilla es distinta, pero siempre la misma.
                     let before: String = self.src.chars().take(self.toks[at].pos).collect();

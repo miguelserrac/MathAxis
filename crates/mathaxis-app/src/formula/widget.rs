@@ -396,6 +396,7 @@ pub fn signature(w: &str) -> String {
         "clamp" => "clamp(x, a, b)",
         "map" => "map: x -> f(x)",
         "complex" => "complex: w = f(z)",
+        "pde" => "pde: u_t = u_xx",
         "for" => "[f(n) for n = 1...5]",
         w if OpKind::ALL.iter().any(|o| o.name() == w) => return format!("{w}(A)"),
         w if Func::ALL.iter().any(|f| f.name() == w) => return format!("{w}(x)"),

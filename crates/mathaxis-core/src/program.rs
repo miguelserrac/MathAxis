@@ -382,6 +382,14 @@ fn quotient(v: &[Expr]) -> Option<Num> {
 pub const LANES: usize = 64;
 
 impl Program {
+    /// Lee alguna coordenada a partir de la `k`.
+    pub fn reads_beyond(&self, k: usize) -> bool {
+        let own = k as u32..self.coords.len() as u32;
+        self.ops
+            .iter()
+            .any(|o| matches!(o, Op::Input(i) if own.contains(i)))
+    }
+
     /// Compila varias salidas que comparten subexpresiones.
     pub fn new(exprs: &[&Expr], coords: &[&str]) -> Result<Program, Msg> {
         let mut b = Builder {
@@ -409,7 +417,10 @@ impl Program {
 
     /// Lo mismo con varias expresiones, que dan dos salidas cada una.
     pub fn complexes(list: &[&Expr]) -> Result<Program, Msg> {
-        let coords = ["x", "y"];
+        Program::complex_in(list, &["x", "y"])
+    }
+
+    fn complex_in(list: &[&Expr], coords: &[&str]) -> Result<Program, Msg> {
         let mut b = Builder {
             p: Program {
                 coords: coords.iter().map(|c| crate::expr::sym(c)).collect(),
@@ -417,7 +428,7 @@ impl Program {
             },
             seen: HashMap::new(),
             nodes: HashMap::new(),
-            coords: &coords,
+            coords,
         };
         for e in list {
             let (re, im) = crate::complex::split_with(&mut b, e)?;
@@ -426,6 +437,15 @@ impl Program {
         let mut p = b.p;
         p.sweep();
         Ok(p)
+    }
+
+    /// Función compleja de `z` y `c`, cuyas partes son las coordenadas 0 y 1, 2 y 3.
+    pub fn iteration(e: &Expr) -> Result<Program, Msg> {
+        let c = Expr::Add(vec![
+            Expr::var("𝑢"),
+            Expr::Mul(vec![Expr::var(crate::complex::UNIT), Expr::var("𝑣")]),
+        ]);
+        Program::complex_in(&[&e.subst1("c", &c)], &["x", "y", "𝑢", "𝑣"])
     }
 
     pub fn one(e: &Expr, coords: &[&str]) -> Result<Program, Msg> {

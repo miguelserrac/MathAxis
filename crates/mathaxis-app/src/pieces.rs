@@ -33,6 +33,8 @@ pub enum Tone {
     Own,
     /// Gris de apoyo.
     Muted,
+    /// El del texto, para lo que va sobre una imagen.
+    Ink,
     /// Color de la paleta.
     Palette(usize),
     /// Degradado de 0 a 1.
@@ -555,7 +557,7 @@ fn shape(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) -> R
             contour_pieces(&s.value, &l, v, w, &|_| base, false)?
         }
         // Su imagen se calcula píxel a píxel.
-        Kind::Complex(_) => Vec::new(),
+        Kind::Complex(_) | Kind::Fractal(_) => Vec::new(),
         Kind::Calc(c) => calc_pieces(c, style, v, w, ctl)?,
         Kind::Geo(g) => figures::draw(g, v, w)?,
         Kind::Table(t) => data::table(t, style, v, w)?,

@@ -2,6 +2,7 @@
 
 use super::*;
 use mathaxis_core::{
+    colormap::Colormap,
     document::{AngleUnit, Animation, Dash, Document, Fill, ParamPatch, RowType, Style, ViewMode},
     Command,
 };
@@ -32,7 +33,9 @@ pub fn tools() -> Vec<Tool> {
              \"y' = -x\", \"x(0) = 1\". Lists give families: \"y = k x for k = 1...5\", \"[n^2 for n = 1...10]\", \
              \"randn(100)\". Recursive sequences are \"a_{n+1} = 0.5 a_n + 1\" with \"a_0 = 1\". Rows \
              that start with \"complex:\" use i and z: \"complex: w = (z^2 - 1)/(z^2 + 1)\" is \
-             coloured by domain. LaTeX is accepted too. Undefined symbols become parameters with \
+             coloured by domain, and \"complex: mandelbrot(z^2 + c)\", \"complex: julia(z^2 - 0.8)\" and \
+             \"complex: newton(z^3 - 1)\" are fractals. Partial differential equations start with \
+             \"pde:\", as in solve_pde. LaTeX is accepted too. Undefined symbols become parameters with \
              a slider. If any row is invalid nothing is added and the error says why.",
             add,
         ),
@@ -174,6 +177,31 @@ enum DashArg {
     Dotted,
 }
 
+/// Every map but `balance`, which has a neutral middle, goes from dark to light.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum MapArg {
+    Ember,
+    Viridis,
+    Cividis,
+    Magma,
+    Gray,
+    Balance,
+}
+
+impl From<MapArg> for Colormap {
+    fn from(m: MapArg) -> Colormap {
+        match m {
+            MapArg::Ember => Colormap::Ember,
+            MapArg::Viridis => Colormap::Viridis,
+            MapArg::Cividis => Colormap::Cividis,
+            MapArg::Magma => Colormap::Magma,
+            MapArg::Gray => Colormap::Gray,
+            MapArg::Balance => Colormap::Balance,
+        }
+    }
+}
+
 /// Only the given fields change.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -186,6 +214,8 @@ struct StylePatch {
     /// Opacity of translucent surfaces and regions, 0 to 1.
     opacity: Option<f32>,
     color_by_height: Option<bool>,
+    /// Colours of a fractal or of a colour map.
+    colormap: Option<MapArg>,
     /// Contour lines on the surface.
     contours: Option<bool>,
     /// Contour lines projected on the base of the box.
@@ -230,6 +260,9 @@ impl StylePatch {
              contour_count => contour_count, grid => grid, arrow_density => density,
              arrows => arrows, streamlines => streamlines, trail => trail, flow => flow, label => label,
              progress => progress, svd_steps => svd);
+        if let Some(m) = self.colormap {
+            s.colormap = m.into();
+        }
         if let Some(d) = self.dash {
             s.dash = match d {
                 DashArg::Solid => Dash::Solid,

@@ -264,6 +264,41 @@ pub(crate) fn lex_complex(input: &str) -> Result<Vec<Token>, SynError> {
     Ok(out)
 }
 
+/// En las filas de una EDP, `u_xx` es una derivada y no `u_x · x`.
+pub fn lex_pde(input: &str) -> Result<Vec<Token>, SynError> {
+    let mut out: Vec<Token> = Vec::new();
+    for t in lex(input)? {
+        if let (Tok::Ident(d, 0), Some(last)) = (&t.tok, out.last_mut()) {
+            if matches!(&**d, "x" | "y" | "t") && last.pos + last.len == t.pos {
+                if let Tok::Ident(n, 0) = &last.tok {
+                    if let Some((v, k)) = split_derivative(n) {
+                        // Con llaves el subíndice ya está completo.
+                        if input.chars().nth(t.pos - 1) != Some('}') {
+                            last.tok = Tok::Ident(sym(&derivative(v, &format!("{k}{d}"))), 0);
+                            last.len += t.len;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.push(t);
+    }
+    Ok(out)
+}
+
+/// Nombre canónico de una derivada: `u_{xx}`.
+pub fn derivative(var: &str, d: &str) -> String {
+    format!("{var}_{{{d}}}")
+}
+
+/// Incógnita y derivada que nombra `u_{xx}`; `None` si no lo es.
+pub fn split_derivative(name: &str) -> Option<(&str, &str)> {
+    let (v, d) = name.strip_suffix('}')?.split_once("_{")?;
+    let own = !d.is_empty() && d.chars().all(|c| matches!(c, 'x' | 'y' | 't'));
+    (own && !v.is_empty()).then_some((v, d))
+}
+
 pub fn lex(input: &str) -> Result<Vec<Token>, SynError> {
     let c: Vec<char> = input.chars().collect();
     let mut out = Vec::new();

@@ -16,7 +16,9 @@ use egui::{
 };
 use mathaxis_core::{
     document::{Coords, SimView, ViewMode},
-    examples, presets, S,
+    examples,
+    model::FractalSet,
+    presets, S,
 };
 
 /// Alto de la barra superior.
@@ -45,6 +47,10 @@ const OBJECTS: &[Cmd] = &[
     Cmd::Complex,
     Cmd::Matrix,
     Cmd::Ode,
+    Cmd::Pde,
+    Cmd::Fractal(FractalSet::Mandelbrot),
+    Cmd::Fractal(FractalSet::Julia),
+    Cmd::Fractal(FractalSet::Newton),
 ];
 
 fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
@@ -281,7 +287,10 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
             (S::GroupSee, vec![tool(Tool::Transform)]),
         ],
         RibbonTab::Dynamics => vec![
-            (S::GroupSystem, vec![Do(Cmd::Ode), Do(Cmd::Map), Presets]),
+            (
+                S::GroupSystem,
+                vec![Do(Cmd::Ode), Do(Cmd::Pde), Do(Cmd::Map), Presets],
+            ),
             (S::Integrator, vec![Method, Tolerance]),
             (
                 S::GroupSimulate,
@@ -301,6 +310,8 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
                     view(SimView::Sweep),
                     view(SimView::Bifurcation),
                     view(SimView::Poincare),
+                    view(SimView::Basins),
+                    view(SimView::Lyapunov),
                 ],
             ),
         ],
@@ -1026,7 +1037,9 @@ impl App {
         let system = self.system();
         let why = match (&system, s) {
             (None, _) => Some(S::WhySystem),
-            (Some((_, src)), Slot::Method | Slot::Tolerance) if src.is_map() => Some(S::WhyOde),
+            (Some((_, src)), Slot::Method | Slot::Tolerance) if src.is_map() || src.is_pde() => {
+                Some(S::WhyOde)
+            }
             _ => None,
         };
         let icon = match s {

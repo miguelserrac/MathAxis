@@ -117,6 +117,7 @@ ops! {
     List "list" 1 500, Steps "[...]" 2 3, Element "[]" 2 2, Each "for" 2 7,
     Random "random" 1 2, Randn "randn" 1 2,
     Re "re" 1 1, Im "im" 1 1, Arg "arg" 1 1, Conj "conj" 1 1,
+    Mandelbrot "mandelbrot" 1 2, Julia "julia" 1 2,
 }
 
 impl OpKind {
@@ -136,7 +137,7 @@ impl OpKind {
 
     /// Solo tiene sentido con números complejos.
     pub fn is_complex(self) -> bool {
-        self >= OpKind::Re && self <= OpKind::Conj
+        self >= OpKind::Re && self <= OpKind::Julia
     }
 
     /// Palabra que no existía en los proyectos de la versión 1 del formato.

@@ -125,6 +125,21 @@ pub fn series(tracks: &[Track], time: Option<f64>) -> Vec<Piece> {
     out
 }
 
+/// Mayor exponente de Lyapunov según el parámetro, con el cero marcado: por
+/// encima hay caos.
+pub fn exponent_curve(list: &[(f64, Option<f64>)]) -> Vec<Piece> {
+    let (Some(a), Some(b)) = (list.first(), list.last()) else {
+        return Vec::new();
+    };
+    let zero = Piece::new(Prim::Line(vec![[a.0, 0.0, 0.0], [b.0, 0.0, 0.0]]));
+    let mut out = vec![zero.tone(Tone::Muted).width(0.5)];
+    for part in list.split(|p| p.1.is_none()).filter(|p| p.len() > 1) {
+        let line = part.iter().map(|p| [p.0, p.1.unwrap_or(0.0), 0.0]);
+        out.push(Piece::new(Prim::Line(line.collect())).width(0.6));
+    }
+    out
+}
+
 /// Diagrama de telaraña de un mapa: la función, la diagonal y la órbita.
 pub fn cobweb(m: &MapSystem, orbit: &[f64], v: &Values, x: [f64; 2]) -> Result<Vec<Piece>, Msg> {
     let p = maps::compile_map(&m.var, &m.rhs)?;

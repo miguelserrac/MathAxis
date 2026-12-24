@@ -9,7 +9,7 @@ fn paint(z: vec2f) -> vec4f {
     let h = atan2(w.y, w.x);
     let t = atan(0.5 * m) * 0.63661977;
     var l = 0.64 + 0.32 * t;
-    if (item.look.x > 0.5) {
+    if (item.look[0].x > 0.5) {
         let p = m * 1.44269504;
         let q = h * 1.90985932;
         l *= 0.86 + 0.09 * (p - floor(p)) + 0.09 * (q - floor(q));

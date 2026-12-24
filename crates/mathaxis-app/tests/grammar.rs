@@ -135,3 +135,26 @@ fn degrees_clock_and_samples_from_the_window() {
     w.exec(Cmd::Undo);
     assert_eq!(w.app().doc.seed, seed);
 }
+
+#[test]
+fn fractals_in_the_window() {
+    let mut w = Window::open([1440.0, 900.0]);
+    for (row, name) in [
+        ("complex: mandelbrot(z^2 + c)", "fractal-mandelbrot"),
+        ("complex: julia(z^2 - 0.8 + 0.156i)", "fractal-julia"),
+        ("complex: newton(z^5 - z^2 + 1)", "fractal-newton"),
+    ] {
+        start(&mut w, &[row]);
+        w.settle();
+        sound(&mut w);
+        w.shot(name);
+    }
+    // Con mucho zoom, la imagen pasa a doble precisión.
+    start(&mut w, &["complex: mandelbrot(z^2 + c, 600)"]);
+    w.app().hub.session.lock().transient(|d| {
+        d.view.plane.center = [-0.743643887037151, 0.131825904205330];
+        d.view.plane.width = 4e-8;
+    });
+    w.settle();
+    w.shot("fractal-profundo");
+}

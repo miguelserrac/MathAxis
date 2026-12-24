@@ -6,6 +6,7 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 use mathaxis_core::{
     data::FitShape,
     document::{Coords, Method, SimView, SpaceMode, ViewMode},
+    model::FractalSet,
     S,
 };
 use std::path::PathBuf;
@@ -106,7 +107,10 @@ pub enum Cmd {
     Trail,
     ClearTrails,
     Ode,
+    /// Ecuación en derivadas parciales con sus condiciones.
+    Pde,
     Map,
+    Fractal(FractalSet),
     /// Una curva por cada valor de una lista.
     Family,
     Sequence,
@@ -248,6 +252,8 @@ impl Cmd {
             Cmd::Trail => I::Trail,
             Cmd::ClearTrails => I::Trash,
             Cmd::Ode => I::Ode,
+            Cmd::Pde => I::Pde,
+            Cmd::Fractal(_) => I::Fractal,
             Cmd::Map => I::Map,
             Cmd::Family => I::Sweep,
             Cmd::Sequence => I::Series,
@@ -264,6 +270,8 @@ impl Cmd {
             Cmd::SimView(SimView::Sweep) => I::Sweep,
             Cmd::SimView(SimView::Bifurcation) => I::Bifurcation,
             Cmd::SimView(SimView::Poincare) => I::Poincare,
+            Cmd::SimView(SimView::Basins) => I::Basins,
+            Cmd::SimView(SimView::Lyapunov) => I::Lyapunov,
             Cmd::Mesh(_) => I::Cube,
             Cmd::Image | Cmd::CopyImage => I::Image,
             Cmd::Data(_) => I::Table,
@@ -344,6 +352,10 @@ impl Cmd {
             Cmd::Trail => S::LeaveTrail,
             Cmd::ClearTrails => S::ClearTrails,
             Cmd::Ode => S::OdeSystem,
+            Cmd::Pde => S::PdeLabel,
+            Cmd::Fractal(FractalSet::Mandelbrot) => S::Mandelbrot,
+            Cmd::Fractal(FractalSet::Julia) => S::Julia,
+            Cmd::Fractal(FractalSet::Newton) => S::NewtonFractal,
             Cmd::Map => S::MapSystem,
             Cmd::Family => S::FamilyRow,
             Cmd::Sequence => S::SequenceRow,
@@ -365,6 +377,8 @@ impl Cmd {
             Cmd::SimView(SimView::Sweep) => S::Sweep,
             Cmd::SimView(SimView::Bifurcation) => S::Bifurcation,
             Cmd::SimView(SimView::Poincare) => S::Poincare,
+            Cmd::SimView(SimView::Basins) => S::Basins,
+            Cmd::SimView(SimView::Lyapunov) => S::Lyapunov,
             Cmd::Mesh(MeshFormat::StlBinary) => S::ExportStl,
             Cmd::Mesh(MeshFormat::StlAscii) => S::ExportStlText,
             Cmd::Mesh(MeshFormat::Obj) => S::ExportObj,

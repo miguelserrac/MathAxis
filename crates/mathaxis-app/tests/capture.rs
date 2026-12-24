@@ -2,6 +2,7 @@
 
 use mathaxis_app::capture::{shoot, Shot};
 use mathaxis_core::examples;
+use mathaxis_render::capture::Image;
 use std::collections::HashSet;
 
 #[test]
@@ -66,11 +67,64 @@ fn transparent_and_oversized_shots() {
 /// los píxeles: se calcula con doble precisión y el dibujo debe ser el mismo.
 #[test]
 fn domain_colouring_matches_in_both_precisions() {
-    use mathaxis_core::{Command, Session};
+    let near = plane(&["complex: w = (z^2-1)/(z^2+1) + sin(z)/3"], 0.0, "");
+    let far = plane(
+        &["complex: w = ((z-65536)^2-1)/((z-65536)^2+1) + sin(z-65536)/3"],
+        65536.0,
+        "",
+    );
+    // Solo cambian los bordes de las bandas, que la GPU suaviza.
+    alike(&near, &far, 40, 12);
+}
+
+/// Lo mismo con los fractales y las cuencas, que repiten miles de operaciones.
+#[test]
+fn fractals_and_basins_match_in_both_precisions() {
+    let a = plane(&["complex: mandelbrot(z^2 + c)"], 0.0, "");
+    let b = plane(&["complex: mandelbrot(z^2 + c - 65536)"], 65536.0, "");
+    alike(&a, &b, 30, 12);
+    let a = plane(&["x' = y", "y' = x - x^3 - 0.3 y"], 0.0, "x");
+    let b = plane(
+        &[
+            "x' = y",
+            "y' = x - 65536 - (x - 65536)^3 - 0.3 y",
+            "x(0) = 65537",
+        ],
+        65536.0,
+        "x",
+    );
+    alike(&a, &b, 6, 12);
+}
+
+/// Los dos dibujos difieren como mucho en uno de cada `part` píxeles.
+fn alike(a: &Image, b: &Image, colors: usize, part: usize) {
+    assert_eq!((a.width, a.height), (300, 200));
+    let mut hues = std::collections::HashSet::new();
+    let mut wrong = 0;
+    for (a, b) in a.rgba.chunks(4).zip(b.rgba.chunks(4)) {
+        hues.insert([a[0] / 32, a[1] / 32, a[2] / 32]);
+        wrong += usize::from((0..3).any(|k| a[k].abs_diff(b[k]) > 12));
+    }
+    assert!(hues.len() > colors, "{}", hues.len());
+    assert!(wrong < 300 * 200 / part, "{wrong}");
+}
+
+/// Plano sin ejes alrededor de `(x, 0)`; las cuencas de `system`, si lo hay.
+fn plane(rows: &[&str], x: f64, system: &str) -> Image {
+    use mathaxis_core::{document::SimView, Command, Session};
     let (_, device, queue) = mathaxis_render::capture::headless().unwrap();
-    let draw = |text: &str, x: f64| {
+    let draw = || {
         let mut s = Session::default();
-        s.execute(Command::add(text), "").unwrap();
+        for r in rows {
+            s.execute(Command::add(*r), "").unwrap();
+        }
+        if !system.is_empty() {
+            let m = mathaxis_core::Model::build(s.doc());
+            let mut sim = s.doc().simulation(&m.systems[0].key());
+            sim.view = SimView::Basins;
+            s.execute(Command::SetSimulation(Box::new(sim)), "")
+                .unwrap();
+        }
         let mut doc = s.doc().as_ref().clone();
         doc.view.mode = mathaxis_core::document::ViewMode::D2;
         doc.view.plane.center = [x, 0.0];
@@ -86,19 +140,5 @@ fn domain_colouring_matches_in_both_precisions() {
         };
         shoot(&device, &queue, &doc, &Default::default(), &shot).unwrap()
     };
-    let near = draw("complex: w = (z^2-1)/(z^2+1) + sin(z)/3", 0.0);
-    let far = draw(
-        "complex: w = ((z-65536)^2-1)/((z-65536)^2+1) + sin(z-65536)/3",
-        65536.0,
-    );
-    assert_eq!((near.width, near.height), (300, 200));
-    let mut hues = std::collections::HashSet::new();
-    let mut wrong = 0;
-    for (a, b) in near.rgba.chunks(4).zip(far.rgba.chunks(4)) {
-        hues.insert([a[0] / 32, a[1] / 32, a[2] / 32]);
-        wrong += usize::from((0..3).any(|k| a[k].abs_diff(b[k]) > 12));
-    }
-    assert!(hues.len() > 40, "{}", hues.len());
-    // Solo cambian los bordes de las bandas, que la GPU suaviza.
-    assert!(wrong < 300 * 200 / 12, "{wrong}");
+    draw()
 }

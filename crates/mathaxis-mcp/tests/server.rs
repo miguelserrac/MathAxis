@@ -143,7 +143,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 44);
+    assert_eq!(tools.len(), 47);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -459,6 +459,107 @@ fn dynamics() {
 }
 
 #[test]
+fn chaos_and_basins() {
+    let r = start(McpConfig::default());
+    let map = json!(["map: x -> r x (1 - x)", "x(0) = 0.3"]);
+    let v = r.ok(
+        "lyapunov",
+        json!({ "equations": map, "parameters": { "r": 4 }, "show": false }),
+    );
+    close(&v["exponents"][0], 2f64.ln(), 0.01);
+    assert_eq!(v["motion"], "chaotic");
+    let v = r.ok(
+        "lyapunov",
+        json!({ "equations": map, "parameter": "r", "from": 2.5, "to": 4, "max_points": 4 }),
+    );
+    assert_eq!(v["rows"].as_array().unwrap().len(), 4);
+    close(&v["rows"][0][1], 0.5f64.ln(), 1e-6);
+    assert!(r
+        .bad("lyapunov", json!({ "equations": map, "parameter": "r" }))
+        .contains("from"));
+    let well = json!(["x' = y", "y' = x - x^3 - c y"]);
+    let args = json!({ "equations": well, "parameters": { "c": 0.3 }, "x": [-3, 3], "y": [-3, 3] });
+    let v = r.ok("basins", args);
+    let list = v["attractors"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["type"], "fixed_point");
+    close(&list[0]["at"][0], -1.0, 1e-9);
+    close(&list[0]["share"], 0.5, 0.01);
+    r.bad(
+        "basins",
+        json!({ "equations": map, "x": [0, 1], "y": [0, 1] }),
+    );
+    let v = r.ok(
+        "add_expression",
+        json!({ "inputs": ["complex: julia(z^2 - 0.8 + 0.156i)"] }),
+    );
+    assert_eq!(v["added"][0]["kind"], "fractal");
+    let id = &v["added"][0]["id"];
+    let style = json!({ "colormap": "viridis" });
+    r.ok("update_expression", json!({ "id": id, "style": style }));
+}
+
+#[test]
+fn partial_differential_equations() {
+    let r = start(McpConfig::default());
+    // Calor en una barra con un valor conocido.
+    let heat = json!([
+        "pde: u_t = u_xx, x = 0..1, t = 0..0.2",
+        "u(x, 0) = sin(pi x)",
+        "u(0, t) = 0",
+        "u(1, t) = 0"
+    ]);
+    let v = r.ok(
+        "solve_pde",
+        json!({ "equations": heat, "at": [{ "x": 0.5, "t": 0.1 }], "max_points": 3 }),
+    );
+    close(&v["values"][0]["u"], 0.372707838853438, 1e-6);
+    assert!(v["error_estimate"].as_f64().unwrap() < 1e-5);
+    assert_eq!(
+        (&v["stable"], &v["stop"]),
+        (&json!(true), &json!("completed"))
+    );
+    assert_eq!(v["final_profile"].as_array().unwrap().len(), 3);
+    assert_eq!(v["ids"].as_array().unwrap().len(), 4);
+    // Un paso fijo demasiado grande se señala.
+    let v = r.ok(
+        "solve_pde",
+        json!({ "step": 0.001, "nodes": 100, "show": false }),
+    );
+    assert_eq!(v["stable"], false);
+    // Un equilibrio no tiene tiempo.
+    let plate = json!([
+        "pde: laplacian(u) = 0",
+        "u(0, y) = y",
+        "u(1, y) = y",
+        "u(x, 0) = 0",
+        "u(x, 1) = 1"
+    ]);
+    let v = r.ok(
+        "solve_pde",
+        json!({ "equations": plate, "nodes": 32, "at": [{ "x": 0.3, "y": 0.25 }],
+            "drawing": "surface" }),
+    );
+    close(&v["values"][0]["u"], 0.25, 1e-9);
+    assert_eq!(v["scheme"], "newton_equilibrium");
+    // Lo que no se puede resolver se explica.
+    let back = json!(["pde: w_t = -w_xx", "w(x, 0) = x"]);
+    assert!(r
+        .bad("solve_pde", json!({ "equations": back }))
+        .contains("well posed"));
+    let none = json!(["pde: w_t = w_xx"]);
+    assert!(r
+        .bad("solve_pde", json!({ "equations": none }))
+        .contains("w(x, 0)"));
+    r.bad(
+        "solve_pde",
+        json!({ "equations": ["x' = x"], "show": false }),
+    );
+    r.bad("simulate_ode", json!({ "equations": heat }));
+    r.ok("undo", json!({}));
+}
+
+#[test]
 fn files_are_protected() {
     let dir = tempfile::tempdir().unwrap();
     let (a, b) = (dir.path().join("a"), dir.path().join("b"));
@@ -612,7 +713,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 44);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 47);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -668,7 +769,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 44);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 47);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();

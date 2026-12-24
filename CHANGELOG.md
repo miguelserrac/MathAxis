@@ -78,7 +78,18 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - **Sucesos**: cruces por cero de funciones de los estados, que se marcan y pueden
   detener la solución.
 - **Secciones de Poincaré** en 2D y 3D.
-- Sistemas preparados: Duffing, Robertson y Van der Pol rígido.
+- **Exponentes de Lyapunov** con su error estándar, y **cuencas de atracción** con los
+  atractores que las forman.
+- **Fractales** de Mandelbrot, Julia y Newton de cualquier fórmula, en la GPU y con
+  zoom: `complex: mandelbrot(z^2 + c)`.
+- **Ecuaciones en derivadas parciales** en 1D y 2D, `pde: u_t = 0.1 u_xx`, con sus
+  condiciones en filas aparte: calor, ondas, advección, reacción y difusión, Laplace y
+  Poisson. Se animan como perfil, mapa de color o superficie y muestran su estabilidad y
+  su error estimado; un problema mal planteado se rechaza con su motivo.
+- Mapas de color Viridis, Cividis, Magma, gris y uno para cantidades con signo.
+- MCP: `lyapunov`, `basins` y `solve_pde`.
+- Sistemas preparados: Duffing, Robertson, Van der Pol rígido, doble pozo, calor, cuerda
+  vibrante, Burgers, membrana, Laplace y Gray-Scott.
 - MCP: `poincare_section`; `events` y los métodos `radau` y `auto` en
   `simulate_ode`.
 - MCP: `set_space_mode` y `fit_view`; `target` en `set_camera`, `fit` en

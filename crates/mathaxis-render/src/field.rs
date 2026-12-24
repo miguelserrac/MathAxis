@@ -4,6 +4,7 @@
 use crate::{gpu::FORMAT, wgsl};
 use bytemuck::{Pod, Zeroable};
 use mathaxis_core::{
+    colormap::Colormap,
     expr::{Expr, Sym},
     program::Program,
     strings::{Msg, S},
@@ -50,6 +51,45 @@ impl FieldShader {
         Ok(FieldShader::finish(src, p.ops.len() as f64 + 60.0, &p))
     }
 
+    /// Fractal que repite `p`, de [`Program::iteration`], hasta `count` veces.
+    pub fn escape(p: &Program, count: u32) -> Result<FieldShader, Msg> {
+        FieldShader::repeated(
+            p,
+            2,
+            f64::from(count),
+            8.0,
+            include_str!("shaders/escape.wgsl"),
+        )
+    }
+
+    /// Cuencas de atracción de un sistema con sus cuatro coordenadas, que se
+    /// integra con `steps` pasos de Runge-Kutta.
+    pub fn basins(p: &Program, steps: u32) -> Result<FieldShader, Msg> {
+        // Casi todos los puntos llegan mucho antes del último paso.
+        let n = 2.0 * f64::from(steps);
+        FieldShader::repeated(p, 4, n, 12.0, include_str!("shaders/basins.wgsl"))
+    }
+
+    fn repeated(
+        p: &Program,
+        outs: usize,
+        times: f64,
+        extra: f64,
+        paint: &str,
+    ) -> Result<FieldShader, Msg> {
+        if p.ops.len() > MAX_OPS / 4 {
+            return Err(S::TooComplex.into());
+        }
+        let mut src = String::from(include_str!("shaders/field.wgsl"));
+        src += &format!("var<private> o: array<f32, {outs}>;\n");
+        src += &Colormap::wgsl();
+        src += wgsl::HELPERS;
+        src += &wgsl::function(p, "value", outs)?;
+        src += paint;
+        let each = p.ops.len() as f64 + extra;
+        Ok(FieldShader::finish(src, times * each + 40.0, p))
+    }
+
     fn finish(source: String, ops: f64, p: &Program) -> FieldShader {
         let mut h = DefaultHasher::new();
         source.hash(&mut h);
@@ -72,12 +112,23 @@ pub struct Raster {
     pub range: [[f64; 2]; 2],
 }
 
+/// Ajustes de un dibujo, con el significado que les da su sombreador.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub look: [[f32; 4]; 4],
+    /// Raíces o atractores, con su número.
+    pub points: Vec<([f32; 4], f32)>,
+}
+
+/// Puntos que caben en [`Look`].
+pub const MAX_POINTS: usize = 64;
+
 #[derive(Clone, Debug)]
 pub enum Source {
     Shader {
         shader: Arc<FieldShader>,
         params: Vec<f32>,
-        look: [f32; 4],
+        look: Look,
     },
     Raster(Arc<Raster>),
 }
@@ -113,9 +164,11 @@ impl Field {
                 look,
             } => {
                 shader.key.hash(&mut h);
+                let points = look.points.iter().flat_map(|(p, t)| p.iter().chain([t]));
                 params
                     .iter()
-                    .chain(look)
+                    .chain(look.look.iter().flatten())
+                    .chain(points)
                     .for_each(|x| x.to_bits().hash(&mut h));
                 self.size.hash(&mut h);
                 for x in self.center.iter().chain(&self.unit) {
@@ -136,8 +189,10 @@ pub type Broken = Arc<Mutex<HashSet<u64>>>;
 struct Block {
     view: [f32; 4],
     size: [f32; 4],
-    look: [f32; 4],
+    look: [[f32; 4]; 4],
     params: [[f32; 4]; 16],
+    points: [[f32; 4]; MAX_POINTS],
+    tags: [[f32; 4]; MAX_POINTS / 4],
 }
 
 #[repr(C)]
@@ -567,7 +622,7 @@ impl Fields {
                         // Al menos una franja por fotograma, para acabar siempre.
                         let can = (self.left / row).max(f64::from(size[1]) / 256.0);
                         let rows = (can as u32).clamp(1, size[1] - l.rows);
-                        self.strip(queue, &pipe, &l, f, params, *look, samples, rows);
+                        self.strip(queue, &pipe, &l, f, params, look, samples, rows);
                         l.rows += rows;
                         self.left -= row * f64::from(rows);
                         if self.sync {
@@ -607,7 +662,7 @@ impl Fields {
         l: &Layer,
         f: &Field,
         params: &[f32],
-        look: [f32; 4],
+        look: &Look,
         samples: f32,
         rows: u32,
     ) {
@@ -621,9 +676,15 @@ impl Fields {
                 (f.unit[1] * j) as f32,
             ],
             size: [l.size[0] as f32, l.size[1] as f32, samples, f.opacity],
-            look,
+            look: look.look,
             params: [[0.0; 4]; 16],
+            points: [[0.0; 4]; MAX_POINTS],
+            tags: [[0.0; 4]; MAX_POINTS / 4],
         };
+        for (i, (p, t)) in look.points.iter().take(MAX_POINTS).enumerate() {
+            b.points[i] = *p;
+            b.tags[i / 4][i % 4] = *t;
+        }
         for (i, x) in params.iter().take(64).enumerate() {
             b.params[i / 4][i % 4] = *x;
         }
@@ -735,6 +796,32 @@ pub fn domain_color(w: [f64; 2], grid: bool) -> Option<[f64; 3]> {
         l *= 0.86 + 0.09 * (p - p.floor()) + 0.09 * (q - q.floor());
     }
     Some(oklch(l, 0.13 * (1.0 - t.powi(4)), h + 0.95))
+}
+
+const HUES: [f64; 12] = [
+    0.95, 4.45, 2.6, 5.4, 1.65, 0.35, 3.5, 4.95, 1.3, 5.95, 2.1, 4.0,
+];
+
+/// Color de la raíz o del atractor `k` con la claridad `l`.
+pub fn category(k: usize, l: f64) -> [f64; 3] {
+    oklch(l, 0.13, HUES[k % HUES.len()])
+}
+
+/// Color de un punto cuya órbita se escapa tras `k` iteraciones.
+pub fn escape_color(k: f64, m: Colormap) -> [u8; 3] {
+    let t = 0.5 - 0.5 * (std::f64::consts::FRAC_PI_2 * (k.max(3.0) / 3.0).log2()).cos();
+    m.rgb(t)
+}
+
+/// Color de un punto que llega a la raíz `at` tras `k` iteraciones.
+pub fn root_color(at: Option<usize>, k: f64) -> [f64; 3] {
+    let l = 0.34 + 0.44 * (-0.11 * k).exp();
+    at.map_or_else(|| oklch(l, 0.0, 0.0), |i| category(i, l))
+}
+
+/// Color de un punto que llega al atractor `at` en `t` escalas de tiempo.
+pub fn arrival_color(at: usize, t: f64) -> [f64; 3] {
+    category(at, 0.42 + 0.34 * (-t).exp())
 }
 
 /// Codificación sRGB de una luz lineal.

@@ -131,3 +131,45 @@ fn a_section_is_suggested_for_every_preset() {
         }
     }
 }
+
+#[test]
+fn basins_and_exponents() {
+    let mut w = Window::open([1440.0, 900.0]);
+    start(
+        &mut w,
+        &["x' = y", "y' = x - x^3 - 0.15 y + 0.3 x^2", "x(0) = 2"],
+    );
+    w.exec(Cmd::SimView(SimView::Basins));
+    w.settle();
+    w.shot("cuencas");
+    start(
+        &mut w,
+        &[
+            "theta'' = -sin(theta) - 0.2 theta' + 0.3 cos(t)",
+            "theta(0) = 1",
+        ],
+    );
+    w.exec(Cmd::SimView(SimView::Basins));
+    w.settle();
+    w.shot("cuencas-forzado");
+    start(&mut w, &["map: x -> r x (1 - x)", "r = 3.7", "x(0) = 0.4"]);
+    w.exec(Cmd::SimView(SimView::Lyapunov));
+    w.settle();
+    w.shot("lyapunov-mapa");
+    start(
+        &mut w,
+        &[
+            "x' = 10 (y - x)",
+            "y' = x (r - z) - y",
+            "z' = x y - 8/3 z",
+            "r = 28",
+            "x(0) = 1",
+            "y(0) = 1",
+            "z(0) = 1",
+        ],
+    );
+    let key = w.app().engine.source(0).unwrap().key();
+    w.app().forms.exponents.insert(key);
+    w.settle();
+    w.shot("lyapunov-lorenz");
+}

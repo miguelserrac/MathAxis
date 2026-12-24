@@ -3,6 +3,7 @@
 
 pub mod build;
 pub mod calculus;
+pub mod colormap;
 pub mod complex;
 pub mod data;
 pub mod document;

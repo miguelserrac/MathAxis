@@ -214,9 +214,9 @@ impl App {
         let Some(c) = cursor else { return };
         let world = m.to_world(c);
         self.viewer.readout = stage::pair(world[0], world[1]);
-        if let Some(i) = self.engine.complex_row(&doc, self.index()) {
-            if let Some(w) = self.engine.complex_at(i, world) {
-                self.viewer.readout = stage::complex_text(world, w);
+        if let Some(i) = self.engine.picture_row(&doc, self.index()) {
+            if let Some(r) = self.engine.read_picture(&doc, i, world) {
+                self.viewer.readout = stage::reading(world, &r, self.lang());
             }
         }
         let spot = if let Some((_, k)) = near {
@@ -919,7 +919,7 @@ impl App {
         let src = self.engine.source(i)?;
         let key = src.key();
         let sim = self.doc.simulation(&key);
-        if !sim.view.moves() {
+        if !sim.view.moves() && !src.is_pde() {
             return None;
         }
         let (from, to) = self.engine.span(&key)?;
@@ -1124,7 +1124,7 @@ fn chip(ui: &mut Ui, view: Rect, text: &str, button: Option<&str>, t: &Tokens) -
     });
     let w = g.size().x + 20.0 + b.map_or(0.0, |b| b + 34.0);
     // Bajo los controles si el visor es estrecho.
-    let y = if view.width() > w + 440.0 { 24.0 } else { 88.0 };
+    let y = if view.width() > w + 540.0 { 24.0 } else { 88.0 };
     let r = Rect::from_center_size(pos2(view.center().x, view.top() + y), vec2(w, 30.0));
     ui.painter().rect(
         r,

@@ -53,7 +53,7 @@ impl Engine {
             let s = self.source(i)?;
             let sim = doc.simulation(&s.key());
             let ax = dynamics::axes(&sim, s.states().len(), 2);
-            (sim.view == SimView::Phase).then_some((sim, ax))
+            matches!(sim.view, SimView::Phase | SimView::Basins).then_some((sim, ax))
         }) {
             let r = self.solution(&sim.system)?.clone();
             let mut b = [None; 3];
@@ -88,6 +88,17 @@ impl Engine {
         let mut list = self.plane(doc, w);
         if let Some(o) = only {
             list.retain(|(i, _)| o.contains(i));
+        }
+        // Una EDP ocupa su dominio, y sus perfiles la altura de toda la evolución.
+        for i in self.leaders(doc) {
+            if !self.source(i).is_some_and(|s| s.is_pde()) || only.is_some_and(|o| !o.contains(&i))
+            {
+                continue;
+            }
+            list.retain(|(k, _)| *k != i);
+            if let Some(b) = self.pde_extent(doc, i) {
+                box2 = [0, 1].map(|k| join(box2[k], Some(b[k])));
+            }
         }
         for (i, pieces) in &list {
             if let Some((_, r)) = fixed.filter(|f| f.0 == *i) {
@@ -177,6 +188,17 @@ impl Engine {
                 }
             }
         }
+        // Una imagen llena la vista: se muestra la zona con más detalle.
+        for i in 0..self.model.rows.len() {
+            if only.is_some_and(|o| !o.contains(&i)) || !self.drawable(doc, i) {
+                continue;
+            }
+            if let Some(o) = self.orbits_of(doc, i) {
+                let v = self.values.clone();
+                let r = o.extent(&pieces::value(&v));
+                box2 = [0, 1].map(|k| join(box2[k], Some(r[k])));
+            }
+        }
         let aspect = size[1] / size[0];
         let data = data && box2.iter().all(Option::is_some);
         if system.is_none() && free && !data {
@@ -214,6 +236,9 @@ impl Engine {
         let mixed = system.is_some_and(|i| {
             self.source(i).is_some_and(|s| {
                 let sim = doc.simulation(&s.key());
+                if let Source::Pde(p) = &s {
+                    return p.dims == 1;
+                }
                 sim.mechanism == Mechanism::None || sim.view != SimView::Trajectory
             })
         });
@@ -274,6 +299,10 @@ impl Engine {
     pub fn clouds(&mut self, doc: &Document) -> Vec<(usize, Vec<[f64; 3]>)> {
         let mut out = Vec::new();
         for i in self.leaders(doc) {
+            let c = self.pde_cloud(doc, i);
+            if !c.is_empty() {
+                out.push((i, c));
+            }
             if let Some((_, l)) = self.system_space(doc, i) {
                 let mut p = Vec::new();
                 for x in l.iter() {

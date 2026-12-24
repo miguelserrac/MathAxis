@@ -1,6 +1,7 @@
 //! Sistemas dinámicos: del modelo a sus soluciones, barridos y diagramas.
 
 use crate::{
+    lyapunov::{self, Curve, Effort, Exponents},
     maps::{self, Diagram, Section, Sweep},
     ode::{self, Probe, System, Track},
     Control,
@@ -9,7 +10,7 @@ use mathaxis_core::{
     calculus,
     document::{Crossing, Mechanism, SectionKind, SimView, Simulation, SEQUENCE},
     expr::{Expr, Func, Sym},
-    model::{OdeSystem, Sequence},
+    model::{OdeSystem, PdeSystem, Sequence},
     num::{fmt_sig, Num},
     program::{eval_const, Program},
     simplify::simplify,
@@ -36,6 +37,8 @@ pub enum Source {
     Map(MapSystem),
     /// Sucesión que depende de varios términos anteriores o de su lugar.
     Terms(Sequence),
+    /// Ecuaciones en derivadas parciales; se resuelven en [`crate::pde`].
+    Pde(PdeSystem),
 }
 
 impl Source {
@@ -43,6 +46,7 @@ impl Source {
     pub fn of(m: &Model, i: usize) -> Option<Source> {
         match &m.rows.get(i)?.kind {
             Kind::Ode(k) | Kind::Init(k) => Some(Source::Ode(m.systems[*k].clone())),
+            Kind::Pde(k) | Kind::PdeCond(k) => Some(Source::Pde(m.pdes[*k].clone())),
             Kind::Map {
                 var,
                 rhs,
@@ -63,6 +67,7 @@ impl Source {
     pub fn key(&self) -> String {
         match self {
             Source::Ode(s) => s.key(),
+            Source::Pde(s) => s.key(),
             Source::Map(m) => match m.var.split_once("_{") {
                 Some((name, _)) => format!("{SEQUENCE}{name}"),
                 None => format!("map {}", m.var),
@@ -74,6 +79,7 @@ impl Source {
     pub fn states(&self) -> Vec<String> {
         match self {
             Source::Ode(s) => s.states.iter().map(|s| s.to_string()).collect(),
+            Source::Pde(s) => s.vars.iter().map(|s| s.to_string()).collect(),
             Source::Map(m) => vec![m.var.to_string()],
             Source::Terms(s) => vec![format!("{}_{{{}}}", s.name, s.letter)],
         }
@@ -81,13 +87,17 @@ impl Source {
 
     /// Avanza a pasos enteros, sin tiempo continuo.
     pub fn is_map(&self) -> bool {
-        !matches!(self, Source::Ode(_))
+        matches!(self, Source::Map(_) | Source::Terms(_))
+    }
+
+    pub fn is_pde(&self) -> bool {
+        matches!(self, Source::Pde(_))
     }
 
     /// Lugar del primer término.
     pub fn first(&self) -> i64 {
         match self {
-            Source::Ode(_) => 0,
+            Source::Ode(_) | Source::Pde(_) => 0,
             Source::Map(m) => m.first,
             Source::Terms(s) => s.first,
         }
@@ -197,6 +207,8 @@ pub struct Run {
     /// Lugar del primer término de la órbita.
     pub first: i64,
     pub cycle: Vec<f64>,
+    /// Mayor exponente de Lyapunov según el parámetro.
+    pub lyapunov: Curve,
 }
 
 /// Trayectorias que se dibujan como mucho en un barrido.
@@ -260,7 +272,7 @@ pub fn run(
     ctl: &Control,
 ) -> Result<Run, Msg> {
     let y = &sim.study;
-    let swept = matches!(sim.view, SimView::Bifurcation | SimView::Sweep) && !y.param.is_empty();
+    let swept = sim.view.is_study() && !y.param.is_empty();
     let range = |count: u32| Sweep {
         from: y.from,
         to: y.to,
@@ -272,6 +284,7 @@ pub fn run(
         ..Default::default()
     };
     match src {
+        Source::Pde(_) => return Err(S::PdeOwn.into()),
         Source::Map(m) => {
             let p = maps::compile_map(&m.var, &m.rhs)?;
             let b = p.bind(val);
@@ -282,7 +295,11 @@ pub fn run(
             let n = (sim.duration as usize).clamp(2, 5000);
             out.orbit = maps::orbit(&b, x0, n);
             out.cycle = maps::cycle(&b, x0);
-            if swept {
+            if swept && sim.view == SimView::Lyapunov {
+                let d = lyapunov::map_derivative(&m.var, &m.rhs)?;
+                out.lyapunov =
+                    lyapunov::map_sweep(&b, &d.bind(val), &y.param, &range(y.count), x0, ctl);
+            } else if swept {
                 let (skip, keep) = (y.transient as usize, y.keep as usize);
                 out.diagram = Some(maps::map_bifurcation(
                     &b,
@@ -319,6 +336,11 @@ pub fn run(
                 .bind(val)
                 .watch(events.map(|(p, c)| probe(p, c)).collect());
             let (t0, y0) = ode::initial(s, val)?;
+            if swept && sim.view == SimView::Lyapunov {
+                let r = range(y.count);
+                out.lyapunov = lyapunov::ode_sweep(&b, &y.param, &r, (t0, &y0), sim, ctl);
+                return Ok(out);
+            }
             if swept && sim.view == SimView::Bifurcation {
                 let kind = match y.section {
                     SectionKind::Maxima => Section::Maxima,
@@ -377,6 +399,34 @@ pub fn run(
     Ok(out)
 }
 
+/// Exponentes de Lyapunov de un sistema desde sus condiciones iniciales.
+pub fn exponents(
+    src: &Source,
+    sim: &Simulation,
+    val: &(dyn Fn(&str) -> Option<f64> + Sync),
+    effort: Effort,
+    ctl: &Control,
+) -> Result<Exponents, Msg> {
+    match src {
+        Source::Terms(_) => Err(S::WhyTerms.into()),
+        Source::Pde(_) => Err(S::PdeOwn.into()),
+        Source::Map(m) => {
+            let f = maps::compile_map(&m.var, &m.rhs)?;
+            let d = lyapunov::map_derivative(&m.var, &m.rhs)?;
+            let x0 = match &m.start {
+                Some(e) => eval_const(e, val)?,
+                None => 0.5,
+            };
+            lyapunov::map_exponent(&f.bind(val), &d.bind(val), x0, effort.skip, effort.steps)
+        }
+        Source::Ode(s) => {
+            let sys = System::new(s)?;
+            let (t0, y0) = ode::initial(s, val)?;
+            lyapunov::exponents(&sys.bind(val), t0, &y0, sim, effort, ctl)
+        }
+    }
+}
+
 impl Run {
     /// Sucesos de todas las trayectorias, en columnas.
     pub fn events(&self, key: &str) -> Table {
@@ -404,6 +454,12 @@ impl Run {
                 .iter()
                 .map(|p| vec![f64::from(p[0]), f64::from(p[1])])
                 .collect();
+            return t;
+        }
+        if sim.view == SimView::Lyapunov && !r.lyapunov.is_empty() {
+            let mut t = Table::new(key, &[&y.param, "lyapunov"]);
+            let row = |(p, l): &(f64, Option<f64>)| vec![*p, l.unwrap_or(f64::NAN)];
+            t.rows = r.lyapunov.iter().map(row).collect();
             return t;
         }
         if !r.orbit.is_empty() {

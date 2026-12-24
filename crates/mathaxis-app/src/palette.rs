@@ -15,7 +15,9 @@ use egui::{
 };
 use mathaxis_core::{
     document::{Coords, Method, SimView, SpaceMode, ViewMode},
-    examples, presets, S,
+    examples,
+    model::FractalSet,
+    presets, S,
 };
 
 #[derive(Default)]
@@ -87,7 +89,11 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::Sequence,
             Cmd::Complex,
             Cmd::Ode,
+            Cmd::Pde,
             Cmd::Map,
+            Cmd::Fractal(FractalSet::Mandelbrot),
+            Cmd::Fractal(FractalSet::Julia),
+            Cmd::Fractal(FractalSet::Newton),
         ],
     );
     add(
@@ -265,6 +271,8 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::SimView(SimView::Sweep),
             Cmd::SimView(SimView::Bifurcation),
             Cmd::SimView(SimView::Poincare),
+            Cmd::SimView(SimView::Basins),
+            Cmd::SimView(SimView::Lyapunov),
             Cmd::Method(Method::Auto),
             Cmd::Method(Method::Dopri5),
             Cmd::Method(Method::Radau),

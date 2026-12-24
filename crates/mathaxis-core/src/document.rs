@@ -1,6 +1,7 @@
 //! Documento: lo que se guarda, se deshace y comparten la interfaz y el servidor MCP.
 
 use crate::{
+    colormap::Colormap,
     data::{self, DataTable},
     expr::Expr,
     model::Model,
@@ -66,6 +67,8 @@ pub struct Style {
     pub opacity: f32,
     /// Color según la altura.
     pub by_height: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub colormap: Colormap,
     /// Curvas de nivel sobre la superficie.
     pub contours: bool,
     /// Curvas de nivel proyectadas en la base de la caja.
@@ -123,6 +126,7 @@ impl Default for Style {
             fill: Fill::Solid,
             opacity: 0.55,
             by_height: false,
+            colormap: Colormap::Ember,
             contours: false,
             projected: false,
             contour_count: 12,
@@ -619,14 +623,26 @@ pub enum SimView {
     Sweep,
     /// Cortes con la sección de [`Poincare`].
     Poincare,
+    /// A qué atractor llega cada punto del plano.
+    Basins,
+    /// Mayor exponente de Lyapunov según el parámetro de [`Study`].
+    Lyapunov,
 }
 
 impl SimView {
+    /// Recorre los valores de un parámetro.
+    pub fn is_study(self) -> bool {
+        matches!(
+            self,
+            SimView::Bifurcation | SimView::Sweep | SimView::Lyapunov
+        )
+    }
+
     /// Hay una solución que se puede recorrer en el tiempo.
     pub fn moves(self) -> bool {
         !matches!(
             self,
-            SimView::Bifurcation | SimView::Sweep | SimView::Poincare
+            SimView::Bifurcation | SimView::Sweep | SimView::Poincare | SimView::Lyapunov
         )
     }
 }
@@ -697,6 +713,45 @@ pub enum Mechanism {
 /// Comienzo del nombre de los sistemas que son sucesiones.
 pub const SEQUENCE: &str = "seq ";
 
+/// Condición de los bordes en los que el usuario no escribe ninguna.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeRule {
+    /// Derivada nula: nada entra ni sale.
+    #[default]
+    Insulated,
+    Zero,
+    Periodic,
+}
+
+/// Dibujo en el plano de una EDP de una dimensión.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PdeLook {
+    /// `u(x)` en el instante elegido.
+    #[default]
+    Profile,
+    /// Toda la solución con el tiempo en vertical.
+    Map,
+}
+
+/// Cálculo y dibujo de una EDP.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PdeOptions {
+    /// Intervalos de cada eje; 0 los elige el programa.
+    pub nodes: u32,
+    /// Paso de tiempo; 0 lo adapta a la tolerancia.
+    pub step: f64,
+    pub edges: EdgeRule,
+    pub look: PdeLook,
+    /// Incógnita que se dibuja.
+    pub shown: usize,
+}
+
+/// Intervalos por eje en una y dos dimensiones.
+pub const PDE_NODES: [std::ops::RangeInclusive<u32>; 2] = [8..=4000, 8..=512];
+
 /// Configuración de un sistema dinámico, asociada a sus variables.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -726,6 +781,8 @@ pub struct Simulation {
     pub events: Vec<Event>,
     #[serde(skip_serializing_if = "is_default")]
     pub poincare: Poincare,
+    #[serde(skip_serializing_if = "is_default")]
+    pub pde: PdeOptions,
 }
 
 impl Default for Simulation {
@@ -749,6 +806,7 @@ impl Default for Simulation {
             study: Study::default(),
             events: Vec::new(),
             poincare: Poincare::default(),
+            pde: PdeOptions::default(),
         }
     }
 }
@@ -768,6 +826,14 @@ impl Simulation {
             || self.duration > 1e6
             || self.rtol < 1e-13
         {
+            return Err(S::BadSimulation.into());
+        }
+        let q = &self.pde;
+        if q.nodes != 0 && !PDE_NODES[0].contains(&q.nodes) {
+            let [a, b] = [PDE_NODES[0].start(), PDE_NODES[0].end()].map(u32::to_string);
+            return Err(Msg::with(S::PdeNodesRange, [a, b]));
+        }
+        if !(q.step.is_finite() && q.step >= 0.0) {
             return Err(S::BadSimulation.into());
         }
         let y = &self.study;
@@ -1129,6 +1195,8 @@ pub enum Command {
         id: String,
         style: Style,
     },
+    /// Mapa de color de la fila que se acaba de añadir, aún sin `id` conocido.
+    PaintLast(Colormap),
     SetTextMode {
         id: String,
         on: bool,
@@ -1287,6 +1355,11 @@ fn apply(doc: &mut Document, c: Command) -> Result<Vec<String>, Msg> {
             parse_color(&color).ok_or_else(|| Msg::with(S::BadColor, [color.clone()]))?;
             let i = doc.index(&id)?;
             doc.expressions[i].color = color;
+        }
+        Command::PaintLast(m) => {
+            if let Some(r) = doc.expressions.last_mut() {
+                r.style.colormap = m;
+            }
         }
         Command::SetStyle { id, mut style } => {
             style.sanitize();
