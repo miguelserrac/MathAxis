@@ -13,7 +13,7 @@ use egui::Color32;
 use mathaxis_core::{
     calculus,
     document::{Document, Fill, Mechanism, Row, SimView, Simulation, SpaceMode, Style, View},
-    expr::Expr,
+    expr::{Expr, OpKind, Sym},
     geo::Geo,
     model::{calc_view, Calc, Curve, Dom, Kind, Model, Surface, SurfaceForm},
     program::eval_const,
@@ -91,6 +91,8 @@ pub struct Engine {
     pub trails: Trails,
     /// Construcción a medias, que se dibuja en el espacio.
     pub sketch: Vec<Piece>,
+    /// Parámetros que da cada ajuste, por fila.
+    fitted: std::collections::BTreeMap<String, Vec<(Sym, f64)>>,
     answers: Jobs<Option<Res<Answer>>>,
     flats: Jobs<Res<Vec<Piece>>>,
     solids: Jobs<Res<Solid>>,
@@ -148,6 +150,7 @@ impl Engine {
             play: HashMap::new(),
             trails: Trails::default(),
             sketch: Vec::new(),
+            fitted: Default::default(),
             answers: Jobs::new(notify.clone(), sync),
             flats: Jobs::new(notify.clone(), sync),
             solids: Jobs::new(notify.clone(), sync),
@@ -174,7 +177,8 @@ impl Engine {
     pub fn update(&mut self, doc: &Document) {
         let text = key(|k| {
             for r in &doc.expressions {
-                k.add(&r.id).add(&r.input).add(r.is_expression());
+                k.add(&r.id).add(&r.input).add(r.kind as u8);
+                k.add(r.data.as_ref().map(|d| d.stamp()));
             }
             for p in &doc.parameters {
                 k.add(&p.name);
@@ -202,14 +206,38 @@ impl Engine {
                 k.add(&p.name).num(p.value);
             }
         });
+        let base: Values = Arc::new(
+            doc.parameters
+                .iter()
+                .map(|p| (p.name.clone(), p.value))
+                .collect(),
+        );
+        self.fit_all(doc, &base);
+        let values = key(|k| {
+            k.add(values);
+            for (id, f) in &self.fitted {
+                k.add(id);
+                f.iter().for_each(|(n, x)| {
+                    k.add(n).num(*x);
+                });
+            }
+        });
         if values != self.values_key {
             self.values_key = values;
-            self.values = Arc::new(
-                doc.parameters
-                    .iter()
-                    .map(|p| (p.name.clone(), p.value))
-                    .collect(),
-            );
+            let mut all = (*base).clone();
+            for (i, _) in self.model.clone().fits() {
+                for (n, x) in self
+                    .fitted
+                    .get(&doc.expressions[i].id)
+                    .into_iter()
+                    .flatten()
+                {
+                    if self.model.fitted_by(n) == Some(i) {
+                        all.insert(n.to_string(), *x);
+                    }
+                }
+            }
+            self.values = Arc::new(all);
         }
         let live: HashSet<&str> = doc.expressions.iter().map(|r| r.id.as_str()).collect();
         self.converted
@@ -218,6 +246,46 @@ impl Engine {
         self.zones.retain(|k, _| live.contains(k.as_str()));
         if self.orbits.len() > 8 {
             self.orbits.clear();
+        }
+    }
+
+    /// Pide los ajustes, cuyos valores usan otras filas. Mientras se calcula uno
+    /// valen los que había.
+    fn fit_all(&mut self, doc: &Document, base: &Values) {
+        let model = self.model.clone();
+        let mut live = HashSet::new();
+        for (i, _) in model.fits() {
+            let r = &model.rows[i];
+            if r.error.is_some() || !r.missing.is_empty() {
+                continue;
+            }
+            let id = &doc.expressions[i].id;
+            let k = self.base_key(i, base);
+            let (kind, v) = (r.kind.clone(), base.clone());
+            let a = self.answers.get(id, k, &mut self.patience, move |ctl| {
+                answer(&kind, false, &value(&v), ctl)
+            });
+            match a.as_deref() {
+                Some(Some(Ok(a))) => {
+                    self.fitted.insert(id.clone(), a.fitted.clone());
+                }
+                Some(_) => continue,
+                None => {}
+            }
+            live.insert(id.clone());
+        }
+        self.fitted.retain(|id, _| live.contains(id));
+    }
+
+    /// Valores con los que se dibuja la fila `i`: un ajuste usa los suyos.
+    fn values_of(&self, doc: &Document, i: usize) -> Values {
+        match self.fitted.get(&doc.expressions[i].id) {
+            Some(f) if f.iter().any(|(n, _)| self.model.fitted_by(n) != Some(i)) => {
+                let mut v = (*self.values).clone();
+                v.extend(f.iter().map(|(n, x)| (n.to_string(), *x)));
+                Arc::new(v)
+            }
+            _ => self.values.clone(),
         }
     }
 
@@ -259,15 +327,18 @@ impl Engine {
 
     /// Clave de una fila con los valores de los parámetros que usa.
     fn row_key(&self, i: usize) -> u64 {
+        self.base_key(i, &self.values)
+    }
+
+    fn base_key(&self, i: usize, v: &Values) -> u64 {
         key(|k| {
             k.add(self.kinds[i]);
             let r = &self.model.rows[i];
             for n in self.row_uses(i) {
-                k.add(&n)
-                    .num(self.values.get(&n).copied().unwrap_or(f64::NAN));
+                k.add(&n).num(v.get(&n).copied().unwrap_or(f64::NAN));
             }
             if matches!(r.kind, Kind::Field(_)) {
-                k.num(self.values.get("t").copied().unwrap_or(0.0));
+                k.num(v.get("t").copied().unwrap_or(0.0));
             }
         })
     }
@@ -313,6 +384,7 @@ impl Engine {
         }
         let given = match r.kind {
             Kind::Calc(_) | Kind::Value(_) | Kind::Matrix(_) | Kind::Geo(_) => false,
+            Kind::Each(ref k, _) => !matches!(**k, Kind::Value(_)),
             // Las coordenadas escritas a mano ya se ven.
             Kind::Point(_) => !r.built,
             _ => true,
@@ -476,12 +548,13 @@ impl Engine {
                 s.streamlines,
                 s.projected,
             ));
-            k.add((s.grid, s.label, s.svd)).num(s.progress.into());
+            k.add((s.grid, s.label, s.svd, s.join, s.residuals))
+                .num(s.progress.into());
             k.debug(&s.domain);
         });
         let id = format!("{}{}", row.id, if w.solid { "|3" } else { "|2" });
         let (kind, style) = (self.model.rows[i].kind.clone(), row.style.clone());
-        let (v, w) = (self.values.clone(), *w);
+        let (v, w) = (self.values_of(doc, i), *w);
         let name = self.model.rows[i].name.clone().filter(|_| style.label);
         self.flats.get(&id, k, &mut self.patience, move |ctl| {
             let mut list = pieces::build(&kind, &style, &v, &w, ctl)?;
@@ -1155,7 +1228,7 @@ impl Engine {
         dark: bool,
     ) -> Option<(Shape, Place)> {
         let row = &doc.expressions[i];
-        let v = self.values.clone();
+        let v = self.values_of(doc, i);
         let val = value(&v);
         let dom = match &s.program {
             Some(p) => Some(self.surface_domain(doc, i, p, eye, zone)?),
@@ -1218,9 +1291,8 @@ impl Engine {
             ));
             k.add(row.style.fill as u8).num(row.style.opacity.into());
         });
-        let kind = Self::solid_kind(&self.model.rows[i].kind)?;
+        let (kind, values) = (Self::solid_kind(&self.model.rows[i].kind)?, v.clone());
         let (fill, opacity) = (row.style.fill, row.style.opacity);
-        let values = self.values.clone();
         let shape = self
             .meshes
             .get(&row.id, k, &mut self.patience, move |ctl| {

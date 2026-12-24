@@ -480,6 +480,7 @@ fn arbitrary_input_never_panics() {
                 folder: None,
                 collapsed: false,
                 text_mode: false,
+                data: None,
             });
         }
         let m = Model::build(&d);

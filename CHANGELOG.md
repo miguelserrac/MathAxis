@@ -46,6 +46,14 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
   diagonalización, cambio de base, exponencial y componentes principales, con su
   dibujo.
 - Las matrices también se pueden escribir con punto y coma: `[1, 2; 3, 4]`.
+- **Datos**, con su pestaña: tablas editables en la lista que se pegan desde una hoja
+  de cálculo o se importan de CSV, TSV y JSON, columnas calculadas, nubes de puntos
+  en 2D y 3D, medidas estadísticas e histogramas.
+- **Ajuste de modelos** lineales y no lineales, `y_1 ~ m x_1 + b`, con errores
+  estándar, R², residuos y aviso si no converge.
+- Interpolación lineal y con splines, y distribuciones normal, binomial, Poisson, t y
+  χ² con probabilidades sombreadas.
+- MCP: `import_data` y `fit_model`.
 - MCP: `solve`, `integrate_symbolic`, `limit`, `series` y `batch`, que ejecuta
   varias herramientas en un solo paso de deshacer; `steps` en las de cálculo, y más
   operaciones en `differentiate` y `linear_algebra`.
@@ -65,9 +73,8 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 ### Cambiado
 
 - Los arcos de valores notables son exactos: `acos(√2/2)` es `π/4`.
-- Las palabras de geometría y de cálculo nuevas, como `area`, `line` o `sum`, quedan
-  reservadas. Los
-  proyectos anteriores que las usaban como nombres se convierten al abrirlos.
+- Las palabras de geometría, cálculo y datos nuevas, como `area`, `line`, `sum` o
+  `mean`, quedan reservadas. Los proyectos anteriores que las usaban como nombres se convierten al abrirlos.
 - El método de integración predeterminado es el automático. En los sistemas que no
   son rígidos da los mismos resultados que Dormand-Prince.
 - Los proyectos usan `schema_version: 2`. Los de la versión 1 se convierten al

@@ -4,6 +4,7 @@
 
 mod batch;
 mod calc;
+mod data;
 mod dynamics;
 mod geometry;
 mod project;
@@ -12,7 +13,7 @@ mod view;
 
 use crate::{host::Host, hub::Hub, hub::LogEntry, hub::Request};
 use mathaxis_core::{
-    document::Session,
+    document::{Document, Session},
     geo::{Geo, Span, What},
     model::{Curve, Kind, SurfaceForm},
     parser::{parse_row, RowAst},
@@ -140,6 +141,7 @@ pub fn catalog() -> &'static [Tool] {
         let mut v = scene::tools();
         v.extend(geometry::tools());
         v.extend(calc::tools());
+        v.extend(data::tools());
         v.extend(dynamics::tools());
         v.extend(view::tools());
         v.extend(project::tools());
@@ -201,6 +203,20 @@ impl Scalar {
     }
 }
 
+/// Valores de los parámetros y de los que ajusta la escena.
+fn known<'a>(doc: &'a Document, m: &Model, ctl: &Control) -> impl Fn(&str) -> Option<f64> + 'a {
+    let fitted = mathaxis_numeric::fit::values(m, &|n| doc.value(n), ctl);
+    move |n| {
+        let own = || fitted.iter().find(|f| *f.0 == *n).map(|f| f.1);
+        doc.value(n).or_else(own)
+    }
+}
+
+/// Símbolo con valor en la escena: parámetro, resultado de un ajuste o columna.
+fn has_value(m: &Model, name: &str) -> bool {
+    m.is_param(name) || m.is_column(name) || m.fitted_by(name).is_some()
+}
+
 fn en(m: &Msg) -> String {
     m.text(Lang::En)
 }
@@ -260,6 +276,8 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::Start(_) => "map_initial_value",
         Kind::Func => "function",
         Kind::Calc(_) => "calculation",
+        Kind::Table(_) => "table",
+        Kind::Each(..) => "list",
     }
 }
 

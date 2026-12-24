@@ -1,6 +1,7 @@
 //! Resultado de una fila listo para mostrar: líneas con `=` o `≈`, error
 //! estimado, avisos y puntos destacados.
 
+pub mod data;
 mod figure;
 pub mod steps;
 pub mod study;
@@ -149,6 +150,8 @@ pub struct Answer {
     pub decimals: bool,
     /// Desarrollo del resultado, si lo dan las reglas.
     pub steps: Vec<steps::Development>,
+    /// Parámetros que da un ajuste.
+    pub fitted: Vec<(Sym, f64)>,
 }
 
 impl Answer {
@@ -256,6 +259,10 @@ pub fn answer(
         Kind::Calc(c) => calc(c, value, ctl),
         Kind::Geo(g) => figure::describe(g, value),
         Kind::Point(p) => figure::point(p, value),
+        Kind::Each(k, d) => match &**k {
+            Kind::Value(e) => data::elements(e, d, value),
+            _ => return None,
+        },
         _ => return None,
     };
     Some(r.map(|mut a| {

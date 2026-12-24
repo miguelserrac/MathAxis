@@ -2,8 +2,10 @@
 //! sistemas dinámicos.
 
 pub mod answer;
+pub mod chart;
 pub mod control;
 pub mod exact;
+pub mod fit;
 pub mod linalg;
 pub mod maps;
 pub mod nonlinear;

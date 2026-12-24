@@ -58,6 +58,9 @@ fn with(e: &Expr, v: &Values) -> Expr {
 
 pub fn draw(s: &Study, style: &Style, v: &Values, w: &Window, ctl: &Control) -> Res {
     use OpKind::*;
+    if s.op >= Histogram {
+        return data::draw(s, style, v, w, ctl);
+    }
     let aux = Style {
         contours: false,
         ..style.clone()

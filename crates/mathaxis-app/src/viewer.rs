@@ -656,8 +656,10 @@ impl App {
             return;
         }
         // La orden que pide encuadrar cambia el documento, y este fotograma se ha
-        // dibujado todavía con el anterior.
-        if !Arc::ptr_eq(&self.doc, self.hub.session.lock().doc()) {
+        // dibujado todavía con el anterior; tras el primer objeto, además, la
+        // vista puede pasar del espacio al plano.
+        let stale = !Arc::ptr_eq(&self.doc, self.hub.session.lock().doc());
+        if stale || !self.has_followed() {
             ui.ctx().request_repaint();
             return;
         }
@@ -740,7 +742,7 @@ impl App {
             .doc
             .expressions
             .iter()
-            .all(|r| !r.is_expression() || r.input.trim().is_empty());
+            .all(|r| r.data.is_none() && (!r.is_expression() || r.input.trim().is_empty()));
         if nothing {
             let r = flat.or(solid).unwrap_or(full);
             let g = ui.painter().layout_no_wrap(

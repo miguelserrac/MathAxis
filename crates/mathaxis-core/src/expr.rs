@@ -110,6 +110,10 @@ ops! {
     Rref "rref" 1 1, Null "null" 1 1, Col "col" 1 1, GramSchmidt "gramschmidt" 1 1,
     Diagonalize "diagonalize" 1 1, Expm "expm" 1 1, ChangeBasis "changebasis" 2 2, Pca "pca" 1 1,
     Equation "equation" 2 2, Interval "interval" 3 3,
+    Mean "mean" 1 1, Median "median" 1 1, Stdev "stdev" 1 1, Total "total" 1 1, Count "count" 1 1,
+    Histogram "histogram" 1 3, Spline "spline" 2 3, Interpolate "interpolate" 2 3,
+    Normal "normal" 2 4, Binomial "binomial" 2 4, Poisson "poisson" 1 3,
+    Student "student" 1 3, ChiSquare "chisq" 1 3, Regression "regression" 2 2,
 }
 
 impl OpKind {

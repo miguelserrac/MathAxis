@@ -49,6 +49,8 @@ pub enum Pick {
     Image(crate::capture::Shot),
     /// Carpeta permitida a los clientes MCP.
     Folder,
+    /// Datos que se añaden como una tabla.
+    Data,
 }
 
 /// Aviso de un trabajo en segundo plano.
@@ -60,6 +62,7 @@ pub enum Event {
     Pixels(egui::ColorImage),
     Mesh(u64, Box<Result<export::Prepared, Msg>>),
     Failed(String),
+    Data(Box<Result<mathaxis_core::data::Import, Msg>>),
 }
 
 /// Acción aplazada hasta resolver los cambios sin guardar.
@@ -82,6 +85,7 @@ pub enum RibbonTab {
     Geometry,
     Calculus,
     Algebra,
+    Data,
     Dynamics,
     Export,
 }
@@ -126,6 +130,9 @@ pub struct App {
     pub focus: Option<String>,
     pub editors: HashMap<String, State>,
     pub list: crate::list::ListState,
+    pub sheet: crate::sheet::Sheet,
+    /// Lo próximo que se pegue es una tabla.
+    paste_table: bool,
     /// Resultados ya maquetados.
     pub shown: HashMap<String, Shown>,
     pub viewer: Viewer,
@@ -215,6 +222,8 @@ impl App {
             focus: None,
             editors: HashMap::new(),
             list: Default::default(),
+            sheet: Default::default(),
+            paste_table: false,
             shown: HashMap::new(),
             viewer: Viewer::default(),
             ribbon: RibbonTab::Graph,
@@ -475,6 +484,28 @@ impl App {
         self.insert_around(list, rows, Vec::new(), label)
     }
 
+    /// Añade una tabla tras la fila seleccionada.
+    pub fn insert_table(&mut self, t: mathaxis_core::data::DataTable) -> Vec<String> {
+        let blank = self.blank_row();
+        let index = blank.or(self.index().map(|i| i + 1));
+        let folder = blank
+            .or(self.index())
+            .and_then(|i| self.doc.expressions[i].folder.clone());
+        let mut list: Vec<Command> = self.take_blank(blank).into_iter().collect();
+        list.push(Command::AddTable {
+            data: Arc::new(t),
+            index,
+            folder,
+        });
+        self.seal();
+        let ids = self.run(Command::Batch(list), S::TableObject);
+        self.commit_all();
+        if let Some(id) = ids.last() {
+            self.viewer.reveal = Some(id.clone());
+        }
+        ids
+    }
+
     fn insert_around(
         &mut self,
         mut list: Vec<Command>,
@@ -592,6 +623,7 @@ impl App {
         self.selected = self.doc.expressions.first().map(|r| r.id.clone());
         self.editing = None;
         self.editors.clear();
+        self.sheet = Default::default();
         self.shown.clear();
         self.viewer.forget();
         self.drawables = self.count_drawables();
@@ -602,6 +634,24 @@ impl App {
         self.spawn(move || {
             let r = project::load(&p);
             Some(Event::Opened(p, Box::new(r)))
+        });
+    }
+
+    /// Lee un archivo de datos y lo añade como tabla.
+    pub fn import_file(&mut self, p: PathBuf) {
+        let l = self.lang();
+        self.spawn(move || {
+            let big = std::fs::metadata(&p).is_ok_and(|m| m.len() > 64 << 20);
+            if big {
+                return Some(Event::Failed(S::FileTooBig.text(l).into()));
+            }
+            Some(match std::fs::read(&p) {
+                Ok(b) => {
+                    let text = mathaxis_core::data::decode(&b);
+                    Event::Data(Box::new(mathaxis_core::data::read(&text)))
+                }
+                Err(e) => Event::Failed(format!("{}: {e}", p.display())),
+            })
         });
     }
 
@@ -646,6 +696,9 @@ impl App {
                 Pick::Write(_, ext, kind) => save(ext, kind.text(l)),
                 Pick::Image(_) => save("png", S::PngFile.text(l)),
                 Pick::Folder => d.pick_folder(),
+                Pick::Data => d
+                    .add_filter(S::DataFiles.text(l), &["csv", "tsv", "txt", "json"])
+                    .pick_file(),
             };
             path.map(|p| Event::Picked(what, p))
         });
@@ -657,6 +710,11 @@ impl App {
             Event::Picked(Pick::Open, p) => self.exec(Cmd::OpenPath(p)),
             Event::Picked(Pick::SaveAs, p) => self.save_to(p),
             Event::Picked(Pick::Folder, p) => self.allow_folder(p),
+            Event::Picked(Pick::Data, p) => self.import_file(p),
+            Event::Data(r) => match *r {
+                Ok(i) => self.add_import(i),
+                Err(e) => self.error(e.text(l)),
+            },
             Event::Picked(Pick::Write(bytes, ..), p) => self.spawn(move || {
                 Some(match project::write_atomic(&p, &bytes) {
                     Ok(()) => Event::Exported(p),
@@ -765,6 +823,12 @@ impl App {
                 Some(Kind::Point(_) | Kind::Geo(_) | Kind::Curve(_)) => None,
                 _ => Some(S::WhyTrail),
             },
+            Cmd::Join => match kind {
+                Some(Kind::Table(_)) => None,
+                Some(Kind::Each(k, _)) if matches!(**k, Kind::Point(_)) => None,
+                _ => Some(S::WhyJoin),
+            },
+            Cmd::Residuals => (!kind.is_some_and(is_fit)).then_some(S::WhyFit),
             Cmd::ClearTrails if self.engine.trails.is_empty() => Some(S::WhyNoTrail),
             Cmd::FitRow if self.selected.is_none() => Some(S::WhySelect),
             Cmd::Cut3 if self.doc.view.clip_planes.len() >= MAX_CLIPS => Some(S::WhyClips),
@@ -876,7 +940,11 @@ impl App {
             }
             Cmd::Cut | Cmd::Copy => {
                 if let Some(r) = self.index().map(|i| self.doc.expressions[i].clone()) {
-                    self.ctx.copy_text(r.input);
+                    let text = match r.data {
+                        Some(_) => crate::bottom::table(self).map(|t| t.to_tsv()),
+                        None => Some(r.input),
+                    };
+                    self.ctx.copy_text(text.unwrap_or_default());
                     if c == Cmd::Cut {
                         self.exec(Cmd::Delete);
                     }
@@ -935,6 +1003,35 @@ impl App {
             Cmd::NewRow => self.new_row(RowType::Expression, ""),
             Cmd::Note => self.new_row(RowType::Note, ""),
             Cmd::Folder => self.new_row(RowType::Folder, self.t(S::FolderRow)),
+            Cmd::Table => {
+                let doc = self.doc.clone();
+                let names = mathaxis_core::data::default_names(2, &|n| doc.is_taken(n));
+                let cols = names
+                    .into_iter()
+                    .map(|n| mathaxis_core::data::Column::new(n, Vec::new()));
+                if let Ok(t) = mathaxis_core::data::DataTable::new(cols.collect()) {
+                    self.add_table(t);
+                    self.focus = self.selected.clone();
+                }
+            }
+            Cmd::ImportData => self.pick(Pick::Data),
+            Cmd::PasteData => {
+                self.editing = None;
+                self.ctx.memory_mut(egui::Memory::stop_text_input);
+                self.paste_table = true;
+                self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+            }
+            Cmd::Join | Cmd::Residuals => {
+                if let Some(id) = self.selected.clone() {
+                    self.style(&id, |s| {
+                        if c == Cmd::Join {
+                            s.join ^= true;
+                        } else {
+                            s.residuals ^= true;
+                        }
+                    });
+                }
+            }
             Cmd::Point | Cmd::Vector | Cmd::Plane | Cmd::Field | Cmd::Matrix | Cmd::Column => {
                 let text = self.template(&c);
                 let ids = self.insert(vec![text], S::AddRow);
@@ -994,12 +1091,16 @@ impl App {
                             ..Default::default()
                         },
                     });
-                    self.insert_around(
+                    let ids = self.insert_around(
                         Vec::new(),
                         rows,
                         after.into_iter().collect(),
                         actions::tool_label(t),
                     );
+                    // Los residuos se piden sobre el propio ajuste.
+                    if matches!(t, tools::Tool::Fit(_)) {
+                        self.selected = ids.last().cloned().or(self.selected.take());
+                    }
                 }
                 Err(why) => self.error(self.t(why)),
             },
@@ -1274,6 +1375,25 @@ impl App {
     }
 
     fn shortcuts(&mut self) {
+        if self.paste_table {
+            let mut text = None;
+            self.ctx.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::Paste(t) => {
+                        text = Some(t.clone());
+                        false
+                    }
+                    _ => true,
+                });
+            });
+            if let Some(t) = text {
+                self.paste_table = false;
+                match mathaxis_core::data::read(&t) {
+                    Ok(i) => self.add_import(i),
+                    Err(e) => self.error(e.text(self.lang())),
+                }
+            }
+        }
         let modal = self.dialog.is_some();
         let text = self.ctx.text_edit_focused();
         for (k, cmd) in actions::global() {
@@ -1308,6 +1428,10 @@ impl App {
         for e in clipboard {
             match e {
                 egui::Event::Paste(t) => {
+                    if let Some(i) = crate::sheet::looks_like_table(&t) {
+                        self.add_import(i);
+                        continue;
+                    }
                     let rows: Vec<String> = t
                         .lines()
                         .map(str::trim)
@@ -1332,6 +1456,11 @@ impl App {
         let m = &self.engine.model;
         let first = m.drawable().next().map(|r| r.id.clone());
         (m.drawable().count(), first, m.natural_mode(&self.doc))
+    }
+
+    /// La vista ya es la que corresponde a los objetos que hay.
+    pub fn has_followed(&self) -> bool {
+        self.drawables == self.count_drawables()
     }
 
     /// Al dibujar el primer objeto se pasa a la vista que le corresponde. Si es
@@ -1563,4 +1692,10 @@ impl eframe::App for App {
             r.finish();
         }
     }
+}
+
+/// Fila que ajusta un modelo a unos datos.
+pub fn is_fit(k: &Kind) -> bool {
+    matches!(k, Kind::Calc(c) if matches!(&**c, mathaxis_core::Calc::Study(s)
+        if s.op == mathaxis_core::expr::OpKind::Regression))
 }

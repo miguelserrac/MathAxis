@@ -117,7 +117,9 @@ pub fn seq_at_mut<'a>(root: &'a mut Seq, path: &[(usize, usize)]) -> &'a mut Seq
 pub fn is_separator(s: &[Node], i: usize) -> bool {
     match s[i].char() {
         Some('+' | '−') => !in_number(s, i),
-        Some('·' | '=' | '<' | '>' | '≤' | '≥' | '≠' | '→' | ',' | ':' | ';') => true,
+        Some('·' | '=' | '~' | '<' | '>' | '≤' | '≥' | '≠' | '→' | ',' | ':' | ';') => {
+            true
+        }
         // Los dos puntos de un intervalo `0..5`.
         Some('.') => {
             let dot = |k: Option<&Node>| k.and_then(Node::char) == Some('.');
@@ -212,7 +214,7 @@ impl Writer {
                     '≥' => self.put(" >= "),
                     '≠' => self.put(" != "),
                     '→' => self.put(" -> "),
-                    '=' | '<' | '>' => self.put(&format!(" {c} ")),
+                    '=' | '~' | '<' | '>' => self.put(&format!(" {c} ")),
                     ',' => self.put(", "),
                     ':' => self.put(": "),
                     '∞' => {
@@ -491,7 +493,7 @@ impl Reader<'_> {
             self.blanks();
         }
         match self.peek() {
-            None | Some(')' | ']' | '}' | ',' | ';' | ':' | '=' | '<' | '>' | '/' | '^') => {
+            None | Some(')' | ']' | '}' | ',' | ';' | ':' | '=' | '~' | '<' | '>' | '/' | '^') => {
                 return out
             }
             Some('|') if in_bar => return out,

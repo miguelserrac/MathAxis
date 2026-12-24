@@ -135,7 +135,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 38);
+    assert_eq!(tools.len(), 40);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -604,7 +604,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 38);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 40);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -660,7 +660,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 38);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 40);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();
@@ -851,4 +851,100 @@ fn a_batch_is_one_undo_step() {
         let e = r.bad("batch", json!({ "calls": [{ "tool": t }] }));
         assert!(e.starts_with("Call 1"), "{e}");
     }
+}
+
+#[test]
+fn data_tables_and_fits() {
+    let r = start(McpConfig::default());
+    let csv = "t [s],y\n1,2.1\n2,3.9\n3,6.2\n4,7.8\n5,10.1";
+    let v = r.ok("import_data", json!({ "text": csv, "connect": true }));
+    let id = v["added"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(v["added"]["kind"], "table", "{v}");
+    let table = &v["added"]["table"];
+    assert_eq!(table["rows"], 5);
+    let names: Vec<&str> = table["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2, "{v}");
+
+    // Un ajuste con nombre y el mismo escrito a mano.
+    let v = r.ok("fit_model", json!({ "shape": "line" }));
+    let near = |v: &Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-9;
+    assert!(near(&v["parameters"]["m"]["value"], 1.99), "{v}");
+    assert!(near(&v["parameters"]["b"]["value"], 0.05), "{v}");
+    assert!((v["r_squared"].as_f64().unwrap() - 0.997305).abs() < 1e-6);
+    assert_eq!(v["converged"], true);
+    assert_eq!(v["points"], 5);
+    assert!(v["parameters"]["m"]["standard_error"].as_f64().unwrap() > 0.0);
+    // Otras filas y herramientas usan sus parámetros.
+    let e = r.ok("evaluate", json!({ "expression": "10 m + b" }));
+    assert!(e.to_string().contains("19.95"), "{e}");
+    let other = format!("{} ~ p {}^2 + q", names[1], names[0]);
+    let v = r.ok("fit_model", json!({ "model": other, "add": false }));
+    assert!(v["id"].is_null() && v["parameters"]["p"].is_object());
+    let n = r.hub.session.lock().doc().expressions.len();
+    assert_eq!(n, 2);
+
+    // Sustituir los datos conserva la fila y rehace el ajuste.
+    let v = r.ok(
+        "import_data",
+        json!({ "id": id, "rows": [[0, 1], [1, 3], [2, null], [3, 7]] }),
+    );
+    assert_eq!(v["added"]["table"]["columns"][0]["name"], names[0]);
+    let e = r.ok("evaluate", json!({ "expression": "m + b" }));
+    assert!(e.to_string().contains('3'), "{e}");
+    let v = r.ok(
+        "import_data",
+        json!({
+            "rows": [[1, 2, 3], [4, 5, 7]],
+            "columns": ["u_1", "v_1", "z_1"],
+            "formulas": { "w_1": "ln(u_1)" },
+        }),
+    );
+    assert_eq!(v["added"]["table"]["columns"][3]["formula"], "ln(u_1)");
+
+    // Archivos: solo datos y con ruta absoluta.
+    let dir = std::env::temp_dir().join(format!("mathaxis-datos-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("datos.tsv");
+    std::fs::write(&f, "a\tc\n1,5\t2\n2,5\t4\n").unwrap();
+    let v = r.ok("import_data", json!({ "path": f }));
+    let first = &v["added"]["table"]["columns"][0];
+    assert_eq!(first["first_values"], json!([1.5, 2.5]), "{v}");
+    std::fs::remove_file(&f).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+
+    for (args, want) in [
+        (json!({}), "exactly one"),
+        (json!({ "text": "" }), ""),
+        (json!({ "path": "/etc/passwd" }), ""),
+        (json!({ "rows": [[1]], "columns": ["a", "b"] }), "names"),
+        (json!({ "rows": [[1]], "columns": ["u_1"] }), "already"),
+        (json!({ "rows": [[1]], "columns": ["sin"] }), ""),
+        (
+            json!({ "rows": [[1]], "columns": ["k_1"], "formulas": { "k_2": "1 +" } }),
+            "",
+        ),
+        (json!({ "rows": [[1]], "id": "no" }), "no"),
+    ] {
+        let e = r.bad("import_data", args.clone());
+        assert!(e.contains(want), "{args}: {e}");
+    }
+    for (args, want) in [
+        (json!({}), "model or shape"),
+        (json!({ "model": "y = 3x" }), "~"),
+        (json!({ "shape": "line" }), "several tables"),
+        (json!({ "shape": "plane", "id": id }), "3 columns"),
+        (json!({ "model": "u_1 ~ p v_1^2 + g v_1 + h" }), "points"),
+    ] {
+        let e = r.bad("fit_model", args.clone());
+        assert!(e.contains(want), "{args}: {e}");
+    }
+    // Todo se deshace.
+    let before = r.hub.session.lock().doc().expressions.len();
+    r.ok("undo", json!({}));
+    assert!(r.hub.session.lock().doc().expressions.len() < before);
 }

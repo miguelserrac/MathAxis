@@ -1,8 +1,11 @@
 //! De las filas del documento a objetos matemáticos listos para dibujar o calcular.
 
 mod construct;
+mod data;
 mod study;
 
+use data::is_list;
+pub use data::{columnar, length, Series, TableModel};
 pub use study::{bend, hessian, side, Mode, Patch, Study};
 
 use crate::{
@@ -18,7 +21,7 @@ use crate::{
     strings::{Msg, S},
     zeros::zero_form,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Dominio de una de las dos variables de una superficie.
 #[derive(Clone, Debug, PartialEq)]
@@ -187,6 +190,10 @@ pub enum Kind {
     /// Función sin dibujo propio.
     Func,
     Calc(Box<Calc>),
+    /// Tabla de datos, que dibuja sus columnas como puntos.
+    Table(Box<TableModel>),
+    /// Un objeto por cada elemento de unas listas.
+    Each(Box<Kind>, Vec<Series>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -254,6 +261,12 @@ struct Env {
     params: BTreeSet<Sym>,
     /// Intervalo de cada parámetro.
     sliders: HashMap<Sym, [f64; 2]>,
+    /// Columnas de las tablas con datos escritos.
+    data: HashMap<Sym, Series>,
+    /// Todas las columnas, en orden.
+    columns: Vec<Sym>,
+    /// Parámetros cuyo valor sale de un ajuste, con la fila que los da.
+    fitted: HashMap<Sym, usize>,
 }
 
 /// Tamaño máximo de una expresión tras sustituir definiciones.
@@ -266,11 +279,33 @@ struct Resolver<'a> {
     done: HashMap<Sym, Expr>,
     /// Figuras con nombre ya construidas.
     figures: HashMap<Sym, Geo>,
+    /// Listas escritas en las propias fórmulas.
+    lists: BTreeMap<Sym, Series>,
     spent: usize,
 }
 
 fn has(e: &Expr, names: &[&str]) -> bool {
     names.iter().any(|n| e.has_var(n))
+}
+
+impl Env {
+    /// Lo define una fila: una función, una expresión o una columna.
+    fn is_named(&self, n: &str) -> bool {
+        self.funcs.contains_key(n) || self.defs.contains_key(n) || self.data.contains_key(n)
+    }
+}
+
+impl<'a> Resolver<'a> {
+    fn new(env: &'a Env) -> Resolver<'a> {
+        Resolver {
+            env,
+            stack: Vec::new(),
+            done: HashMap::new(),
+            figures: HashMap::new(),
+            lists: BTreeMap::new(),
+            spent: 0,
+        }
+    }
 }
 
 impl Resolver<'_> {
@@ -395,6 +430,11 @@ impl Resolver<'_> {
             }
             Expr::Fn(f, v) => {
                 let v = self.list(v, bound)?;
+                if matches!(f, Func::Min | Func::Max) && v.len() == 1 {
+                    if let Some(e) = self.extreme(*f, &v[0])? {
+                        return Ok(e);
+                    }
+                }
                 if *f == Func::Abs && v.len() == 1 {
                     if let Expr::Tuple(c) = &v[0] {
                         // |v| es la norma.
@@ -602,6 +642,10 @@ impl Resolver<'_> {
                 let n = canonical(&self.resolve(&a[3], bound)?);
                 self.taylor(&body, &var, &at, &n)?
             }
+            OpKind::Mean | OpKind::Median | OpKind::Stdev | OpKind::Total | OpKind::Count => {
+                self.statistic(o, a, bound)?
+            }
+            OpKind::Spline | OpKind::Interpolate => self.interpolation(o, a, bound)?,
             o if study::is_study(o, a) => self.embed(o, a, bound)?,
             o if o.is_geometric() => self.embedded(o, a)?,
             OpKind::Intersect if a.len() < 4 => self.embedded(o, a)?,
@@ -926,7 +970,13 @@ struct Classifier<'a> {
 
 impl Classifier<'_> {
     fn classify(&mut self, ast: &RowAst) -> Res<Kind> {
+        let k = self.object(ast)?;
+        data::lift(&self.r, k)
+    }
+
+    fn object(&mut self, ast: &RowAst) -> Res<Kind> {
         match ast {
+            RowAst::Fit(l, r) => Ok(Kind::Calc(Box::new(Calc::Study(self.r.regression(l, r)?)))),
             RowAst::Empty => Ok(Kind::Empty),
             RowAst::Expr(e, ranges) => self.expression(e, ranges),
             RowAst::Eq(l, r, ranges) => self.equation(l, r, ranges),
@@ -1269,6 +1319,20 @@ impl Classifier<'_> {
     fn command(&mut self, o: OpKind, a: &[Expr]) -> Res<Kind> {
         let calc = |c| Ok(Kind::Calc(Box::new(c)));
         match o {
+            OpKind::Mean | OpKind::Median | OpKind::Stdev | OpKind::Total | OpKind::Count => {
+                let e = self.r.statistic(o, a, &[])?;
+                self.expression(&e, &[])
+            }
+            OpKind::Regression => calc(Calc::Study(self.r.regression(&a[0], &a[1])?)),
+            o if o >= OpKind::Histogram => {
+                if matches!(o, OpKind::Spline | OpKind::Interpolate) && a.len() == 3 {
+                    let e = self.r.interpolation(o, a, &[])?;
+                    if !e.vars().iter().all(|v| self.r.env.params.contains(v)) {
+                        return self.expression(&e, &[]);
+                    }
+                }
+                calc(Calc::Study(self.r.chart(o, a)?))
+            }
             OpKind::Expand
             | OpKind::Factor
             | OpKind::Apart
@@ -1657,6 +1721,8 @@ impl Kind {
                 g.visit(f);
             }
             Kind::Calc(c) => c.exprs(f),
+            Kind::Table(t) => t.cols.iter().for_each(f),
+            Kind::Each(k, _) => k.exprs(f),
         }
     }
 
@@ -1682,6 +1748,7 @@ impl Kind {
             Kind::Field(v) => ["x", "y", "z"][..v.len()].to_vec(),
             Kind::Map { var, .. } => vec![&**var],
             Kind::Calc(c) => c.bound(),
+            Kind::Each(k, _) => k.coords(),
             Kind::Geo(g) => {
                 let mut n = 1;
                 g.graphs(&mut |dim, _| n = n.max(dim));
@@ -1699,6 +1766,8 @@ impl Kind {
             Kind::Surface(_) | Kind::Plane { .. } => Some(3),
             Kind::Implicit { dim, .. } => Some(*dim),
             Kind::Geo(g) => Some(g.dim()),
+            Kind::Table(t) => (t.cols.len() > 1).then_some(t.dim),
+            Kind::Each(k, _) => k.dim(),
             Kind::Point(v) | Kind::Field(v) => Some(v.len()),
             Kind::Vector { dir, .. } => Some(dir.len()),
             Kind::Calc(c) => match &**c {
@@ -1858,6 +1927,40 @@ impl Model {
             }
         }
         let mut repeated: HashMap<usize, Sym> = HashMap::new();
+        // Columnas de las tablas: datos, o definiciones si son fórmulas.
+        let mut bad_tables: HashMap<usize, SynError> = HashMap::new();
+        let mut tables: HashMap<usize, Vec<Sym>> = HashMap::new();
+        for (i, r) in doc.expressions.iter().enumerate() {
+            let Some(t) = &r.data else { continue };
+            for (k, c) in t.columns().iter().enumerate() {
+                let Some(name) = crate::data::canonical_name(&c.name).map(|n| sym(&n)) else {
+                    continue;
+                };
+                if env.columns.contains(&name) {
+                    repeated.insert(i, name);
+                    continue;
+                }
+                env.columns.push(name.clone());
+                tables.entry(i).or_default().push(name.clone());
+                if !c.is_formula() {
+                    let s = Series {
+                        name: name.clone(),
+                        values: c.values.clone(),
+                        stamp: t.stamp(),
+                    };
+                    env.data.insert(name, s);
+                    continue;
+                }
+                match crate::parser::parse_expr(&c.formula, &ctx) {
+                    Ok(e) => {
+                        env.defs.insert(name, e);
+                    }
+                    Err(e) => {
+                        bad_tables.insert(i, SynError::new(k, 1, e.msg));
+                    }
+                }
+            }
+        }
         for (i, p) in parsed.iter().enumerate() {
             let Ok(p) = p else { continue };
             match p {
@@ -1866,7 +1969,7 @@ impl Model {
                         args: args.clone(),
                         body: body.clone(),
                     };
-                    if env.funcs.contains_key(name) || env.defs.contains_key(name) {
+                    if env.is_named(name) {
                         repeated.insert(i, name.clone());
                     } else {
                         env.funcs.insert(name.clone(), f);
@@ -1877,12 +1980,12 @@ impl Model {
                     if coord && !(as_params.contains(name) && literal(rhs).is_some()) {
                         continue;
                     }
-                    if literal(rhs).is_some() {
+                    if literal(rhs).is_some() && !env.is_named(name) {
                         // El valor vivo está en la lista de parámetros.
                         env.params.insert(name.clone());
                         continue;
                     }
-                    if env.funcs.contains_key(name) || env.defs.contains_key(name) {
+                    if env.is_named(name) {
                         repeated.insert(i, name.clone());
                     } else if ranges.is_empty() {
                         env.defs.insert(name.clone(), rhs.clone());
@@ -1892,22 +1995,28 @@ impl Model {
             }
         }
         // Una definición propia prevalece sobre un parámetro homónimo.
-        for n in env.defs.keys().chain(env.funcs.keys()) {
+        for n in env.defs.keys().chain(env.funcs.keys()).chain(&env.columns) {
             env.params.remove(n);
         }
+        // Los parámetros ajustados se pueden usar en las demás filas.
+        let mut fitted = HashMap::new();
+        for (i, p) in parsed.iter().enumerate() {
+            if let Ok(RowAst::Fit(l, r)) = p {
+                if let Ok(s) = Resolver::new(&env).regression(l, r) {
+                    for v in s.vars {
+                        fitted.entry(v).or_insert(i);
+                    }
+                }
+            }
+        }
+        env.fitted = fitted;
         let mut model = Model {
             ctx,
             env,
             ..Default::default()
         };
         let mut rows = Vec::with_capacity(doc.expressions.len());
-        let resolver = Resolver {
-            env: &model.env,
-            stack: Vec::new(),
-            done: HashMap::new(),
-            figures: HashMap::new(),
-            spent: 0,
-        };
+        let resolver = Resolver::new(&model.env);
         let mut c = Classifier {
             r: resolver,
             as_params,
@@ -1941,6 +2050,21 @@ impl Model {
                         n.chars().count(),
                         Msg::with(S::Repeated, [n]),
                     ));
+                }
+                Ok(_) if bad_tables.contains_key(&i) => {
+                    m.kind = Kind::Error;
+                    m.error = Some(bad_tables[&i].clone());
+                }
+                Ok(_) if tables.contains_key(&i) => {
+                    let n = r.data.as_ref().map_or(0, |t| t.rows());
+                    match c.r.table(&tables[&i], n) {
+                        Ok(t) => m.kind = Kind::Table(Box::new(t)),
+                        // La posición del error es la columna.
+                        Err((k, e)) => {
+                            m.kind = Kind::Error;
+                            m.error = Some(SynError::new(k, 1, e));
+                        }
+                    }
                 }
                 Ok(ast) => {
                     m.name = match ast {
@@ -2039,7 +2163,12 @@ impl Model {
                 if own.contains(&v) {
                     continue;
                 }
-                if model.env.params.contains(&v) {
+                if model.env.data.contains_key(&v) || is_list(&v) {
+                    // En un sistema no hay dónde repartir los elementos.
+                    if matches!(m.kind, Kind::Ode(_) | Kind::Init(_) | Kind::Map { .. }) {
+                        m.error = Some(whole(S::ListNotHere.into(), &doc.expressions[i].input));
+                    }
+                } else if model.env.params.contains(&v) || model.env.fitted.contains_key(&v) {
                     m.uses.push(v);
                 } else {
                     m.missing.push(v);
@@ -2109,13 +2238,7 @@ impl Model {
     }
 
     fn resolver(&self) -> Resolver<'_> {
-        Resolver {
-            env: &self.env,
-            stack: Vec::new(),
-            done: HashMap::new(),
-            figures: HashMap::new(),
-            spent: 0,
-        }
+        Resolver::new(&self.env)
     }
 
     pub fn is_param(&self, name: &str) -> bool {
@@ -2124,9 +2247,33 @@ impl Model {
 
     /// Nombre ya usado por una función o una definición.
     pub fn is_defined(&self, name: &str) -> bool {
-        self.env.funcs.contains_key(name)
-            || self.env.defs.contains_key(name)
+        self.env.is_named(name)
             || self.env.params.contains(name)
+            || self.env.fitted.contains_key(name)
+    }
+
+    /// Filas que ajustan un modelo y los parámetros que dan a las demás.
+    pub fn fits(&self) -> impl Iterator<Item = (usize, &Study)> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| match &r.kind {
+                Kind::Calc(c) => match &**c {
+                    Calc::Study(s) if s.op == OpKind::Regression => Some((i, s)),
+                    _ => None,
+                },
+                _ => None,
+            })
+    }
+
+    /// Fila cuyo ajuste da valor a un parámetro.
+    pub fn fitted_by(&self, name: &str) -> Option<usize> {
+        self.env.fitted.get(name).copied()
+    }
+
+    /// Columna de datos con ese nombre.
+    pub fn is_column(&self, name: &str) -> bool {
+        self.env.columns.iter().any(|c| **c == *name) || is_list(name)
     }
 
     pub fn row(&self, id: &str) -> Option<&RowModel> {

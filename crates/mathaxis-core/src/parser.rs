@@ -39,6 +39,8 @@ pub enum RowAst {
     /// Variable, orden, instante y valor.
     Init(Sym, u32, Expr, Expr),
     Map(Sym, Expr),
+    /// `y_1 ~ m x_1 + b`: ajuste de un modelo a unos datos.
+    Fit(Expr, Expr),
 }
 
 /// Profundidad máxima de anidamiento.
@@ -205,6 +207,11 @@ pub fn parse_row(input: &str, ctx: &ParseCtx) -> R<RowAst> {
         }
     }
     let lhs = p.expr()?;
+    if p.eat(&Tok::Tilde) {
+        let rhs = p.expr()?;
+        p.finish()?;
+        return Ok(RowAst::Fit(lhs, rhs));
+    }
     let mut rels: Vec<(CmpOp, Expr, usize)> = Vec::new();
     while let Some(Tok::Cmp(op)) = p.peek().cloned() {
         let pos = p.pos();

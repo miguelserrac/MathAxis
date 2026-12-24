@@ -62,6 +62,8 @@ pub fn study(a: &mut Answer, s: &Study, value: Value, ctl: &Control) -> Result<(
         Curvature | Torsion | Frenet => bend(a, s, value)?,
         Riemann => riemann(a, s, value, ctl)?,
         Newton => newton(a, s, value)?,
+        Regression => data::regression(a, s, value, ctl)?,
+        o if o >= Histogram => data::chart(a, s, value)?,
         _ => matrices(a, s, value)?,
     }
     Ok(())

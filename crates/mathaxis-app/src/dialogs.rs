@@ -248,6 +248,25 @@ const SYNTAX: &[(S, &[(&str, S)])] = &[
         ],
     ),
     (
+        S::TabData,
+        &[
+            ("mean([2, 4, 4, 5])", S::MeanLabel),
+            ("stdev([2, 4, 4, 5])", S::DeviationLabel),
+            ("histogram([1, 2, 2, 3, 3, 3, 5], 4)", S::ToolHistogram),
+            ("spline([0, 1, 2, 3], [0, 2, 1, 3])", S::HelpSpline),
+            (
+                "interpolate([0, 1, 2, 3], [0, 2, 1, 3])",
+                S::HelpInterpolate,
+            ),
+            ("[2.1, 3.9, 6.2] ~ m [1, 2, 3] + b", S::HelpFit),
+            ("normal(0, 1, -1, 1)", S::HelpNormal),
+            ("binomial(10, 1/2, 4, 6)", S::DistBinomial),
+            ("poisson(3, 0, 2)", S::DistPoisson),
+            ("student(5, -2, 2)", S::DistStudent),
+            ("chisq(4, 0, 6)", S::DistChiSquare),
+        ],
+    ),
+    (
         S::TabDynamics,
         &[
             ("x' = y", S::HelpOde),

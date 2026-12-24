@@ -134,6 +134,7 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::Coords(Coords::Spherical),
         ],
     );
+    use mathaxis_core::data::FitShape;
     use Tool::*;
     add(
         S::TabCalculus,
@@ -211,6 +212,43 @@ fn commands() -> Vec<(S, Cmd)> {
         .into(),
     );
     add(
+        S::TabData,
+        [
+            Cmd::Table,
+            Cmd::ImportData,
+            Cmd::PasteData,
+            Cmd::Join,
+            Cmd::Residuals,
+        ]
+        .into_iter()
+        .chain(
+            [
+                Fit(FitShape::Line),
+                Fit(FitShape::Quadratic),
+                Fit(FitShape::Cubic),
+                Fit(FitShape::Exponential),
+                Fit(FitShape::Logarithmic),
+                Fit(FitShape::Power),
+                Fit(FitShape::Sine),
+                Fit(FitShape::Logistic),
+                Fit(FitShape::Plane),
+                Histogram,
+                Spline,
+                Interpolate,
+                Mean,
+                Median,
+                Stdev,
+                Normal,
+                Binomial,
+                Poisson,
+                Student,
+                ChiSquare,
+            ]
+            .map(Cmd::Tool),
+        )
+        .collect(),
+    );
+    add(
         S::TabDynamics,
         vec![
             Cmd::Play,
@@ -242,16 +280,24 @@ impl App {
         let q = fold(query);
         let mut all: Vec<Entry> = Vec::new();
         for (i, r) in self.doc.expressions.iter().enumerate() {
-            if r.input.trim().is_empty() {
+            let names = r.data.iter().flat_map(|d| d.columns());
+            let names: Vec<String> = names.map(|c| crate::engine::italic(&c.name)).collect();
+            let text = if names.is_empty() {
+                r.input.clone()
+            } else {
+                format!("{}: {}", S::TableObject.text(l), names.join(", "))
+            };
+            if text.trim().is_empty() {
                 continue;
             }
             all.push(Entry {
-                text: r.input.clone(),
+                text,
                 group: S::Expression,
                 keys: format!("#{}", i + 1),
                 icon: match r.kind {
                     mathaxis_core::document::RowType::Note => Icon::Note,
                     mathaxis_core::document::RowType::Folder => Icon::Folder,
+                    mathaxis_core::document::RowType::Table => Icon::Table,
                     _ => Icon::Curve,
                 },
                 cmd: Cmd::Go(r.id.clone()),

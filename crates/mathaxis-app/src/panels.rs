@@ -289,6 +289,67 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
                 ],
             ),
         ],
+        RibbonTab::Data => {
+            use mathaxis_core::data::FitShape::*;
+            vec![
+                (
+                    S::GroupTable,
+                    [Cmd::Table, Cmd::ImportData, Cmd::PasteData].map(Do).into(),
+                ),
+                (
+                    S::GroupFit,
+                    vec![
+                        tool(Tool::Fit(Line)),
+                        tool(Tool::Fit(Quadratic)),
+                        tool(Tool::Fit(Exponential)),
+                        Tools(
+                            Icon::Sigmoid,
+                            S::MoreModels,
+                            &[
+                                Tool::Fit(Cubic),
+                                Tool::Fit(Logarithmic),
+                                Tool::Fit(Power),
+                                Tool::Fit(Sine),
+                                Tool::Fit(Logistic),
+                                Tool::Fit(Plane),
+                            ],
+                        ),
+                    ],
+                ),
+                (
+                    S::GroupInterpolate,
+                    vec![tool(Tool::Spline), tool(Tool::Interpolate)],
+                ),
+                (
+                    S::GroupStatistics,
+                    vec![
+                        tool(Tool::Histogram),
+                        Tools(
+                            Icon::Glyph("𝜎"),
+                            S::Measures,
+                            &[Tool::Mean, Tool::Median, Tool::Stdev],
+                        ),
+                    ],
+                ),
+                (
+                    S::GroupDistributions,
+                    vec![
+                        tool(Tool::Normal),
+                        Tools(
+                            Icon::Bars,
+                            S::MoreDistributions,
+                            &[
+                                Tool::Binomial,
+                                Tool::Poisson,
+                                Tool::Student,
+                                Tool::ChiSquare,
+                            ],
+                        ),
+                    ],
+                ),
+                (S::GroupSee, vec![Do(Cmd::Join), Do(Cmd::Residuals)]),
+            ]
+        }
         RibbonTab::Export => vec![
             (
                 S::GroupMesh,
@@ -605,6 +666,7 @@ impl App {
             (RibbonTab::Calculus, S::TabCalculus),
             (RibbonTab::Algebra, S::TabAlgebra),
             (RibbonTab::Dynamics, S::TabDynamics),
+            (RibbonTab::Data, S::TabData),
             (RibbonTab::Export, S::Export),
         ] {
             let on = self.ribbon == tab && self.settings.ribbon;
@@ -1027,7 +1089,7 @@ impl App {
                 .doc
                 .expressions
                 .iter()
-                .filter(|r| r.is_expression() && !r.input.trim().is_empty())
+                .filter(|r| r.data.is_some() || r.is_expression() && !r.input.trim().is_empty())
                 .count();
             text(ui, self.t(S::Expressions), n.to_string());
             text(

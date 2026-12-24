@@ -282,7 +282,7 @@ impl Engine {
         let k = key(|k| {
             k.add(self.row_key(i)).debug(&row.style.domain);
         });
-        let (own, v) = (row.style.domain.clone(), self.values.clone());
+        let (own, v) = (row.style.domain.clone(), self.values_of(doc, i));
         self.bodies.get(&row.id, k, &mut self.patience, move |ctl| {
             body(&kind, &own, &v, ctl)
         })
@@ -396,7 +396,7 @@ impl Engine {
         let k = key(|k| {
             k.add(self.row_key(i)).debug(&(near, &row.style.domain));
         });
-        let (v, own) = (self.values.clone(), row.style.domain.clone());
+        let (v, own) = (self.values_of(doc, i), row.style.domain.clone());
         let r = self.heights.get(&row.id, k, &mut self.patience, move |_| {
             height_range(&s, &near, &own, &v)
         });
@@ -440,7 +440,7 @@ impl Engine {
         zone: &Zone,
     ) -> Option<[[f64; 2]; 2]> {
         let own = &doc.expressions[i].style.domain;
-        let v = self.values.clone();
+        let v = self.values_of(doc, i);
         if zone.fade {
             // El centro va sobre la malla para que los vértices no se deslicen.
             let flat = p.dom.iter().all(|d| matches!(d, Dom::Axis(_)));
@@ -488,7 +488,7 @@ impl Engine {
         let k = key(|k| {
             k.add(self.row_key(i)).debug(&(near, d));
         });
-        let (p, near, v) = (p.prog.clone(), *near, self.values.clone());
+        let (p, near, v) = (p.prog.clone(), *near, self.values_of(doc, i));
         self.domains
             .get(&doc.expressions[i].id, k, &mut self.patience, move |_| {
                 focus(&p.bind(&value(&v)), d, &near)

@@ -545,7 +545,7 @@ fn solve(r: &Ready, ctl: &Control) -> Result<Run, String> {
     let doc = r.session.doc().clone();
     let m = Model::build(&doc);
     let cuts = Cuts::of(&m, &r.source, &r.sim).map_err(fail)?;
-    let out = run(&r.source, &r.sim, &cuts, &|n| doc.value(n), ctl).map_err(fail)?;
+    let out = run(&r.source, &r.sim, &cuts, &known(&doc, &m, ctl), ctl).map_err(fail)?;
     if ctl.is_cancelled() {
         return Err(calc::stopped());
     }
@@ -722,7 +722,8 @@ fn portrait(c: &Ctx, a: PortraitArgs) -> Res {
     r.sim.check().map_err(fail)?;
     let ctl = control(c, a.which.timeout_ms);
     let doc = r.session.doc().clone();
-    let eq = phase::equilibria(&sys, &ranges, &|n| doc.value(n), &ctl).map_err(fail)?;
+    let value = known(&doc, &Model::build(&doc), &ctl);
+    let eq = phase::equilibria(&sys, &ranges, &value, &ctl).map_err(fail)?;
     if ctl.is_cancelled() {
         return Err(calc::stopped());
     }

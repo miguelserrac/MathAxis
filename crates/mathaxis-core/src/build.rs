@@ -160,6 +160,7 @@ pub fn point_on(doc: &Document, object: &str, goal: Goal, unit: f64) -> Option<S
         folder: None,
         collapsed: false,
         text_mode: false,
+        data: None,
     };
     // Dos vueltas: la segunda afina una función cuyo recorrido no se conoce.
     for _ in 0..2 {

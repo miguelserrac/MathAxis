@@ -31,7 +31,7 @@ rayon = "1.12"
 parking_lot = "0.12"
 crossbeam-channel = "0.5"
 
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 schemars = "1"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-streamable-http-server"] }

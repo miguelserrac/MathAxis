@@ -124,11 +124,13 @@ impl Shown {
                     .map(|e| formula::expr_layout(e, false, size)),
                 rel: if l.rel == Rel::Eq { "=" } else { "≈" },
                 body: match &l.body {
-                    // Un valor menor que su error estimado no se distingue de cero.
+                    // Un valor menor que su error de cálculo no se distingue de cero;
+                    // el error estándar de un ajuste es otra cosa.
                     Body::Expr(e)
-                        if e.as_num()
-                            .zip(l.error)
-                            .is_some_and(|(n, err)| n.to_f64().abs() <= err) =>
+                        if a.fitted.is_empty()
+                            && e.as_num()
+                                .zip(l.error)
+                                .is_some_and(|(n, err)| n.to_f64().abs() <= err) =>
                     {
                         Ok(formula::expr_layout(&Expr::int(0), true, size))
                     }
@@ -515,6 +517,7 @@ impl App {
                     match row.kind {
                         RowType::Expression => self.expression(ui, i, row, params),
                         RowType::Note => self.note(ui, row),
+                        RowType::Table => self.table_row(ui, i, row),
                         RowType::Folder => self.folder(ui, row),
                     }
                     ui.add_space(4.0);
@@ -861,7 +864,7 @@ impl App {
         }
     }
 
-    fn problem(&self, ui: &mut Ui, m: &Msg) {
+    pub fn problem(&self, ui: &mut Ui, m: &Msg) {
         let t = Tokens::of(ui);
         ui.add(
             egui::Label::new(
@@ -875,7 +878,7 @@ impl App {
     }
 
     /// Ofrece crear como parámetros los símbolos sin definir.
-    fn offer(&mut self, ui: &mut Ui, row: &Row, missing: &[mathaxis_core::expr::Sym]) {
+    pub fn offer(&mut self, ui: &mut Ui, row: &Row, missing: &[mathaxis_core::expr::Sym]) {
         let t = Tokens::of(ui);
         let mut add = None;
         ui.horizontal_wrapped(|ui| {
@@ -898,7 +901,9 @@ impl App {
         ui.add_space(3.0);
         if let Some(names) = add {
             self.run(Command::AddParams(names), S::AddParameter);
-            self.focus = Some(row.id.clone());
+            if row.is_expression() {
+                self.focus = Some(row.id.clone());
+            }
         }
     }
 
@@ -1237,7 +1242,7 @@ impl App {
         ui.set_width(210.0);
         ui.spacing_mut().item_spacing.y = 3.0;
         let id = row.id.clone();
-        if row.kind == RowType::Expression {
+        if matches!(row.kind, RowType::Expression | RowType::Table) {
             self.color_row(ui, row);
             let mut style = row.style.clone();
             let dim = self.engine.model.rows.get(i).and_then(|r| r.kind.dim());
@@ -1258,6 +1263,8 @@ impl App {
                 }
             }
             ui.separator();
+        }
+        if row.kind == RowType::Expression {
             let text = self.t(if row.text_mode {
                 S::EditFormula
             } else {
@@ -1278,23 +1285,25 @@ impl App {
                 ui.copy_text(row.input.clone());
                 ui.close();
             }
-            if row.folder.is_some() && item(ui, Icon::Folder, self.t(S::LeaveFolder), "").clicked()
-            {
-                let e = &self.doc.expressions;
-                let before = e[i + 1..]
-                    .iter()
-                    .find(|r| r.folder != row.folder)
-                    .map(|r| r.id.clone());
-                self.run(
-                    Command::Move {
-                        id: id.clone(),
-                        before,
-                        folder: None,
-                    },
-                    S::LeaveFolder,
-                );
-                ui.close();
-            }
+        }
+        if row.kind != RowType::Folder
+            && row.folder.is_some()
+            && item(ui, Icon::Folder, self.t(S::LeaveFolder), "").clicked()
+        {
+            let e = &self.doc.expressions;
+            let before = e[i + 1..]
+                .iter()
+                .find(|r| r.folder != row.folder)
+                .map(|r| r.id.clone());
+            self.run(
+                Command::Move {
+                    id: id.clone(),
+                    before,
+                    folder: None,
+                },
+                S::LeaveFolder,
+            );
+            ui.close();
         }
         if item(ui, Icon::Copy, self.t(S::Duplicate), "Ctrl+D").clicked() {
             self.selected = Some(id.clone());

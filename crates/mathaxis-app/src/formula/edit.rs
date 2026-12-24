@@ -489,7 +489,7 @@ impl Editor {
         };
         let ends = matches!(
             c,
-            '+' | '−' | '=' | '<' | '>' | '≤' | '≥' | '≠' | ',' | ';' | ':' | '→'
+            '+' | '−' | '=' | '~' | '<' | '>' | '≤' | '≥' | '≠' | ',' | ';' | ':' | '→'
         );
         while ends && self.at_script_end() {
             self.leave(true);

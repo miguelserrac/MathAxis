@@ -3,7 +3,7 @@
 
 use mathaxis_core::{
     document::{Dash, Style},
-    expr::{CmpOp, Cond, Expr},
+    expr::{CmpOp, Cond, Expr, OpKind},
     matrix::Mat,
     model::{calc_view, Calc, Curve, Dom, Kind, SurfaceForm},
     program::{eval_const, Program},
@@ -18,6 +18,7 @@ use mathaxis_geometry::{
 use mathaxis_numeric::{linalg, Control};
 use std::{collections::HashMap, f64::consts::TAU, sync::Arc};
 
+pub mod data;
 mod figures;
 mod study;
 pub use figures::anchors;
@@ -401,8 +402,10 @@ pub fn domain_names(kind: &Kind) -> Vec<String> {
             }
             v
         }
+        Kind::Each(k, _) => domain_names(k),
         Kind::Calc(c) => match &**c {
             Calc::Contour { .. } => list(&["x", "y"]),
+            Calc::Study(s) if s.op >= OpKind::Normal && s.op != OpKind::Regression => list(&["x"]),
             c => calc_view(c).map(|k| domain_names(&k)).unwrap_or_default(),
         },
         _ => Vec::new(),
@@ -432,6 +435,7 @@ pub fn default_range(kind: &Kind, name: &str, around: &[[f64; 2]; 3], v: &Values
                 Dom::Radius => Some([0.0, around[0][1].abs().max(1.0)]),
             }),
         Kind::Calc(c) => calc_view(c).map(|k| default_range(&k, name, around, v)),
+        Kind::Each(k, _) => Some(default_range(k, name, around, v)),
         _ => None,
     };
     found.unwrap_or(if name == "θ" {
@@ -455,8 +459,13 @@ pub fn is_finite(kind: &Kind, style: &Style) -> bool {
         Kind::Geo(g) => g.is_bounded(),
         Kind::Calc(c) => match &**c {
             Calc::Contour { .. } => has("x") && has("y"),
+            // La densidad de una distribución continua no se acaba.
+            Calc::Study(s) if s.op >= OpKind::Normal && s.op != OpKind::Regression => {
+                has("x") || matches!(s.op, OpKind::Binomial | OpKind::Poisson)
+            }
             c => calc_view(c).is_none_or(|k| is_finite(&k, style)),
         },
+        Kind::Each(k, _) => is_finite(k, style),
         _ => true,
     }
 }
@@ -546,6 +555,8 @@ fn shape(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) -> R
         }
         Kind::Calc(c) => calc_pieces(c, style, v, w, ctl)?,
         Kind::Geo(g) => figures::draw(g, v, w)?,
+        Kind::Table(t) => data::table(t, style, v, w)?,
+        Kind::Each(k, d) => data::each(k, d, style, v, w, ctl)?,
         _ => Vec::new(),
     })
 }

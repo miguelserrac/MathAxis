@@ -1,6 +1,7 @@
 //! Documento: lo que se guarda, se deshace y comparten la interfaz y el servidor MCP.
 
 use crate::{
+    data::{self, DataTable},
     expr::Expr,
     model::Model,
     num::fmt_real,
@@ -32,6 +33,8 @@ pub enum RowType {
     Expression,
     Note,
     Folder,
+    /// Tabla de datos editable.
+    Table,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +80,12 @@ pub struct Style {
     /// Deja un rastro al moverse.
     #[serde(default, skip_serializing_if = "is_default")]
     pub trail: bool,
+    /// Une los puntos de una tabla.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub join: bool,
+    /// Dibuja los residuos de un ajuste.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub residuals: bool,
     /// Partículas que recorren el campo.
     pub flow: bool,
     pub label: bool,
@@ -122,6 +131,8 @@ impl Default for Style {
             arrows: true,
             streamlines: false,
             trail: false,
+            join: false,
+            residuals: false,
             flow: false,
             label: true,
             progress: 1.0,
@@ -186,6 +197,9 @@ pub struct Row {
     /// Se edita como texto lineal.
     #[serde(default, skip_serializing_if = "is_default")]
     pub text_mode: bool,
+    /// Contenido de una tabla.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Arc<DataTable>>,
 }
 
 fn first_color() -> String {
@@ -793,6 +807,47 @@ impl Document {
             .ok_or_else(|| Msg::with(S::NoSuchRow, [id.to_owned()]))
     }
 
+    /// Tablas del documento con la fila que las contiene.
+    pub fn tables(&self) -> impl Iterator<Item = (&Row, &Arc<DataTable>)> {
+        self.expressions
+            .iter()
+            .filter_map(|r| Some((r, r.data.as_ref()?)))
+    }
+
+    /// El nombre ya lo usa una columna, un parámetro o una fila.
+    pub fn is_taken(&self, name: &str) -> bool {
+        self.tables()
+            .flat_map(|(_, t)| t.columns())
+            .any(|c| data::canonical_name(&c.name).as_deref() == Some(name))
+            || self.param(name).is_some()
+            || Model::build(self).is_defined(name)
+    }
+
+    /// Copia de una tabla con nombres que no estén en uso.
+    fn renamed(&self, t: &DataTable) -> Result<DataTable, Msg> {
+        let names = data::default_names(t.columns().len(), &|n| self.is_taken(n));
+        let pairs: Vec<(Option<String>, String)> = t
+            .columns()
+            .iter()
+            .map(|c| data::canonical_name(&c.name))
+            .zip(names.iter().cloned())
+            .collect();
+        t.with(|cols| {
+            for (c, (_, n)) in cols.iter_mut().zip(&pairs) {
+                c.name = n.clone();
+                if let Ok(RowAst::Expr(e, _)) = parse_row(&c.formula, &Default::default()) {
+                    let new = |v: &str| {
+                        pairs
+                            .iter()
+                            .find(|(old, _)| old.as_deref() == Some(v))
+                            .map(|(_, n)| Expr::var(&data::canonical_name(n).unwrap_or_default()))
+                    };
+                    c.formula = crate::print::to_text(&e.subst(&new), true);
+                }
+            }
+        })
+    }
+
     pub fn index(&self, id: &str) -> Result<usize, Msg> {
         self.expressions
             .iter()
@@ -823,7 +878,7 @@ impl Document {
         let n = self
             .expressions
             .iter()
-            .filter(|r| r.is_expression() && !r.input.trim().is_empty())
+            .filter(|r| r.data.is_some() || r.is_expression() && !r.input.trim().is_empty())
             .count();
         PALETTE[n % PALETTE.len()].into()
     }
@@ -929,6 +984,11 @@ impl Document {
                 return Err(S::TooLong.into());
             }
             r.style.sanitize();
+            if r.kind == RowType::Table {
+                r.data.get_or_insert_with(Arc::default);
+            } else {
+                r.data = None;
+            }
         }
         // Una fila no puede pertenecer a una carpeta que no existe.
         let folders: Vec<String> = self
@@ -997,6 +1057,15 @@ pub enum Command {
         index: Option<usize>,
         folder: Option<String>,
         color: Option<String>,
+    },
+    AddTable {
+        data: Arc<DataTable>,
+        index: Option<usize>,
+        folder: Option<String>,
+    },
+    SetTable {
+        id: String,
+        data: Arc<DataTable>,
     },
     Edit {
         id: String,
@@ -1113,11 +1182,35 @@ fn apply(doc: &mut Document, c: Command) -> Result<Vec<String>, Msg> {
                 folder: folder.filter(|_| kind != RowType::Folder),
                 collapsed: false,
                 text_mode: false,
+                data: (kind == RowType::Table).then(Arc::default),
             };
             let at = index.unwrap_or(doc.expressions.len());
             doc.expressions.insert(at.min(doc.expressions.len()), row);
             doc.sync_literals();
             created.push(id);
+        }
+        Command::AddTable {
+            data,
+            index,
+            folder,
+        } => {
+            let add = Command::Add {
+                input: String::new(),
+                kind: RowType::Table,
+                index,
+                folder,
+                color: None,
+            };
+            created = apply(doc, add)?;
+            let i = doc.index(&created[0])?;
+            doc.expressions[i].data = Some(data);
+        }
+        Command::SetTable { id, data } => {
+            let i = doc.index(&id)?;
+            if doc.expressions[i].kind != RowType::Table {
+                return Err(Msg::with(S::NotATable, [id]));
+            }
+            doc.expressions[i].data = Some(data);
         }
         Command::Edit { id, input } => {
             if input.chars().count() > MAX_INPUT {
@@ -1180,6 +1273,9 @@ fn apply(doc: &mut Document, c: Command) -> Result<Vec<String>, Msg> {
             }
             let mut r = doc.expressions[i].clone();
             r.id = doc.fresh_id();
+            if let Some(t) = &r.data {
+                r.data = Some(Arc::new(doc.renamed(t)?));
+            }
             r.color = doc.next_color();
             created.push(r.id.clone());
             doc.expressions.insert(i + 1, r);

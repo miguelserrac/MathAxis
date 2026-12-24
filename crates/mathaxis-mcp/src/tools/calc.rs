@@ -208,7 +208,7 @@ fn classify(m: &Model, text: &str) -> Result<Kind, String> {
                 e.vars()
                     .iter()
                     .map(|s| s.to_string())
-                    .filter(|n| !m.is_param(n)),
+                    .filter(|n| !has_value(m, n)),
             )
         });
         free.retain(|n| !bound.contains(n) && !["x", "y", "z", "t"].contains(&n.as_str()));
@@ -237,7 +237,8 @@ fn explained(c: &Ctx, text: &str, steps: bool, ctl: &Control) -> Res {
     let (doc, m) = scene(c);
     let k = classify(&m, text)?;
     let decimals = text.contains('.') && !text.contains("..");
-    match answer::answer(&k, decimals, &|n| doc.value(n), ctl) {
+    let value = known(&doc, &m, ctl);
+    match answer::answer(&k, decimals, &value, ctl) {
         Some(Ok(a)) => {
             if ctl.is_cancelled() {
                 return Err(stopped());
@@ -296,7 +297,7 @@ fn value_of(
         .vars()
         .iter()
         .map(|s| s.to_string())
-        .filter(|n| !m.is_param(n))
+        .filter(|n| !has_value(m, n))
         .collect();
     free.sort();
     if !free.is_empty() {
@@ -310,7 +311,7 @@ fn value_of(
         Expr::Matrix(rows) => Kind::Matrix(rows.clone() as Mat),
         e => Kind::Value(e.clone()),
     };
-    match answer::answer(&k, decimals, &|n| doc.value(n), ctl) {
+    match answer::answer(&k, decimals, &known(doc, m, ctl), ctl) {
         Some(Ok(a)) => Ok(answer_json(&a)),
         Some(Err(e)) => Err(en(&e)),
         None => Err("Nothing to evaluate.".into()),

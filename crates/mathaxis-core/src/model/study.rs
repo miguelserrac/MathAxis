@@ -22,6 +22,8 @@ pub enum Mode {
     Right,
     Mid,
     Trapezoid,
+    /// Histograma de área 1.
+    Density,
 }
 
 /// Curva o superficie sobre la que se integra.
@@ -45,6 +47,8 @@ pub struct Study {
     pub over: Vec<Range>,
     pub patches: Vec<Patch>,
     pub mats: Vec<Mat>,
+    /// Columnas de datos que usa.
+    pub data: Vec<Series>,
     pub mode: Mode,
     /// Objetos que se dibujan tal cual, el principal primero.
     pub show: Vec<Kind>,
@@ -52,7 +56,7 @@ pub struct Study {
 }
 
 impl Study {
-    fn new(op: OpKind) -> Study {
+    pub(super) fn new(op: OpKind) -> Study {
         Study {
             op,
             f: Vec::new(),
@@ -61,6 +65,7 @@ impl Study {
             over: Vec::new(),
             patches: Vec::new(),
             mats: Vec::new(),
+            data: Vec::new(),
             mode: Mode::Plain,
             show: Vec::new(),
             dim: None,
@@ -116,6 +121,7 @@ fn dim_of(m: usize) -> Option<usize> {
 pub(super) fn is_study(o: OpKind, a: &[Expr]) -> bool {
     use OpKind::*;
     match o {
+        Mean | Median | Stdev | Total | Count => false,
         Length | Area => a.len() > 1,
         Integral => a.len() == 2,
         o => o >= Limit,
@@ -146,14 +152,14 @@ impl Resolver<'_> {
         Ok((&a[..n], out))
     }
 
-    fn scalar_at(&mut self, e: &Expr) -> Res<Expr> {
+    pub(super) fn scalar_at(&mut self, e: &Expr) -> Res<Expr> {
         let e = self.resolve(e, &[])?;
         scalar(&e)?;
         Ok(canonical(&e))
     }
 
     /// Lado de una ecuación, que puede ser el nombre de una función.
-    fn member(&mut self, e: &Expr) -> Res<Expr> {
+    pub(super) fn member(&mut self, e: &Expr) -> Res<Expr> {
         match e {
             Expr::Var(v) if self.env.funcs.contains_key(v) => Ok(self.function(e, &[])?.0),
             e => self.resolve(e, &[]),
@@ -210,7 +216,7 @@ impl Resolver<'_> {
         }
     }
 
-    fn bad_mode(&self, e: &Expr, all: &[Mode]) -> Msg {
+    pub(super) fn bad_mode(&self, e: &Expr, all: &[Mode]) -> Msg {
         let names = all
             .iter()
             .filter(|m| **m != Mode::Plain)

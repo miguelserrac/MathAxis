@@ -38,9 +38,12 @@ fn en(m: Msg) -> String {
     m.text(Lang::En)
 }
 
-fn values(doc: &Document) -> Values {
+fn values(doc: &Document, m: &Model, ctl: &Control) -> Values {
     let v = doc.parameters.iter().map(|p| (p.name.clone(), p.value));
-    Arc::new(v.collect())
+    let mut v: std::collections::HashMap<String, f64> = v.collect();
+    let fitted = mathaxis_numeric::fit::values(m, &|n| doc.value(n), ctl);
+    v.extend(fitted.into_iter().map(|(n, x)| (n.to_string(), x)));
+    Arc::new(v)
 }
 
 impl Host for Remote {
@@ -107,7 +110,7 @@ impl Host for Remote {
             // Como en la primera versión, la zona de referencia por defecto.
             region: Some(r.region.unwrap_or(doc.view.bounds.axes())),
         };
-        let p = build(&kind, &own, doc, &values(doc), &o, ctl).map_err(en)?;
+        let p = build(&kind, &own, doc, &values(doc, &m, ctl), &o, ctl).map_err(en)?;
         let f = match r.format {
             host::MeshFormat::StlBinary => MeshFormat::StlBinary,
             host::MeshFormat::StlAscii => MeshFormat::StlAscii,
@@ -124,7 +127,7 @@ impl Host for Remote {
 
     fn table(&self, doc: &Document, r: &TableRequest, ctl: &Control) -> Result<Table, String> {
         let m = Model::build(doc);
-        let v = values(doc);
+        let v = values(doc, &m, ctl);
         if let Some(i) = r.row {
             let form = TableForm::new(r.from, r.to, r.rows);
             let id = &doc.expressions[i].id;

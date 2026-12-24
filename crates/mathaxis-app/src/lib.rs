@@ -21,6 +21,7 @@ pub mod recovery;
 pub mod remote;
 pub mod revive;
 pub mod settings;
+pub mod sheet;
 pub mod space;
 pub mod stage;
 pub mod theme;

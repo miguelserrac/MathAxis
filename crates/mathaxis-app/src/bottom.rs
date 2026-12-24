@@ -48,9 +48,93 @@ impl TableForm {
 /// Hay datos que tabular en la fila seleccionada o en el sistema activo.
 pub fn has_table(app: &App) -> bool {
     match app.kind() {
-        Some(Kind::Curve(_) | Kind::Surface(_) | Kind::Matrix(_)) => true,
+        Some(Kind::Curve(_) | Kind::Surface(_) | Kind::Matrix(_) | Kind::Table(_)) => true,
+        Some(Kind::Each(k, _)) => matches!(**k, Kind::Point(_) | Kind::Value(_)),
+        Some(Kind::Calc(c)) if is_data(c) => true,
         Some(Kind::Calc(c)) => mathaxis_core::model::calc_view(c).is_some(),
         _ => app.system().is_some(),
+    }
+}
+
+/// Ajustes e histogramas, que tienen su propia tabla.
+fn is_data(c: &Calc) -> bool {
+    use mathaxis_core::expr::OpKind::*;
+    matches!(c, Calc::Study(s) if matches!(s.op, Regression | Histogram | Spline | Interpolate))
+}
+
+/// Datos de una tabla, una lista, un ajuste o un histograma.
+fn data_table(kind: &Kind, source: &str, v: &Values) -> Option<Table> {
+    use mathaxis_core::{expr::OpKind, model};
+    let value = crate::pieces::value(v);
+    let by_rows = |names: Vec<String>, c: Vec<Vec<f64>>| {
+        let n = c.iter().map(Vec::len).min().unwrap_or(0);
+        Some(Table {
+            source: source.into(),
+            columns: names,
+            rows: (0..n).map(|r| c.iter().map(|c| c[r]).collect()).collect(),
+        })
+    };
+    match kind {
+        Kind::Table(t) => {
+            let e: Vec<_> = t.cols.iter().collect();
+            let c = model::columnar(&e, &t.data, t.rows, &value).ok()?;
+            by_rows(t.names.iter().map(ToString::to_string).collect(), c)
+        }
+        Kind::Each(k, data) => {
+            let (names, e): (Vec<String>, Vec<_>) = match &**k {
+                Kind::Point(p) => {
+                    let n = ["x", "y", "z"].iter().map(|s| (*s).to_owned());
+                    (n.take(p.len()).collect(), p.iter().collect())
+                }
+                Kind::Value(e) => (vec!["value".into()], vec![e]),
+                _ => return None,
+            };
+            by_rows(
+                names,
+                model::columnar(&e, data, model::length(data), &value).ok()?,
+            )
+        }
+        Kind::Calc(c) => {
+            let Calc::Study(s) = &**c else { return None };
+            match s.op {
+                OpKind::Regression => {
+                    let own = crate::pieces::data::fitted(s, v, &Default::default()).ok()?;
+                    let mut rows = crate::pieces::data::observed(s, &own).ok()?;
+                    for r in &mut rows {
+                        let n = r.len();
+                        r.push(r[n - 2] - r[n - 1]);
+                    }
+                    let by = s.data.iter().filter(|d| s.f[1].has_var(&d.name));
+                    let mut columns: Vec<String> = by.map(|d| d.name.to_string()).collect();
+                    columns.push(match &s.f[0] {
+                        mathaxis_core::expr::Expr::Var(n) => n.to_string(),
+                        _ => "observed".into(),
+                    });
+                    columns.extend(["predicted".into(), "residual".into()]);
+                    Some(Table {
+                        source: source.into(),
+                        columns,
+                        rows,
+                    })
+                }
+                OpKind::Histogram => {
+                    let h = mathaxis_numeric::answer::data::bins(s, &value).ok()?;
+                    let mut t = Table::new(source, &["from", "to", "count"]);
+                    for (k, c) in h.counts.iter().enumerate() {
+                        let x = h.from + h.width * k as f64;
+                        t.rows.push(vec![x, x + h.width, *c as f64]);
+                    }
+                    Some(t)
+                }
+                _ => {
+                    let (p, _) = mathaxis_numeric::answer::data::knots(s, &value).ok()?;
+                    let mut t = Table::new(source, &["x", "y"]);
+                    t.rows = p.into_iter().map(|p| p.to_vec()).collect();
+                    Some(t)
+                }
+            }
+        }
+        _ => None,
     }
 }
 
@@ -75,6 +159,14 @@ pub fn row_table(
     v: &Values,
     f: &TableForm,
 ) -> Option<Table> {
+    let own = match kind {
+        Kind::Table(_) | Kind::Each(..) => true,
+        Kind::Calc(c) => is_data(c),
+        _ => false,
+    };
+    if own {
+        return data_table(kind, source, v);
+    }
     let kind = match kind {
         Kind::Calc(c) => mathaxis_core::model::calc_view(c)?,
         k => k.clone(),
@@ -367,10 +459,14 @@ impl App {
         let t = Tokens::of(ui);
         let curve = match self.kind() {
             Some(Kind::Curve(c)) => !matches!(c, Curve::Param { .. }),
-            Some(Kind::Calc(c)) => !matches!(**c, Calc::Transform(_)),
+            Some(Kind::Calc(c)) => !matches!(**c, Calc::Transform(_)) && !is_data(c),
             _ => false,
         };
-        let known = matches!(self.kind(), Some(Kind::Curve(_) | Kind::Calc(_)));
+        let known = match self.kind() {
+            Some(Kind::Curve(_)) => true,
+            Some(Kind::Calc(c)) => !is_data(c),
+            _ => false,
+        };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if curve {

@@ -284,11 +284,15 @@ pub(super) fn describe(doc: &Document, m: &Model, i: usize, results: Option<&Con
         "kind": match row.kind {
             RowType::Note => "note",
             RowType::Folder => "folder",
+            RowType::Table => "table",
             RowType::Expression => kind_name(&r.kind),
         },
         "visible": row.visible,
         "color": row.color,
     });
+    if let Some(t) = &row.data {
+        v["table"] = data::table_json(t);
+    }
     if let Some(f) = &row.folder {
         v["folder"] = json!(f);
     }
@@ -305,7 +309,7 @@ pub(super) fn describe(doc: &Document, m: &Model, i: usize, results: Option<&Con
         v["undefined_symbols"] = json!(r.missing.iter().map(|s| &**s).collect::<Vec<_>>());
     }
     if let (Some(ctl), true, true) = (results, r.error.is_none(), r.missing.is_empty()) {
-        let value = |n: &str| doc.value(n);
+        let value = known(doc, m, ctl);
         match mathaxis_numeric::answer::answer(&r.kind, r.decimals, &value, ctl) {
             Some(Ok(a)) => v["result"] = calc::answer_json(&a),
             Some(Err(e)) => v["error"] = json!({ "message": en(&e) }),

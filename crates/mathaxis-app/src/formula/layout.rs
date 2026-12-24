@@ -456,7 +456,7 @@ fn class_of(s: &Seq, i: usize, words: &[bool]) -> Class {
     match &s[i] {
         Node::Char(c) => match c {
             '+' | '−' | '·' => Class::Bin,
-            '=' | '<' | '>' | '≤' | '≥' | '≠' | '→' => Class::Rel,
+            '=' | '~' | '<' | '>' | '≤' | '≥' | '≠' | '→' => Class::Rel,
             ',' | ';' | ':' => Class::Punct,
             _ if words[i] => {
                 // Solo la última letra separa el nombre de lo que sigue.

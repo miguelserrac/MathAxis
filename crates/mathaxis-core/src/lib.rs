@@ -3,6 +3,7 @@
 
 pub mod build;
 pub mod calculus;
+pub mod data;
 pub mod document;
 pub mod drag;
 pub mod examples;

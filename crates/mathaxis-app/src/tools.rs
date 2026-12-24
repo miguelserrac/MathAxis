@@ -1,6 +1,7 @@
 //! Herramientas de la cinta que escriben filas nuevas a partir de la selección.
 
 use mathaxis_core::{
+    data::FitShape,
     document::Document,
     expr::{Expr, OpKind},
     matrix::dims,
@@ -11,7 +12,7 @@ use mathaxis_core::{
     strings::S,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Tool {
     Partials,
     Gradient,
@@ -76,6 +77,19 @@ pub enum Tool {
     Diagonalize,
     Expm,
     Pca,
+    // Datos.
+    Fit(FitShape),
+    Histogram,
+    Spline,
+    Interpolate,
+    Mean,
+    Median,
+    Stdev,
+    Normal,
+    Binomial,
+    Poisson,
+    Student,
+    ChiSquare,
 }
 
 /// Lo que se puede calcular con una fila.
@@ -228,12 +242,84 @@ fn starter(t: Tool) -> Option<&'static str> {
         Tool::LineIntegral => "lineintegral((-y, x), (2cos(t), sin(t)), t = 0..2pi)",
         Tool::SurfaceIntegral => "surfaceintegral(x^2 + y^2, sphere((0, 0, 0), 1))",
         Tool::Flux => "flux((x, y, z), sphere((0, 0, 0), 1))",
+        Tool::Normal => "normal(0, 1, -1, 1)",
+        Tool::Binomial => "binomial(10, 1/2, 4, 6)",
+        Tool::Poisson => "poisson(3, 0, 2)",
+        Tool::Student => "student(5, -2, 2)",
+        Tool::ChiSquare => "chisq(4, 0, 6)",
         _ => return None,
+    })
+}
+
+/// Herramientas que parten de una tabla: la seleccionada o la primera.
+fn from_table(
+    t: Tool,
+    m: &Model,
+    doc: &Document,
+    selected: Option<usize>,
+) -> Option<Result<Vec<String>, S>> {
+    if t < Tool::Fit(FitShape::Line) || t >= Tool::Normal {
+        return None;
+    }
+    let names = |i: usize| -> Option<Vec<String>> {
+        let c = doc.expressions.get(i)?.data.as_ref()?.columns();
+        Some(c.iter().map(|c| c.name.clone()).collect())
+    };
+    // Con un ajuste seleccionado, la tabla de sus datos.
+    let used = |i: usize| {
+        let Kind::Calc(c) = &m.rows.get(i)?.kind else {
+            return None;
+        };
+        let mathaxis_core::Calc::Study(s) = &**c else {
+            return None;
+        };
+        let n = &s.data.first()?.name;
+        let holds = |r: &mathaxis_core::document::Row| {
+            let own = r.data.iter().flat_map(|t| t.columns());
+            own.map(|c| &c.name)
+                .any(|c| mathaxis_core::data::canonical_name(c).is_some_and(|c| *c == **n))
+        };
+        doc.expressions.iter().position(holds)
+    };
+    let c = selected
+        .and_then(|i| names(i).or_else(|| names(used(i)?)))
+        .or_else(|| (0..doc.expressions.len()).find_map(names));
+    let Some(c) = c else {
+        return Some(Err(S::WhyTableRow));
+    };
+    let last = c.get(1).unwrap_or(&c[0]);
+    let two = |s: String| {
+        if c.len() > 1 {
+            Ok(vec![s])
+        } else {
+            Err(S::WhyTwoColumns)
+        }
+    };
+    Some(match t {
+        Tool::Fit(f) => {
+            let taken = |n: &str| m.is_defined(n) || doc.is_taken(n);
+            let k = if f == FitShape::Plane { 2 } else { 1 };
+            let x: Vec<&str> = c.iter().take(k).map(String::as_str).collect();
+            match c.get(k) {
+                Some(y) => f.row(y, &x, &taken).map(|r| vec![r]).ok_or(S::WhyTableRow),
+                None if k == 2 => Err(S::WhyThreeColumns),
+                None => Err(S::WhyTwoColumns),
+            }
+        }
+        Tool::Spline => two(format!("spline({}, {last})", c[0])),
+        Tool::Interpolate => two(format!("interpolate({}, {last})", c[0])),
+        Tool::Histogram => Ok(vec![format!("histogram({last})")]),
+        Tool::Mean => Ok(vec![format!("mean({last})")]),
+        Tool::Median => Ok(vec![format!("median({last})")]),
+        _ => Ok(vec![format!("stdev({last})")]),
     })
 }
 
 /// Filas que añade la herramienta, o el motivo por el que no se puede usar.
 pub fn rows(t: Tool, m: &Model, doc: &Document, selected: Option<usize>) -> Result<Vec<String>, S> {
+    if let Some(r) = from_table(t, m, doc, selected) {
+        return r;
+    }
     from_row(t, m, doc, selected).or_else(|why| match starter(t) {
         Some(s) => Ok(vec![s.to_owned()]),
         None => Err(why),

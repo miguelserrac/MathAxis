@@ -42,6 +42,8 @@ impl Engine {
         let mut box2 = [None, None];
         let mut heights: Vec<f64> = Vec::new();
         let mut free = false;
+        // Con datos, mandan ellos y no las curvas sin fin.
+        let mut data = false;
         let mut system = self.leaders(doc).first().copied();
         if let Some(o) = only {
             system = system.filter(|i| o.contains(i));
@@ -118,13 +120,36 @@ impl Engine {
                     }
                     continue;
                 }
+                Kind::Table(_) => data = true,
+                Kind::Each(ref k, _)
+                    if k.dim() == Some(2) && pieces::is_finite(k, &Style::default()) =>
+                {
+                    data = true;
+                }
+                Kind::Calc(ref c) => {
+                    if let Calc::Study(s) = &**c {
+                        if s.op >= OpKind::Histogram {
+                            data = true;
+                            if !pieces::is_finite(&self.model.rows[*i].kind, &Style::default()) {
+                                let f = pieces::data::frame(s, &self.values, &Control::default());
+                                if let Some(f) = f {
+                                    box2 = [0, 1].map(|k| join(box2[k], Some(f[k])));
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
             // Una curva explícita ocupa todo el ancho: solo se ajusta su altura.
             let open = matches!(
                 &self.model.rows[*i].kind,
-                Kind::Curve(Curve::Y(_) | Curve::X(_)) | Kind::Calc(_) | Kind::Region(_)
-            ) || matches!(&self.model.rows[*i].kind, Kind::Field(_));
+                Kind::Curve(Curve::Y(_) | Curve::X(_)) | Kind::Region(_) | Kind::Field(_)
+            ) || matches!(&self.model.rows[*i].kind, Kind::Calc(c)
+                if !matches!(&**c, Calc::Study(s) if s.op >= OpKind::Histogram))
+                || matches!(&self.model.rows[*i].kind, Kind::Each(k, _)
+                    if !pieces::is_finite(k, &Style::default()));
             for p in pieces.iter() {
                 if matches!(p.tone, Tone::Muted) {
                     continue;
@@ -153,7 +178,8 @@ impl Engine {
             }
         }
         let aspect = size[1] / size[0];
-        if system.is_none() && free {
+        let data = data && box2.iter().all(Option::is_some);
+        if system.is_none() && free && !data {
             let y = join(robust(&mut heights, 0.03), box2[1]);
             let x = pad(
                 join(Some([-8.0, 8.0]), box2[0])?,
@@ -191,6 +217,8 @@ impl Engine {
                 sim.mechanism == Mechanism::None || sim.view != SimView::Trajectory
             })
         });
+        // Unos datos con magnitudes parecidas conservan los ángulos.
+        let mixed = mixed || data && !(0.25..=4.0).contains(&(h / (w * aspect)));
         Some(if mixed {
             Plane2 {
                 center,

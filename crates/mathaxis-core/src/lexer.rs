@@ -33,6 +33,7 @@ pub enum Tok {
     Func(Func),
     Op(OpKind),
     Map,
+    Tilde,
     Plus,
     Minus,
     Star,
@@ -96,8 +97,9 @@ pub fn is_letter(c: char) -> bool {
     c.is_ascii_alphabetic() || ('α'..='ω').contains(&c) || ('Α'..='Ω').contains(&c) || c == 'ϕ'
 }
 
-/// Variantes de una orden: el lado de un límite, la regla de una suma de Riemann.
-pub const MODES: [&str; 4] = ["left", "right", "mid", "trapezoid"];
+/// Variantes de una orden: el lado de un límite, la regla de una suma de
+/// Riemann, la escala de un histograma.
+pub const MODES: [&str; 5] = ["left", "right", "mid", "trapezoid", "density"];
 
 /// Palabras que no existían en los proyectos de la versión 1 del formato.
 fn is_recent(name: &str) -> bool {
@@ -284,6 +286,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SynError> {
             ('*' | '·' | '×' | '⋅', _) => (Tok::Star, 1),
             ('/' | '÷', _) => (Tok::Slash, 1),
             ('^', _) => (Tok::Caret, 1),
+            ('~' | '∼', _) => (Tok::Tilde, 1),
             ('!', _) => (Tok::Bang, 1),
             ('|', _) => (Tok::Bar, 1),
             ('(', _) => (Tok::LParen, 1),

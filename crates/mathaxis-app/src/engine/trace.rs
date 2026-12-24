@@ -44,7 +44,7 @@ impl Engine {
         let mut h = best?.1;
         // El valor exacto en lugar del interpolado entre dos muestras.
         let x = m.to_world(cursor);
-        let v = self.values.clone();
+        let v = self.values_of(doc, h.row);
         let at = |e: &Expr, name: &str, t: f64| {
             let y = eval_const(e, &|n| {
                 if n == name {
@@ -124,8 +124,10 @@ impl Engine {
                 if matches!(
                     curve_of(&self.model.rows[i].kind),
                     Some(Curve::Param { .. })
-                ) || matches!(self.model.rows[i].kind, Kind::Point(_) | Kind::Geo(_))
-                {
+                ) || matches!(
+                    self.model.rows[i].kind,
+                    Kind::Point(_) | Kind::Geo(_) | Kind::Table(_) | Kind::Each(..)
+                ) {
                     scan(i, l);
                 }
             }
@@ -178,14 +180,25 @@ impl Engine {
                 let ok = if zone.fade { near(p) } else { keep(p) };
                 ok && (0..3).all(|k| p[k] >= l[k][0] && p[k] <= l[k][1])
             };
-            let t = self.hit(&kind, i, &id, &zone.range, &own.domain, ray, span, &inside);
+            let t = self.hit(
+                doc,
+                &kind,
+                i,
+                &id,
+                &zone.range,
+                &own.domain,
+                ray,
+                span,
+                &inside,
+            );
             let Some(t) = t.filter(|t| best.is_none_or(|b| *t < b.0)) else {
                 continue;
             };
             let mut at = ray.at(t);
             if let Kind::Surface(s) = &kind {
                 if s.form == SurfaceForm::Z {
-                    if let Some([z, ..]) = gradient_at(s, &self.values, [at[0], at[1]]) {
+                    let v = self.values_of(doc, i);
+                    if let Some([z, ..]) = gradient_at(s, &v, [at[0], at[1]]) {
                         at[2] = z;
                     }
                 }
@@ -254,6 +267,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn hit(
         &mut self,
+        doc: &Document,
         kind: &Kind,
         i: usize,
         id: &str,
@@ -263,7 +277,7 @@ impl Engine {
         span: (f64, f64),
         keep: &dyn Fn(&[f64; 3]) -> bool,
     ) -> Option<f64> {
-        let v = self.values.clone();
+        let v = self.values_of(doc, i);
         match kind {
             Kind::Implicit { f, only, .. } => {
                 let f = mathaxis_render::scene::restricted(f, only);

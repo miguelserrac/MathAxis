@@ -37,7 +37,7 @@ pub struct Forms {
     pub at: [String; 2],
     pub limits: [[String; 2]; 3],
     /// Resultados visibles, para copiarlos.
-    copied: Vec<String>,
+    pub copied: Vec<String>,
     /// Resultados con el desarrollo desplegado.
     pub steps: std::collections::BTreeSet<String>,
 }
@@ -80,6 +80,8 @@ pub fn kind_name(k: &Kind) -> S {
         Kind::Init(_) | Kind::Start(_) => S::InitialValue,
         Kind::Map { .. } => S::MapSystem,
         Kind::Func => S::Function,
+        Kind::Table(_) => S::TableObject,
+        Kind::Each(..) => S::ListObject,
         Kind::Calc(_) => S::Calculation,
     }
 }
@@ -214,10 +216,10 @@ impl App {
 
     fn analysis(&mut self, ui: &mut Ui) {
         self.forms.copied.clear();
-        let Some(i) = self
-            .index()
-            .filter(|i| self.doc.expressions[*i].kind == RowType::Expression)
-        else {
+        let Some(i) = self.index().filter(|i| {
+            let k = self.doc.expressions[*i].kind;
+            matches!(k, RowType::Expression | RowType::Table)
+        }) else {
             widgets::empty(ui, self.t(S::SelectRow));
             return;
         };
@@ -237,6 +239,7 @@ impl App {
         }
         match &m.kind {
             Kind::Empty | Kind::Error => widgets::empty(ui, self.t(S::EmptyHint)),
+            Kind::Table(_) => self.table_card(ui, i),
             Kind::Param(n, _) => {
                 let p = self.doc.param(n).cloned();
                 if let Some(p) = p {
@@ -1149,10 +1152,10 @@ impl App {
     // --- Estilo ------------------------------------------------------------
 
     fn style_tab(&mut self, ui: &mut Ui) {
-        let Some(i) = self
-            .index()
-            .filter(|i| self.doc.expressions[*i].kind == RowType::Expression)
-        else {
+        let Some(i) = self.index().filter(|i| {
+            let k = self.doc.expressions[*i].kind;
+            matches!(k, RowType::Expression | RowType::Table)
+        }) else {
             widgets::empty(ui, self.t(S::SelectRow));
             return;
         };
@@ -1207,6 +1210,13 @@ impl App {
                 let d = self.dashes();
                 segmented(ui, &mut s.dash, &d);
             }
+        }
+        let listed = matches!(&kind, Kind::Each(k, _) if matches!(**k, Kind::Point(_)));
+        if listed || matches!(kind, Kind::Table(_)) {
+            ui.checkbox(&mut s.join, self.t(S::JoinPoints));
+        }
+        if crate::app::is_fit(&kind) {
+            ui.checkbox(&mut s.residuals, self.t(S::ShowResiduals));
         }
         if matches!(kind, Kind::Point(_) | Kind::Vector { .. }) {
             ui.checkbox(&mut s.label, self.t(S::ShowLabel));

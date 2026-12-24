@@ -77,6 +77,8 @@ omitirse: `2x`, `x y`, `(x+1)(x-1)`. Los nombres griegos se convierten solos:
 | Ecuaciones diferenciales | `x' = y`, `y' = -x`, `x(0) = 1` |
 | Segundo orden | `θ'' = -(g/L) sin(θ) - k θ'` |
 | Mapa discreto | `map: x -> r x (1 - x)` |
+| Ajuste a unos datos | `y_1 ~ m x_1 + b`, `y_1 ~ a e^(-b x_1) + c` |
+| Columnas de una tabla | `(x_1, ln(y_1))`, `mean(y_1)`, `y = x_1 x^2` |
 
 Las coordenadas cilíndricas son `(r, θ, z)` y las esféricas `(ρ, θ, φ)`, con θ
 acimutal y φ medido desde el eje +z.
@@ -93,7 +95,9 @@ acimutal y φ medido desde el eje +z.
 `line`, `ray`, `circle`, `polygon`, `midpoint`, `center`, `perpendicular`,
 `parallel`, `bisector`, `pointon`, `locus`, `sphere`, `cylinder`, `cone`,
 `prism`, `pyramid`, los cinco poliedros regulares, `distance`, `angle`, `length`,
-`perimeter`, `area` y `volume`. La referencia completa,
+`perimeter`, `area` y `volume`. **De datos:** `mean`, `median`, `stdev`, `total`,
+`count`, `min`, `max`, `histogram`, `spline`, `interpolate`, `normal`, `binomial`,
+`poisson`, `student` y `chisq`. La referencia completa,
 con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 ## Funciones
@@ -142,6 +146,18 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 - Visualización de una transformación lineal, de la identidad a la matriz o por
   los pasos de su SVD.
 
+### Datos
+
+- Tablas editables dentro de la lista, con columnas calculadas (`w_1 = ln(y_1)`).
+  Se pegan desde una hoja de cálculo o se importan de CSV, TSV y JSON.
+- Cada columna es una lista con nombre que admite cualquier expresión: nubes de
+  puntos en 2D y 3D, familias de curvas, medias, histogramas.
+- Ajuste por mínimos cuadrados de cualquier modelo, lineal o no
+  (Levenberg-Marquardt), con error estándar de cada parámetro, R², residuos y aviso
+  si no converge o si los datos no bastan. Otras filas pueden usar lo ajustado.
+- Interpolación lineal y con splines, y distribuciones normal, binomial, Poisson,
+  t y χ² con la probabilidad sombreada.
+
 ### Sistemas dinámicos
 
 - Integración automática: Dormand-Prince 5(4) adaptativo, que pasa a Radau IIA de
@@ -164,12 +180,14 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 | --- | --- |
 | STL y OBJ | Superficies en milímetros. Las abiertas se pueden engrosar o cerrar con una base para imprimirlas en 3D |
 | PNG | De 1× a 4×, con fondo transparente opcional, o al portapapeles |
-| CSV y JSON | Tablas de valores, trayectorias, barridos y matrices |
+| CSV y JSON | Datos, ajustes con sus residuos, tablas de valores, trayectorias, barridos y matrices |
 
 ### Límites conocidos
 
 - La búsqueda de primitivas es por reglas: puede no encontrar una que exista. En ese
   caso lo dice y queda la integral numérica.
+- Las tablas admiten 32 columnas y 500 000 celdas. En un ajuste no lineal el mínimo
+  encontrado puede ser local: conviene mirar la curva y los residuos.
 - Las soluciones numéricas de una ecuación se buscan en una región, de −10 a 10 en
   cada variable si no se indica otra.
 - Las curvas y superficies implícitas que tocan el cero sin cambiar de signo se
@@ -239,6 +257,7 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 | Geometría | `construct`, `move_point` |
 | Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `integrate_symbolic`, `limit`, `series`, `solve`, `find_features`, `linear_algebra` |
 | Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section` |
+| Datos | `import_data`, `fit_model` |
 | Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `capture_view` |
 | Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `batch`, `undo`, `redo` |
 
