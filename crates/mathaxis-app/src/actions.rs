@@ -1,7 +1,7 @@
 //! Catálogo de acciones: la cinta, los menús, la paleta y los atajos usan el
 //! mismo nombre, el mismo icono y la misma comprobación de cada una.
 
-use crate::{icons::Icon, tools::Tool};
+use crate::{geometry::Make, icons::Icon, tools::Tool};
 use egui::{Key, KeyboardShortcut, Modifiers};
 use mathaxis_core::{
     document::{Coords, Method, SimView, SpaceMode, ViewMode},
@@ -93,6 +93,11 @@ pub enum Cmd {
     Cut3,
     Animate,
     Tool(Tool),
+    /// Herramienta que construye pulsando en el visor.
+    Make(Make),
+    Snap,
+    Trail,
+    ClearTrails,
     Ode,
     Map,
     Preset(&'static str),
@@ -217,6 +222,10 @@ impl Cmd {
             Cmd::Cut3 => I::Cut,
             Cmd::Animate => I::Flow,
             Cmd::Tool(t) => tool_icon(*t),
+            Cmd::Make(m) => m.icon(),
+            Cmd::Snap => I::Magnet,
+            Cmd::Trail => I::Trail,
+            Cmd::ClearTrails => I::Trash,
             Cmd::Ode => I::Ode,
             Cmd::Map => I::Map,
             Cmd::Preset(_) => I::Library,
@@ -299,6 +308,10 @@ impl Cmd {
             Cmd::Cut3 => S::CutPlane,
             Cmd::Animate => S::Animate,
             Cmd::Tool(t) => tool_label(*t),
+            Cmd::Make(m) => m.label(),
+            Cmd::Snap => S::SnapTool,
+            Cmd::Trail => S::LeaveTrail,
+            Cmd::ClearTrails => S::ClearTrails,
             Cmd::Ode => S::OdeSystem,
             Cmd::Map => S::MapSystem,
             Cmd::Preset(_) => S::Presets,
@@ -332,6 +345,10 @@ impl Cmd {
             Cmd::Mesh(MeshFormat::StlBinary) => S::ShortStl,
             Cmd::Mesh(_) => S::ShortObj,
             Cmd::Image => S::ShortPng,
+            Cmd::Make(m) => m.short(),
+            Cmd::Snap => S::SnapShort,
+            Cmd::Trail => S::TrailShort,
+            Cmd::ClearTrails => S::ClearShort,
             Cmd::Data(DataFormat::Csv) => S::ShortCsv,
             Cmd::Data(DataFormat::Json) => S::ShortJson,
             c => c.label(),

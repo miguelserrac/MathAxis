@@ -6,6 +6,7 @@ use crate::{
     capture::Shot,
     dynamics::Source,
     engine::{eye_of, Hit, Play},
+    geometry::{Draft, Hold, Sight},
     icons::Icon,
     pieces::Window,
     plane::{self, Map},
@@ -46,6 +47,7 @@ pub struct Viewer {
     moving: Option<Instant>,
     /// Tamaño del visor en puntos.
     pub size: [f32; 2],
+    pub center: Pos2,
     /// Ventana de cálculo del plano, para los paneles que la necesitan.
     pub window: Option<Window>,
     /// Fila que se encuadra; todo si no hay ninguna.
@@ -58,6 +60,10 @@ pub struct Viewer {
     quiet: u64,
     /// Punto bajo el cursor.
     readout: String,
+    /// Punto que se arrastra.
+    pub hold: Option<Hold>,
+    /// Construcción en curso.
+    pub draft: Option<Draft>,
 }
 
 const SETTLE: Duration = Duration::from_millis(160);
@@ -70,6 +76,8 @@ impl Viewer {
         self.only = None;
         self.known = None;
         self.last = None;
+        self.hold = None;
+        self.draft = None;
     }
 
     pub fn shot(&self, scale: f32, dark: bool, transparent: bool, fit: bool) -> Shot {
@@ -82,7 +90,7 @@ impl Viewer {
         }
     }
 
-    fn touch(&mut self) {
+    pub fn touch(&mut self) {
         self.moving = Some(Instant::now() + SETTLE);
     }
 }
@@ -92,9 +100,11 @@ impl App {
         let t = Tokens::of(ui);
         let full = ui.max_rect();
         self.viewer.size = [full.width(), full.height()];
+        self.viewer.center = full.center();
         ui.painter().rect_filled(full, 0, t.border);
         let (flat, solid) = stage::split(full, self.doc.view.mode);
         self.viewer.readout.clear();
+        self.draft_keys(ui);
         let dt = f64::from(ui.input(|i| i.stable_dt).min(0.1));
         self.turn_camera(dt);
         let flows = {
@@ -157,7 +167,9 @@ impl App {
         let r = ui.interact(rect, Id::unique("plane"), Sense::click_and_drag());
         self.focus_viewer(&r);
         let m = Map::new(rect, &self.doc.view.plane);
-        self.plane_input(ui, &r, &m);
+        let w = m.window(f64::from(ui.pixels_per_point()));
+        let held = self.drag_point(ui, &r, Sight::Flat(&m, &w));
+        self.plane_input(ui, &r, &m, held);
         let doc = self.doc.clone();
         let bar = stage::CONTROLS;
         let m = stage::paint_plane(ui.painter(), rect, &doc, &mut self.engine, t, true, bar);
@@ -176,6 +188,20 @@ impl App {
             None => Vec::new(),
         };
         let cursor = r.hover_pos().filter(|_| !r.dragged());
+        if self.viewer.draft.is_some() {
+            self.paint_sketch(ui, &m, &w, cursor, t);
+            if let Some(c) = cursor {
+                let at = m.to_world(c);
+                self.viewer.readout = stage::pair(at[0], at[1]);
+                if r.clicked() {
+                    self.draft_click(ui, Sight::Flat(&m, &w), c);
+                }
+            }
+            return;
+        }
+        if held {
+            self.show_held(ui, rect, Sight::Flat(&m, &w), t);
+        }
         let mut near: Option<(f32, &Mark)> = None;
         for k in &marks {
             let at = m.to_screen([k.at[0], k.at[1]]);
@@ -199,10 +225,12 @@ impl App {
             };
             Some((at, self.t(name).to_owned(), t.text))
         } else {
-            self.engine.trace_plane(&doc, &m, &w, c, 12.0).map(|h| {
-                let color = crate::engine::row_color(&doc.expressions[h.row], t.is_dark());
-                ([h.at[0], h.at[1]], String::new(), color)
-            })
+            self.engine
+                .trace_plane(&doc, &m, &w, c, 12.0, &|_| false)
+                .map(|h| {
+                    let color = crate::engine::row_color(&doc.expressions[h.row], t.is_dark());
+                    ([h.at[0], h.at[1]], String::new(), color)
+                })
         };
         if let Some((at, name, color)) = &spot {
             let s = m.to_screen(*at);
@@ -213,7 +241,13 @@ impl App {
             }
             bubble(&p, rect, s, &text, t);
         }
-        if r.clicked() {
+        let sight = Sight::Flat(&m, &w);
+        self.show_handle(ui, sight, c, t);
+        let hit = self
+            .engine
+            .trace_plane(&doc, &m, &w, c, 12.0, &|_| false)
+            .filter(|_| near.is_none());
+        if r.clicked() && !self.select_figure(sight, c, hit) {
             self.click_plane(&m, c, spot.as_ref().map(|s| s.0));
         }
         if r.double_clicked() && spot.is_none() && !self.is_phase() {
@@ -236,10 +270,26 @@ impl App {
         stage::pair(p[0], p[1])
     }
 
-    fn plane_input(&mut self, ui: &Ui, r: &egui::Response, m: &Map) {
+    /// Coordenadas del punto que se arrastra, junto a él.
+    fn show_held(&mut self, ui: &Ui, rect: Rect, v: Sight, t: &Tokens) {
+        let Some((at, s)) = self.held_at(v) else {
+            return;
+        };
+        let text = if v.solid() {
+            stage::coords_text(at, self.doc.view.coords)
+        } else {
+            self.flat_text([at[0], at[1]])
+        };
+        let p = ui.painter().with_clip_rect(rect);
+        p.circle_stroke(s, 10.0, Stroke::new(1.5, t.accent));
+        bubble(&p, rect, s, &text, t);
+        self.viewer.readout = text;
+    }
+
+    fn plane_input(&mut self, ui: &Ui, r: &egui::Response, m: &Map, held: bool) {
         let u = m.unit;
         let d = r.drag_delta();
-        if r.dragged() && d != egui::Vec2::ZERO {
+        if !held && r.dragged() && d != egui::Vec2::ZERO {
             self.navigate(|v| {
                 v.plane.center[0] -= f64::from(d.x) * u[0];
                 v.plane.center[1] += f64::from(d.y) * u[1];
@@ -334,7 +384,18 @@ impl App {
     fn space_view(&mut self, ui: &mut Ui, rect: Rect, t: &Tokens) {
         let r = ui.interact(rect, Id::unique("space"), Sense::click_and_drag());
         self.focus_viewer(&r);
-        self.space_input(ui, &r, rect);
+        let k = f64::from(ui.pixels_per_point());
+        let pixels = [f64::from(rect.width()) * k, f64::from(rect.height()) * k];
+        let eye = eye_of(&self.doc.view, pixels);
+        let sight = Sight::Solid(&eye, rect, k);
+        let held = self.drag_point(ui, &r, sight);
+        self.space_input(ui, &r, rect, held);
+        let aim = r.hover_pos().filter(|_| !r.dragged());
+        self.engine.sketch = if self.viewer.draft.is_some() {
+            self.sketch(ui, sight, aim)
+        } else {
+            self.drag_guide()
+        };
         let moving = self.viewer.moving.is_some_and(|m| m > Instant::now())
             || self.engine.play.values().any(|p| p.playing)
             || !self.hub.animated.lock().is_empty();
@@ -380,7 +441,17 @@ impl App {
             if rect.width() < 640.0 { 44.0 } else { 0.0 },
             &mut register,
         );
-        let k = f64::from(ui.pixels_per_point());
+        let sight = Sight::Solid(&eye, rect, k);
+        if self.viewer.draft.is_some() {
+            if let Some(c) = aim.filter(|_| r.clicked()) {
+                self.draft_click(ui, sight, c);
+            }
+            return;
+        }
+        if held {
+            self.show_held(ui, rect, sight, t);
+            return;
+        }
         self.notice(ui, rect, &doc, &eye, t);
         let Some(c) = r.hover_pos().filter(|_| !r.dragged()) else {
             return;
@@ -408,7 +479,8 @@ impl App {
         if let Some(h) = &hit {
             self.show_hit(ui, rect, &eye, h, k, t);
         }
-        if r.clicked() {
+        self.show_handle(ui, sight, c, t);
+        if r.clicked() && !self.select_figure(sight, c, hit) {
             let near = |p: &Pin| {
                 !p.flat
                     && eye.project(p.at).is_some_and(|q| {
@@ -447,9 +519,9 @@ impl App {
         self.viewer.readout = text;
     }
 
-    fn space_input(&mut self, ui: &Ui, r: &egui::Response, rect: Rect) {
+    fn space_input(&mut self, ui: &Ui, r: &egui::Response, rect: Rect, held: bool) {
         let d = r.drag_delta();
-        if r.dragged() && d != egui::Vec2::ZERO {
+        if !held && r.dragged() && d != egui::Vec2::ZERO {
             let shift = ui.input(|i| i.modifiers.shift);
             let pan = shift
                 || r.dragged_by(PointerButton::Secondary)
@@ -662,6 +734,15 @@ impl App {
             ui.painter().galley(r.min + vec2(7.0, 3.0), g, t.text2);
         }
         self.busy_note(ui, full, t);
+        if let Some(text) = self.draft_hint() {
+            let v = match (flat, solid) {
+                (Some(a), Some(b)) if a.top() != b.top() => a.union(b),
+                (Some(a), Some(_)) => a,
+                _ => full,
+            };
+            chip(ui, v, &text, None, t);
+            return;
+        }
         let nothing = self
             .doc
             .expressions

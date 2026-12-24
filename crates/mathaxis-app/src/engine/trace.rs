@@ -19,9 +19,13 @@ impl Engine {
         w: &Window,
         cursor: egui::Pos2,
         reach: f32,
+        skip: &dyn Fn(usize) -> bool,
     ) -> Option<Hit> {
         let mut best: Option<(f32, Hit)> = None;
         for (row, list) in self.plane(doc, w) {
+            if skip(row) {
+                continue;
+            }
             for p in list.iter() {
                 if matches!(p.tone, Tone::Muted) {
                     continue;
@@ -120,7 +124,7 @@ impl Engine {
                 if matches!(
                     curve_of(&self.model.rows[i].kind),
                     Some(Curve::Param { .. })
-                ) || matches!(self.model.rows[i].kind, Kind::Point(_))
+                ) || matches!(self.model.rows[i].kind, Kind::Point(_) | Kind::Geo(_))
                 {
                     scan(i, l);
                 }

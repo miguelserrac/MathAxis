@@ -79,6 +79,7 @@ pub struct Notice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RibbonTab {
     Graph,
+    Geometry,
     Calculus,
     Algebra,
     Dynamics,
@@ -466,6 +467,17 @@ impl App {
 
     /// Añade filas tras la seleccionada y devuelve sus identificadores.
     pub fn insert(&mut self, rows: Vec<String>, label: S) -> Vec<String> {
+        self.insert_with(Vec::new(), rows, label)
+    }
+
+    /// Lo mismo, con otros cambios en el mismo paso de deshacer.
+    pub fn insert_with(
+        &mut self,
+        mut list: Vec<Command>,
+        rows: Vec<String>,
+        label: S,
+    ) -> Vec<String> {
+        self.seal();
         let blank = self.blank_row();
         let after = match (blank, self.index()) {
             (Some(i), _) => i,
@@ -486,7 +498,7 @@ impl App {
                 color: None,
             })
             .collect();
-        let mut list: Vec<Command> = self.take_blank(blank).into_iter().collect();
+        list.extend(self.take_blank(blank));
         list.extend(adds);
         let ids = self.run(Command::Batch(list), label);
         self.commit_all();
@@ -570,6 +582,7 @@ impl App {
     fn new_project(&mut self) {
         self.hub.animated.lock().clear();
         self.engine.play.clear();
+        self.engine.trails.clear();
         self.selected = self.doc.expressions.first().map(|r| r.id.clone());
         self.editing = None;
         self.editors.clear();
@@ -710,7 +723,8 @@ impl App {
     ) -> impl FnOnce() -> Result<mathaxis_render::capture::Image, String> + Send + 'static {
         let (d, q) = (self.gpu.device.clone(), self.gpu.queue.clone());
         let (doc, play) = (self.doc.clone(), self.engine.play.clone());
-        move || crate::capture::shoot(&d, &q, &doc, &play, &shot)
+        let trails = self.engine.trails.clone();
+        move || crate::capture::shoot_with(&d, &q, &doc, &play, &trails, &shot)
     }
 
     /// Continúa la acción aplazada por cambios sin guardar.
@@ -741,6 +755,11 @@ impl App {
                 Some(Kind::Surface(s)) if s.form == SurfaceForm::Z => None,
                 _ => Some(S::WhySurface),
             },
+            Cmd::Trail => match kind {
+                Some(Kind::Point(_) | Kind::Geo(_) | Kind::Curve(_)) => None,
+                _ => Some(S::WhyTrail),
+            },
+            Cmd::ClearTrails if self.engine.trails.is_empty() => Some(S::WhyNoTrail),
             Cmd::FitRow if self.selected.is_none() => Some(S::WhySelect),
             Cmd::Cut3 if self.doc.view.clip_planes.len() >= MAX_CLIPS => Some(S::WhyClips),
             Cmd::Animate => match kind {
@@ -963,6 +982,14 @@ impl App {
                 }
                 Err(why) => self.error(self.t(why)),
             },
+            Cmd::Make(m) => self.start_make(m),
+            Cmd::Snap => self.settings.snap ^= true,
+            Cmd::Trail => {
+                if let Some(id) = self.selected.clone() {
+                    self.style(&id, |s| s.trail ^= true);
+                }
+            }
+            Cmd::ClearTrails => self.engine.trails.clear(),
             Cmd::Ode => {
                 let ids = self.insert(
                     vec![

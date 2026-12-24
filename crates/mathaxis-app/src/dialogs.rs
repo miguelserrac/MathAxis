@@ -125,6 +125,46 @@ const SYNTAX: &[(S, &[(&str, S)])] = &[
         ],
     ),
     (
+        S::TabGeometry,
+        &[
+            ("segment((0, 0), (3, 2))", S::Segment),
+            ("line((0, 0), (3, 2))", S::Line),
+            ("ray((0, 0), (3, 2))", S::Ray),
+            ("midpoint((0, 0), (3, 2))", S::MidpointTool),
+            ("circle((0, 0), 2)", S::Circle),
+            ("circle((0, 0), (4, 0), (1, 3))", S::HelpCircle3),
+            ("polygon((0, 0), (4, 0), (1, 3))", S::Polygon),
+            (
+                "perpendicular(line((0, 0), (3, 2)), (1, 3))",
+                S::HelpPerpendicular,
+            ),
+            ("parallel(line((0, 0), (3, 2)), (1, 3))", S::ParallelTool),
+            ("bisector((0, 0), (4, 2))", S::HelpBisector),
+            ("tangent(circle((0, 0), 2), (4, 1))", S::HelpTangents),
+            ("pointon(circle((0, 0), 2), 0.3)", S::HelpPointOn),
+            (
+                "intersect(line((0, 0), (3, 2)), circle((0, 0), 2))",
+                S::HelpMeet,
+            ),
+            (
+                "intersect(line((0, 0), (3, 2)), circle((0, 0), 2), 2)",
+                S::HelpNth,
+            ),
+            ("locus((2 cos(a), sin(a)), a, 0, 2pi)", S::HelpLocus),
+            ("plane((1, 0, 0), (0, 1, 0), (0, 0, 1))", S::Plane3Tool),
+            ("sphere((0, 0, 0), 2)", S::Sphere),
+            ("cylinder((0, 0, 0), (0, 0, 3), 1)", S::Cylinder),
+            ("cone((0, 0, 0), (0, 0, 3), 1)", S::Cone),
+            ("prism(polygon((0, 0), (2, 0), (0, 2)), 3)", S::Prism),
+            ("pyramid(polygon((0, 0), (2, 0), (0, 2)), 3)", S::Pyramid),
+            ("icosahedron((0, 0, 0), 2)", S::HelpRegular),
+            ("distance((0, 0), (3, 4))", S::Distance),
+            ("angle((1, 0), (0, 0), (0, 1))", S::Angle),
+            ("area(polygon((0, 0), (4, 0), (1, 3)))", S::Area),
+            ("volume(sphere((0, 0, 0), 2))", S::Volume),
+        ],
+    ),
+    (
         S::TabCalculus,
         &[
             ("diff(x^2 sin(x), x)", S::Derivative),
@@ -449,6 +489,7 @@ impl App {
                 section(ui, self.t(S::MouseSection));
                 for (a, b) in [
                     (S::MouseDrag, S::MouseDragDoes),
+                    (S::MousePoint, S::MousePointDoes),
                     (S::MouseRight, S::MouseRightDoes),
                     (S::MouseWheel, S::MouseWheelDoes),
                     (S::MouseClick, S::MouseClickDoes),

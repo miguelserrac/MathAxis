@@ -135,7 +135,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 31);
+    assert_eq!(tools.len(), 33);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -604,7 +604,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 31);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 33);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -660,7 +660,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 31);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 33);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();
@@ -675,4 +675,80 @@ fn bridge_works_with_the_window_closed() {
         .unwrap();
     let want = concat!("mathaxis-mcp ", env!("CARGO_PKG_VERSION"));
     assert_eq!(String::from_utf8(v.stdout).unwrap().trim(), want);
+}
+
+#[test]
+fn geometry_is_constructed_and_moved() {
+    let r = start(McpConfig::default());
+    let v = r.ok(
+        "construct",
+        json!({ "steps": [
+            { "object": "polygon", "from": ["(0, 0)", "(4, 0)", "(1, 3)"], "name": "T" },
+            { "object": "area", "from": ["T"] },
+            { "object": "circle", "from": ["A", 2] },
+            { "object": "pointon", "from": ["c", 0.25], "name": "P" },
+            { "object": "locus", "from": ["midpoint(P, B)", "P"] },
+        ] }),
+    );
+    let rows: Vec<&str> = v["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["input"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "A = (0, 0)",
+            "B = (4, 0)",
+            "C = (1, 3)",
+            "T = polygon(A, B, C)",
+            "d = area(T)",
+            "c = circle(A, 2)",
+            "P = pointon(c, 0.25)",
+            "l = locus(midpoint(P, B), P)",
+        ]
+    );
+    let v = r.ok("move_point", json!({ "point": "C", "to": [1, 5] }));
+    assert_eq!(v["point"]["input"], "C = (1, 5)");
+    assert_eq!(v["reached"], true);
+    // Un punto sobre un objeto no se separa de él.
+    let v = r.ok("move_point", json!({ "point": "P", "to": [-9, 0] }));
+    assert_eq!(v["reached"], false);
+    assert!(
+        (v["position"][0].as_f64().unwrap() + 2.0).abs() < 1e-6,
+        "{v}"
+    );
+    let area = |r: &Rig| {
+        let v = r.ok("get_scene", json!({}));
+        let rows = v["expressions"].as_array().unwrap().clone();
+        let d = rows.iter().find(|r| r["input"] == "d = area(T)").cloned();
+        d.map(|d| d["result"].to_string())
+    };
+    assert!(area(&r).unwrap().contains("10"));
+    // Cada llamada es un paso de deshacer.
+    r.ok("undo", json!({}));
+    r.ok("undo", json!({}));
+    assert!(area(&r).unwrap().contains('6'));
+    r.ok("undo", json!({}));
+    assert!(area(&r).is_none());
+    let e = r.bad(
+        "construct",
+        json!({ "steps": [
+            { "object": "point", "from": ["(1, 2)"], "name": "A" },
+            { "object": "segment", "from": ["A", "Z"] },
+        ] }),
+    );
+    assert!(e.contains("Step 2"), "{e}");
+    let n = r.ok("get_scene", json!({}))["expressions"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(n <= 1, "no se añade nada");
+    r.ok(
+        "construct",
+        json!({ "steps": [{ "object": "midpoint", "from": ["(0, 0)", "(2, 2)"], "name": "M" }] }),
+    );
+    let e = r.bad("move_point", json!({ "point": "M", "to": [1, 1] }));
+    assert!(e.contains("computed"), "{e}");
 }

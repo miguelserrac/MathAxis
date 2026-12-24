@@ -185,6 +185,7 @@ fn panels_menus_and_dialogs() {
     w.app().selected = w.app().doc.expressions.get(1).map(|r| r.id.clone());
     for (tab, name) in [
         (RibbonTab::Graph, "grafica"),
+        (RibbonTab::Geometry, "geometria"),
         (RibbonTab::Calculus, "calculo"),
         (RibbonTab::Algebra, "algebra"),
         (RibbonTab::Dynamics, "dinamica"),

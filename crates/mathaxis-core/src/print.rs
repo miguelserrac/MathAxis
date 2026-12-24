@@ -72,7 +72,8 @@ impl Printer {
                         return;
                     }
                 }
-                self.paren(prec > 0, |p| p.out += &format!("{a}/{b}"));
+                let paren = prec > 1 || (a < 0 && prec > 0);
+                self.paren(paren, |p| p.out += &format!("{a}/{b}"));
             }
             Num::Real(x) => {
                 let s = fmt_real(x);

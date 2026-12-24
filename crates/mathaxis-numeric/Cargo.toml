@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 mathaxis-core.workspace = true
+mathaxis-geometry.workspace = true
 faer.workspace = true
 rayon.workspace = true
 

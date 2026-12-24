@@ -3,6 +3,7 @@
 use crate::{
     actions::{keys_text, BottomTab, Cmd, DataFormat, MeshFormat},
     app::{App, RibbonTab},
+    geometry::Make,
     icons::{self, Icon},
     list::item,
     theme::{self, Tokens, ALERT},
@@ -30,6 +31,8 @@ enum Slot {
     Method,
     Tolerance,
     Speed,
+    /// Herramientas de geometría en un desplegable.
+    Makes(Icon, S, &'static [Make]),
 }
 
 fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
@@ -65,6 +68,79 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
                 vec![Do(Cmd::Mesh(MeshFormat::StlBinary)), Do(Cmd::Image)],
             ),
         ],
+        RibbonTab::Geometry => {
+            use crate::geometry::Make::*;
+            let make = |m| Do(Cmd::Make(m));
+            vec![
+                (
+                    S::GroupPoints,
+                    [Point, Midpoint, Intersect].map(make).into(),
+                ),
+                (
+                    S::Lines,
+                    vec![
+                        make(Segment),
+                        make(Line),
+                        Makes(
+                            Icon::Perpendicular,
+                            S::OtherLines,
+                            &[Ray, Perpendicular, Parallel, Mediator, Bisector, Tangents],
+                        ),
+                    ],
+                ),
+                (
+                    S::GroupShapes,
+                    vec![
+                        make(Circle),
+                        make(Polygon),
+                        Makes(Icon::Circle3, S::MoreShapes, &[Circle3, Center]),
+                    ],
+                ),
+                (
+                    S::GroupSpace,
+                    vec![
+                        make(Plane),
+                        make(Sphere),
+                        Makes(
+                            Icon::Prism,
+                            S::Bodies,
+                            &[
+                                Cylinder,
+                                Cone,
+                                Prism,
+                                Pyramid,
+                                Tetrahedron,
+                                Cube,
+                                Octahedron,
+                                Dodecahedron,
+                                Icosahedron,
+                            ],
+                        ),
+                    ],
+                ),
+                (
+                    S::GroupMeasure,
+                    vec![
+                        make(Distance),
+                        make(Angle),
+                        Makes(
+                            Icon::Area,
+                            S::MoreMeasures,
+                            &[Length, Perimeter, Area, Volume],
+                        ),
+                    ],
+                ),
+                (
+                    S::GroupMove,
+                    vec![
+                        Do(Cmd::Snap),
+                        Do(Cmd::Trail),
+                        Do(Cmd::ClearTrails),
+                        make(Locus),
+                    ],
+                ),
+            ]
+        }
         RibbonTab::Calculus => vec![
             (
                 S::GroupDerive,
@@ -443,6 +519,7 @@ impl App {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (tab, s) in [
             (RibbonTab::Graph, S::TabGraph),
+            (RibbonTab::Geometry, S::TabGeometry),
             (RibbonTab::Calculus, S::TabCalculus),
             (RibbonTab::Algebra, S::TabAlgebra),
             (RibbonTab::Dynamics, S::TabDynamics),
@@ -601,6 +678,7 @@ impl App {
             Slot::Method => S::MethodLabel,
             Slot::Tolerance => S::Tolerances,
             Slot::Speed => S::Speed,
+            Slot::Makes(_, s, _) => *s,
         })
     }
 
@@ -620,7 +698,12 @@ impl App {
     }
 
     fn slot_on(&self, s: &Slot) -> bool {
-        let Slot::Do(c) = s else { return false };
+        let making = |m: &Make| self.viewer.draft.as_ref().is_some_and(|d| d.make == *m);
+        let c = match s {
+            Slot::Do(c) => c,
+            Slot::Makes(_, _, list) => return list.iter().any(making),
+            _ => return false,
+        };
         match c {
             Cmd::Coords(k) => self.doc.view.coords == *k,
             Cmd::Levels => self
@@ -630,6 +713,11 @@ impl App {
                 .index()
                 .is_some_and(|i| self.why(c).is_none() && self.doc.expressions[i].style.flow),
             Cmd::Play => self.is_playing(),
+            Cmd::Make(m) => making(m),
+            Cmd::Snap => self.settings.snap,
+            Cmd::Trail => self
+                .index()
+                .is_some_and(|i| self.why(c).is_none() && self.doc.expressions[i].style.trail),
             Cmd::SimView(v) => self
                 .system()
                 .is_some_and(|(_, s)| self.doc.simulation(&s.key()).view == *v),
@@ -736,6 +824,16 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for p in presets::ALL {
                         self.menu_entry(ui, Cmd::Preset(p.id), self.t(p.name));
+                    }
+                });
+            }
+            Slot::Makes(icon, _, list) => {
+                let r = big(ui, w, *icon, text, true, self.slot_on(s));
+                Popup::menu(&r).show(|ui| {
+                    ui.set_width(270.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for m in *list {
+                        self.menu_item(ui, Cmd::Make(*m));
                     }
                 });
             }

@@ -111,6 +111,13 @@ impl Engine {
                     }
                     continue;
                 }
+                // Una recta sin fin se encuadra por los puntos que la definen.
+                Kind::Geo(ref g) if !g.is_bounded() => {
+                    for p in pieces::anchors(g, &self.values) {
+                        box2 = [0, 1].map(|k| join(box2[k], Some([p[k]; 2])));
+                    }
+                    continue;
+                }
                 _ => {}
             }
             // Una curva explícita ocupa todo el ancho: solo se ajusta su altura.
@@ -124,7 +131,9 @@ impl Engine {
                 }
                 let (mut x, mut y): (Vec<f64>, Vec<f64>) = match &p.prim {
                     Prim::Line(l) | Prim::Fill(l, _) => l.iter().map(|p| (p[0], p[1])).unzip(),
-                    Prim::Point(a) | Prim::Label(a, _) => (vec![a[0]], vec![a[1]]),
+                    Prim::Point(a) | Prim::Label(a, _) | Prim::Name(a, _) => {
+                        (vec![a[0]], vec![a[1]])
+                    }
                     Prim::Arrow(a, b) => (vec![a[0], b[0]], vec![a[1], b[1]]),
                     Prim::Cloud(d) => d.iter().map(|p| (p[0], p[1])).unzip(),
                     Prim::Dots(d) => d.iter().map(|p| (f64::from(p[0]), f64::from(p[1]))).unzip(),
@@ -523,7 +532,7 @@ impl Engine {
 fn gather(out: &mut Vec<[f64; 3]>, p: &Piece) {
     match &p.prim {
         Prim::Line(l) | Prim::Fill(l, _) => out.extend_from_slice(l),
-        Prim::Point(a) | Prim::Label(a, _) => out.push(*a),
+        Prim::Point(a) | Prim::Label(a, _) | Prim::Name(a, _) => out.push(*a),
         Prim::Arrow(a, c) => out.extend([*a, *c]),
         Prim::Cloud(v) => out.extend_from_slice(v),
         Prim::Dots(_) => {}
@@ -541,7 +550,7 @@ fn grow(b: &mut [Option<[f64; 2]>; 3], p: &Piece) {
     match &p.prim {
         Prim::Line(l) | Prim::Fill(l, _) => l.iter().for_each(add),
         Prim::Cloud(l) => l.iter().for_each(add),
-        Prim::Point(a) | Prim::Label(a, _) => add(a),
+        Prim::Point(a) | Prim::Label(a, _) | Prim::Name(a, _) => add(a),
         Prim::Arrow(a, c) => {
             add(a);
             add(c);

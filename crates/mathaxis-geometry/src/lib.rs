@@ -4,6 +4,7 @@
 pub mod curve;
 pub mod extent;
 pub mod field;
+pub mod figure;
 pub mod implicit2;
 pub mod mesh;
 pub mod pick;

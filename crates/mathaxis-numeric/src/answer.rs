@@ -1,6 +1,8 @@
 //! Resultado de una fila listo para mostrar: líneas con `=` o `≈`, error
 //! estimado, avisos y puntos destacados.
 
+mod figure;
+
 use crate::{
     exact,
     linalg::{self, Dense, C64},
@@ -172,6 +174,14 @@ fn presentable(e: &Expr) -> bool {
     !e.has_real() && e.vars().is_empty() && e.size() <= 24
 }
 
+/// Se escribe entero con decimales y con las mismas cifras que un resultado.
+fn short_decimal(e: &Expr) -> bool {
+    e.as_num().is_some() && {
+        let s = to_text(e, true);
+        !s.contains('/') && s.chars().filter(char::is_ascii_digit).count() <= 7
+    }
+}
+
 /// Número que se escribe entero con pocas cifras decimales.
 fn terminates(e: &Expr) -> bool {
     e.as_num().is_some_and(|n| n.as_int().is_some())
@@ -225,10 +235,21 @@ pub fn answer(
         Kind::Value(e) => scalar(e, value),
         Kind::Matrix(m) => matrix_value(m, value),
         Kind::Calc(c) => calc(c, value, ctl),
+        Kind::Geo(g) => figure::describe(g, value),
+        Kind::Point(p) => figure::point(p, value),
         _ => return None,
     };
     Some(r.map(|mut a| {
         a.decimals = decimals;
+        if decimals {
+            // `= 1.5` ya es su valor: repetirlo con `≈` no añade nada.
+            let mut plain = false;
+            a.lines.retain(|l| {
+                let again = plain && l.rel == Rel::Approx && l.error.is_none();
+                plain = l.rel == Rel::Eq && matches!(&l.body, Body::Expr(e) if short_decimal(e));
+                !again
+            });
+        }
         a
     }))
 }

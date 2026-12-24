@@ -4,6 +4,7 @@
 
 mod calc;
 mod dynamics;
+mod geometry;
 mod project;
 mod scene;
 mod view;
@@ -11,6 +12,7 @@ mod view;
 use crate::{host::Host, hub::Hub, hub::LogEntry, hub::Request};
 use mathaxis_core::{
     document::Session,
+    geo::{Geo, Span, What},
     model::{Curve, Kind, SurfaceForm},
     parser::{parse_row, RowAst},
     Expr, Lang, Model, Msg,
@@ -135,6 +137,7 @@ pub fn catalog() -> &'static [Tool] {
     static ALL: OnceLock<Vec<Tool>> = OnceLock::new();
     ALL.get_or_init(|| {
         let mut v = scene::tools();
+        v.extend(geometry::tools());
         v.extend(calc::tools());
         v.extend(dynamics::tools());
         v.extend(view::tools());
@@ -247,6 +250,7 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::Point(_) => "point",
         Kind::Vector { .. } => "vector",
         Kind::Plane { .. } => "plane",
+        Kind::Geo(g) => geo_name(g),
         Kind::Field(_) => "vector_field",
         Kind::Ode(_) => "differential_equation",
         Kind::Init(_) => "initial_condition",
@@ -254,6 +258,36 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::Start(_) => "map_initial_value",
         Kind::Func => "function",
         Kind::Calc(_) => "calculation",
+    }
+}
+
+fn geo_name(g: &Geo) -> &'static str {
+    match g {
+        Geo::Point(_) => "point",
+        Geo::Line { span, .. } => match span {
+            Span::Segment => "segment",
+            Span::Ray => "ray",
+            Span::Line => "line",
+        },
+        Geo::Circle { .. } => "circle",
+        Geo::Polygon(_) => "polygon",
+        Geo::Plane { .. } => "plane",
+        Geo::Sphere { .. } => "sphere",
+        Geo::Cylinder { .. } => "cylinder",
+        Geo::Cone { .. } => "cone",
+        Geo::Solid { .. } => "polyhedron",
+        Geo::Graph { .. } => "function",
+        Geo::Many(v) if matches!(v.first(), Some(Geo::Point(_))) => "points",
+        Geo::Many(_) => "lines",
+        Geo::Meet(..) => "intersection",
+        Geo::Measure { what, .. } => match what {
+            What::Distance => "distance",
+            What::Angle => "angle",
+            What::Length => "length",
+            What::Perimeter => "perimeter",
+            What::Area => "area",
+            What::Volume => "volume",
+        },
     }
 }
 

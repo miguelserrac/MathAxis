@@ -153,7 +153,7 @@ fn scene(c: &Ctx) -> (Arc<Document>, Model) {
 /// Clasifica una orden y comprueba que todo lo que usa está definido.
 fn classify(m: &Model, text: &str) -> Result<Kind, String> {
     let k = m.classify_text(text).map_err(|e| row_error(text, &e))?;
-    if let Kind::Calc(_) | Kind::Value(_) | Kind::Matrix(_) = &k {
+    if let Kind::Calc(_) | Kind::Value(_) | Kind::Matrix(_) | Kind::Geo(_) = &k {
         let bound: Vec<String> = k.coords().iter().map(|s| (*s).to_owned()).collect();
         let mut free: Vec<String> = Vec::new();
         k.exprs(&mut |e| {
@@ -278,7 +278,10 @@ fn evaluate(c: &Ctx, a: EvaluateArgs) -> Res {
     if a.at.is_empty() {
         let (_, m) = scene(c);
         let k = m.classify_text(text).map_err(|e| row_error(text, &e))?;
-        if matches!(k, Kind::Calc(_) | Kind::Value(_) | Kind::Matrix(_)) {
+        if matches!(
+            k,
+            Kind::Calc(_) | Kind::Value(_) | Kind::Matrix(_) | Kind::Geo(_)
+        ) {
             return compute(c, text, &ctl);
         }
     }

@@ -211,6 +211,15 @@ fn body(kind: &Kind, own: &Own, v: &Values, ctl: &Control) -> Res<Body> {
                 },
             })
         }
+        Kind::Geo(g) => {
+            let m = figure::body(&figure::figure(g, &val)?);
+            let axes = ["x", "y", "z"].map(limit);
+            let m = m.clip_box(&free(&axes));
+            Ok(hull(&m.points).map_or(none, |range| Body {
+                range: Some(range),
+                cloud: thin(&m.points),
+            }))
+        }
         _ => Ok(Body::default()),
     }
 }

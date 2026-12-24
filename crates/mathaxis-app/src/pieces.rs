@@ -18,6 +18,9 @@ use mathaxis_geometry::{
 use mathaxis_numeric::{linalg, Control};
 use std::{collections::HashMap, f64::consts::TAU, sync::Arc};
 
+mod figures;
+pub use figures::anchors;
+
 pub type P3 = [f64; 3];
 pub type Values = Arc<HashMap<String, f64>>;
 
@@ -41,6 +44,8 @@ pub enum Prim {
     Point(P3),
     Arrow(P3, P3),
     Label(P3, String),
+    /// Nombre junto a un punto, desplazado para no taparlo.
+    Name(P3, String),
     /// Nube de puntos de un píxel.
     Dots(Arc<Vec<[f32; 2]>>),
     /// Nube de puntos en el plano o en el espacio.
@@ -347,7 +352,7 @@ pub fn build(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) 
                     });
                 }
             }
-            Prim::Point(a) | Prim::Label(a, _) if !inside(&a) => {}
+            Prim::Point(a) | Prim::Label(a, _) | Prim::Name(a, _) if !inside(&a) => {}
             Prim::Arrow(a, b) if !(inside(&a) && inside(&b)) => {}
             _ => out.push(p),
         }
@@ -384,6 +389,7 @@ pub fn domain_names(kind: &Kind) -> Vec<String> {
         Kind::Implicit { dim, .. } => list(&["x", "y", "z"][..*dim]),
         Kind::Region(_) => list(&["x", "y"]),
         Kind::Field(f) => list(&["x", "y", "z"][..f.len()]),
+        Kind::Geo(g) => list(&["x", "y", "z"][..g.dim()]),
         Kind::Plane { .. } => list(&["x", "y", "z"]),
         Kind::Surface(s) => {
             let mut v = list(&[&*s.vars[0], &*s.vars[1]]);
@@ -445,6 +451,7 @@ pub fn is_finite(kind: &Kind, style: &Style) -> bool {
         Kind::Field(f) => ["x", "y", "z"][..f.len()].iter().all(|n| has(n)),
         Kind::Implicit { .. } | Kind::Region(_) | Kind::Plane { .. } => false,
         Kind::Surface(s) => s.form == SurfaceForm::Param,
+        Kind::Geo(g) => g.is_bounded(),
         Kind::Calc(c) => match &**c {
             Calc::Contour { .. } => has("x") && has("y"),
             c => calc_view(c).is_none_or(|k| is_finite(&k, style)),
@@ -502,7 +509,15 @@ fn shape(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) -> R
             }
             out
         }
-        Kind::Point(e) if e.len() == 2 || w.solid => vec![Piece::new(Prim::Point(vec3(e, v)?))],
+        Kind::Point(e) if e.len() == 2 || w.solid => {
+            let p = vec3(e, v)?;
+            // Un punto que no existe, como el corte de dos paralelas, no se dibuja.
+            if p.iter().all(|x| x.is_finite()) {
+                vec![Piece::new(Prim::Point(p))]
+            } else {
+                Vec::new()
+            }
+        }
         Kind::Vector { origin, dir } if dir.len() == 2 || w.solid => {
             let (o, d) = (vec3(origin, v)?, vec3(dir, v)?);
             vec![Piece::new(Prim::Arrow(
@@ -529,6 +544,7 @@ fn shape(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) -> R
             contour_pieces(&s.value, &l, v, w, &|_| base, false)?
         }
         Kind::Calc(c) => calc_pieces(c, style, v, w, ctl)?,
+        Kind::Geo(g) => figures::draw(g, v, w)?,
         _ => Vec::new(),
     })
 }

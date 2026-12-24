@@ -27,7 +27,7 @@ pub fn tools() -> Vec<Tool> {
              \"z = a sin(x) cos(y)\", \"r = 1 + cos(θ)\", \"x^2 + y^2 + z^2 = 9\", \
              \"(cos(t), sin(t), t/4), t = 0..6pi\", \"f(x) = x^3 - 3x\", \"y > x^2\", \
              \"F(x, y, z) = (-y, x, 0.2)\", \"A = [[2, 1], [1, 3]]\", \"eig(A)\", \
-             \"integral(sin(x), x, 0, pi)\", \"tangentplane(f, 1, 0)\", \"revolve(sqrt(x), 0, 4, x)\". \
+             \"segment(A, B)\", \"circle(C, r)\", \"integral(sin(x), x, 0, pi)\", \"tangentplane(f, 1, 0)\", \"revolve(sqrt(x), 0, 4, x)\". \
              A system of differential equations is several rows sent together: \"x' = y\", \
              \"y' = -x\", \"x(0) = 1\". Undefined symbols become parameters with a slider. If any \
              row is invalid nothing is added and the error says why.",
@@ -156,6 +156,8 @@ struct StylePatch {
     arrow_density: Option<u32>,
     arrows: Option<bool>,
     streamlines: Option<bool>,
+    /// Leave a trail when the object moves.
+    trail: Option<bool>,
     /// Animated particles carried by a vector field.
     flow: Option<bool>,
     label: Option<bool>,
@@ -185,7 +187,7 @@ impl StylePatch {
         set!(width => width, opacity => opacity, color_by_height => by_height,
              contours => contours, projected_contours => projected,
              contour_count => contour_count, grid => grid, arrow_density => density,
-             arrows => arrows, streamlines => streamlines, flow => flow, label => label,
+             arrows => arrows, streamlines => streamlines, trail => trail, flow => flow, label => label,
              progress => progress, svd_steps => svd);
         if let Some(d) = self.dash {
             s.dash = match d {

@@ -1,9 +1,12 @@
 //! De las filas del documento a objetos matemáticos listos para dibujar o calcular.
 
+mod construct;
+
 use crate::{
     calculus,
     document::{Document, Mechanism, SimView, ViewMode},
     expr::{sym, Branch, CmpOp, Cond, Const, Expr, Func, OpKind, Sym},
+    geo::Geo,
     lexer::{lex, SynError, Tok},
     matrix::{self, Mat},
     num::Num,
@@ -172,6 +175,8 @@ pub enum Kind {
     },
     /// Valor inicial del mapa de la fila indicada.
     Start(usize),
+    /// Construcción o medición geométrica.
+    Geo(Box<Geo>),
     /// Función sin dibujo propio.
     Func,
     Calc(Box<Calc>),
@@ -190,6 +195,8 @@ pub struct RowModel {
     pub name: Option<Sym>,
     /// La entrada tiene decimales: los resultados se escriben igual.
     pub decimals: bool,
+    /// Se obtiene con una construcción: su valor no está a la vista.
+    pub built: bool,
 }
 
 /// Sistema de EDO reducido a primer orden.
@@ -238,6 +245,8 @@ struct Env {
     funcs: HashMap<Sym, FuncDef>,
     defs: HashMap<Sym, Expr>,
     params: BTreeSet<Sym>,
+    /// Intervalo de cada parámetro.
+    sliders: HashMap<Sym, [f64; 2]>,
 }
 
 /// Tamaño máximo de una expresión tras sustituir definiciones.
@@ -248,6 +257,8 @@ struct Resolver<'a> {
     /// Definiciones en curso, para detectar ciclos.
     stack: Vec<Sym>,
     done: HashMap<Sym, Expr>,
+    /// Figuras con nombre ya construidas.
+    figures: HashMap<Sym, Geo>,
     spent: usize,
 }
 
@@ -578,7 +589,12 @@ impl Resolver<'_> {
                     })?;
                 calculus::taylor(&body, &var, &at, n as usize)?
             }
+            o if o.is_geometric() => self.embedded(o, a)?,
+            OpKind::Intersect if a.len() < 4 => self.embedded(o, a)?,
             OpKind::Tangent => {
+                if self.is_figure(&a[0]) || a.len() > 2 {
+                    return Err(Msg::with(S::OpAlone, [o.name().to_owned()]));
+                }
                 let (f, _) = self.univariate(&a[0])?;
                 let at = canonical(&self.resolve(&a[1], bound)?);
                 tangent_line(&f, &at)?
@@ -1239,6 +1255,17 @@ impl Classifier<'_> {
     fn command(&mut self, o: OpKind, a: &[Expr]) -> Res<Kind> {
         let calc = |c| Ok(Kind::Calc(Box::new(c)));
         match o {
+            OpKind::Locus => self.r.locus(a),
+            OpKind::Intersect if a.len() < 4 => construct::kind_of(self.r.figure(&whole_op(o, a))?),
+            OpKind::Tangent if self.r.is_figure(&a[0]) => {
+                construct::kind_of(self.r.figure(&whole_op(o, a))?)
+            }
+            OpKind::Tangent if a.len() > 2 => Err(Msg::with(
+                S::WrongObject,
+                [o.name().to_owned(), a[0].to_string()],
+            )),
+            o if o.is_geometric() => construct::kind_of(self.r.figure(&whole_op(o, a))?),
+            OpKind::Plane if a.len() == 3 => construct::kind_of(self.r.figure(&whole_op(o, a))?),
             OpKind::Diff | OpKind::Grad | OpKind::Jacobian | OpKind::Taylor | OpKind::Transpose => {
                 let result = self.r.inline_op(o, a, &[])?;
                 let conds = Vec::new();
@@ -1315,8 +1342,14 @@ impl Classifier<'_> {
                 })
             }
             OpKind::Intersect => {
-                let (f, var) = self.r.univariate(&a[0])?;
-                let (g, _) = self.r.univariate(&a[1])?;
+                let (f, var) = match self.r.as_function(&a[0])? {
+                    Some(f) => (f, sym("x")),
+                    None => self.r.univariate(&a[0])?,
+                };
+                let g = match self.r.as_function(&a[1])? {
+                    Some(g) => g,
+                    None => self.r.univariate(&a[1])?.0,
+                };
                 calc(Calc::Intersect {
                     f,
                     g,
@@ -1415,8 +1448,13 @@ impl Classifier<'_> {
                 }
                 calc(Calc::Matrix(o, m))
             }
+            _ => Err(Msg::with(S::OpAlone, [o.name().to_owned()])),
         }
     }
+}
+
+fn whole_op(o: OpKind, a: &[Expr]) -> Expr {
+    Expr::Op(o, a.to_vec())
 }
 
 fn range_conds(r: &Range) -> Vec<Cond> {
@@ -1538,6 +1576,10 @@ impl Kind {
                 f(rhs);
                 start.iter().for_each(f);
             }
+            Kind::Geo(g) => {
+                g.graphs(&mut |_, e| f(e));
+                g.visit(f);
+            }
             Kind::Calc(c) => c.exprs(f),
         }
     }
@@ -1564,6 +1606,11 @@ impl Kind {
             Kind::Field(v) => ["x", "y", "z"][..v.len()].to_vec(),
             Kind::Map { var, .. } => vec![&**var],
             Kind::Calc(c) => c.bound(),
+            Kind::Geo(g) => {
+                let mut n = 1;
+                g.graphs(&mut |dim, _| n = n.max(dim));
+                ["x", "y"][..n - 1].to_vec()
+            }
             _ => vec![],
         }
     }
@@ -1575,6 +1622,7 @@ impl Kind {
             Kind::Curve(_) | Kind::Region(_) => Some(2),
             Kind::Surface(_) | Kind::Plane { .. } => Some(3),
             Kind::Implicit { dim, .. } => Some(*dim),
+            Kind::Geo(g) => Some(g.dim()),
             Kind::Point(v) | Kind::Field(v) => Some(v.len()),
             Kind::Vector { dir, .. } => Some(dir.len()),
             Kind::Calc(c) => match &**c {
@@ -1693,6 +1741,11 @@ impl Model {
             .collect();
         let mut env = Env {
             params: doc.parameters.iter().map(|p| sym(&p.name)).collect(),
+            sliders: doc
+                .parameters
+                .iter()
+                .map(|p| (sym(&p.name), [p.min, p.max]))
+                .collect(),
             ..Default::default()
         };
         // Coordenadas que un sistema o un mapa usan como parámetros.
@@ -1708,6 +1761,14 @@ impl Model {
                     .into_iter()
                     .filter(|v| !ctx.states.contains(v) && Some(v) != own && &**v != "t"),
             );
+        }
+        // En una construcción, `r` es un radio y no la coordenada polar.
+        for p in parsed.iter().flatten() {
+            if let RowAst::Expr(e, _) | RowAst::Eq(_, e, _) = p {
+                if matches!(e, Expr::Op(o, _) if o.is_geometric()) && e.has_var("r") {
+                    as_params.insert(sym("r"));
+                }
+            }
         }
         let mut repeated: HashMap<usize, Sym> = HashMap::new();
         for (i, p) in parsed.iter().enumerate() {
@@ -1757,6 +1818,7 @@ impl Model {
             env: &model.env,
             stack: Vec::new(),
             done: HashMap::new(),
+            figures: HashMap::new(),
             spent: 0,
         };
         let mut c = Classifier {
@@ -1772,6 +1834,10 @@ impl Model {
                 missing: Vec::new(),
                 name: None,
                 decimals: r.input.contains('.') && !only_ranges(&r.input),
+                built: matches!(
+                    ast,
+                    Ok(RowAst::Expr(Expr::Op(..), _) | RowAst::Eq(Expr::Var(_), Expr::Op(..), _))
+                ),
             };
             c.r.spent = 0;
             c.r.stack.clear();
@@ -1940,6 +2006,11 @@ impl Model {
         self.resolver().resolve(e, &[])
     }
 
+    /// Figura que nombra o construye una expresión.
+    pub fn figure(&self, e: &Expr) -> Result<Geo, Msg> {
+        self.resolver().figure(e)
+    }
+
     /// Clasifica una fila suelta sin añadirla al documento.
     pub fn classify_text(&self, input: &str) -> Result<Kind, SynError> {
         let ast = parse_row(input, &self.ctx)?;
@@ -1955,6 +2026,7 @@ impl Model {
             env: &self.env,
             stack: Vec::new(),
             done: HashMap::new(),
+            figures: HashMap::new(),
             spent: 0,
         }
     }

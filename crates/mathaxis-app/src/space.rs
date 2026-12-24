@@ -83,6 +83,14 @@ pub fn shapes(
                     kind::BALL | kind::CLIP,
                 )
             })),
+            Prim::Name(p, s) => tags.push(Tag {
+                at: *p,
+                text: s.clone(),
+                color: base,
+                shift: [14.0, -14.0],
+                axis: false,
+                tick: false,
+            }),
             Prim::Label(p, s) => tags.push(Tag {
                 at: *p,
                 text: s.clone(),
@@ -298,6 +306,19 @@ fn polar_grid(segs: &mut Vec<Seg>, eye: &Eye, z: f64, step: f64, c: [u8; 4]) {
         let a = f64::from(i) * std::f64::consts::PI / 6.0;
         path(vec![[0.0, 0.0, z], [far * a.cos(), far * a.sin(), z]]);
     }
+}
+
+/// Paso de la rejilla más fina del suelo, y el mismo criterio en altura.
+pub fn grain(eye: &Eye) -> P3 {
+    let major = if eye.open {
+        std::array::from_fn(|k| ticks::nice_step(2.0 * eye.unit[k], 5.0))
+    } else {
+        steps(eye)
+    };
+    major.map(|s| {
+        let lead = s / 10f64.powf((s.log10() + 1e-9).floor());
+        s / if (lead - 2.0).abs() < 0.1 { 4.0 } else { 5.0 }
+    })
 }
 
 /// Etiquetas y rejilla del espacio abierto: ejes que cruzan toda la vista, sus

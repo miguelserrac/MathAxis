@@ -27,6 +27,8 @@ pub struct Settings {
     pub ribbon: bool,
     /// Guarda una copia de recuperación cada pocos segundos.
     pub autosave: bool,
+    /// Los puntos que se arrastran se pegan a la rejilla y a los objetos.
+    pub snap: bool,
     pub recent: Vec<PathBuf>,
 }
 
@@ -42,6 +44,7 @@ impl Default for Settings {
             bottom: false,
             ribbon: true,
             autosave: true,
+            snap: true,
             recent: Vec::new(),
         }
     }

@@ -9,6 +9,7 @@ pub mod dynamics;
 pub mod engine;
 pub mod export;
 pub mod formula;
+pub mod geometry;
 pub mod icons;
 pub mod inspector;
 pub mod list;

@@ -71,6 +71,7 @@ omitirse: `2x`, `x y`, `(x+1)(x-1)`. Los nombres griegos se convierten solos:
 | Restricción y trozos | `z = x^2 {x^2+y^2 < 4}`, `y = {x < 0: -x, x}` |
 | Paramétrica | `(cos(t), sin(t), t/5), t = 0..6pi` |
 | Punto, vector y plano | `P = (1,2,3)`, `v = vector(P, (1,0,1))`, `plane(P, (0,0,1))` |
+| Figuras | `segment(A, B)`, `c = circle(A, 2)`, `polygon(A, B, C)`, `sphere(A, 1)` |
 | Campo vectorial | `F(x,y,z) = (-y, x, 0.2)` |
 | Matriz | `A = [[2,1],[1,3]]` |
 | Ecuaciones diferenciales | `x' = y`, `y' = -x`, `x(0) = 1` |
@@ -83,7 +84,11 @@ acimutal y φ medido desde el eje +z.
 **Órdenes de cálculo:** `diff`, `grad`, `jacobian`, `tangent`, `tangentplane`,
 `taylor`, `integral`, `integral2`, `integral3`, `roots`, `extrema`, `intersect`,
 `revolve` y `contour`. **De álgebra:** `transpose`, `det`, `inv`, `rank`,
-`trace`, `solve`, `eig`, `lu`, `qr`, `svd` y `transform`. La referencia completa,
+`trace`, `solve`, `eig`, `lu`, `qr`, `svd` y `transform`. **De geometría:** `segment`,
+`line`, `ray`, `circle`, `polygon`, `midpoint`, `center`, `perpendicular`,
+`parallel`, `bisector`, `pointon`, `locus`, `sphere`, `cylinder`, `cone`,
+`prism`, `pyramid`, los cinco poliedros regulares, `distance`, `angle`, `length`,
+`perimeter`, `area` y `volume`. La referencia completa,
 con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 ## Funciones
@@ -99,6 +104,18 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 - Color por altura, curvas de nivel, transparencia y hasta tres planos de corte.
 - Campos con flechas, líneas de corriente y partículas animadas.
 - Mover un slider no recompila nada: los parámetros viajan a la GPU aparte.
+
+### Geometría
+
+- Los puntos se arrastran en 2D y 3D (con `Mayús`, en vertical) y todo lo que
+  depende de ellos se actualiza. Si sus coordenadas usan parámetros, arrastrar los
+  cambia; si están sujetos a un objeto, no se separan de él.
+- Imán a la rejilla, a los puntos y a los objetos. `Alt` lo suspende.
+- Herramientas que construyen con clics rectas, circunferencias, polígonos,
+  planos, esferas, cilindros, conos, prismas, pirámides y poliedros regulares.
+- Intersecciones entre figuras, tangentes, lugares geométricos y rastros.
+- Distancia, ángulo, longitud, perímetro, área y volumen en vivo, exactos cuando
+  se puede.
 
 ### Cálculo y álgebra
 
@@ -201,9 +218,10 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 | Grupo | Herramientas |
 | --- | --- |
 | Escena | `get_scene`, `add_expression`, `update_expression`, `remove_expression`, `set_visibility`, `set_parameter`, `animate_parameter` |
+| Geometría | `construct`, `move_point` |
 | Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `find_features`, `linear_algebra` |
-| Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation` |
-| Vista | `set_view`, `set_camera`, `set_clip_plane`, `capture_view` |
+| Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section` |
+| Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `capture_view` |
 | Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `undo`, `redo` |
 
 ## Compilar desde el código

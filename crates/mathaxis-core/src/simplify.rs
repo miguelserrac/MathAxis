@@ -692,6 +692,9 @@ pub fn func_n(f: Func, mut v: Vec<Expr>) -> Expr {
             }
         }
     }
+    if let Some(e) = angle_exact(f, &x) {
+        return e;
+    }
     if let Some(m) = pi_multiple(&x) {
         let half = Num::Rat(1, 2);
         match f {
@@ -746,6 +749,32 @@ pub fn func_n(f: Func, mut v: Vec<Expr>) -> Expr {
         | (Tan, Expr::Fn(Atan, mut a)) => a.remove(0),
         (f, x) => raw(f, vec![x]),
     }
+}
+
+/// Arco cuyo seno, coseno o tangente es exactamente `x`: `acos(√2/2) = π/4`.
+fn angle_exact(f: Func, x: &Expr) -> Option<Expr> {
+    let direct = match f {
+        Func::Asin => Func::Sin,
+        Func::Acos => Func::Cos,
+        Func::Atan => Func::Tan,
+        _ => return None,
+    };
+    // Los valores notables son números con una raíz como mucho.
+    if x.size() > 12 || matches!(x, Expr::Num(Num::Real(_))) {
+        return None;
+    }
+    let y = crate::scalar::apply1(f, crate::program::eval_const(x, &|_| None).ok()?);
+    let k = (y / std::f64::consts::PI * 12.0).round();
+    if !y.is_finite() || (y - k * std::f64::consts::PI / 12.0).abs() > 1e-12 {
+        return None;
+    }
+    let arc = mul(vec![
+        Expr::Num(Num::ratio(k as i128, 12)),
+        Expr::Const(Const::Pi),
+    ]);
+    let back = func(direct, arc.clone());
+    let same = back == *x || add(vec![back, x.clone().neg()]).is_zero();
+    same.then_some(arc)
 }
 
 /// Forma canónica, de las hojas a la raíz.

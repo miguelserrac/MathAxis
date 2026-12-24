@@ -1,7 +1,8 @@
 //! Lectura y escritura de proyectos `.mathaxis`.
 
 use crate::{
-    document::{Bounds, Document, SpaceMode},
+    document::{Bounds, Document, RowType, SpaceMode},
+    lexer::protect,
     strings::{Msg, S},
 };
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,11 @@ pub fn from_json(s: &str) -> Result<Document, Msg> {
         } else {
             SpaceMode::Box
         };
+        for r in &mut doc.expressions {
+            if r.kind == RowType::Expression {
+                r.input = protect(&r.input);
+            }
+        }
     }
     doc.validate()?;
     Ok(doc)

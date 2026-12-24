@@ -71,6 +71,7 @@ pub fn kind_name(k: &Kind) -> S {
         Kind::Point(_) => S::Point,
         Kind::Vector { .. } => S::Vector,
         Kind::Plane { .. } => S::PlaneObject,
+        Kind::Geo(g) => g.noun(),
         Kind::Field(_) => S::Field,
         Kind::Ode(_) => S::OdeSystem,
         Kind::Init(_) | Kind::Start(_) => S::InitialValue,
@@ -246,7 +247,7 @@ impl App {
                     self.system_form(ui, i, &s);
                 }
             }
-            Kind::Calc(_) | Kind::Value(_) => {
+            Kind::Calc(_) | Kind::Value(_) | Kind::Geo(_) => {
                 self.full_answer(ui, i);
                 if let Kind::Calc(c) = &m.kind {
                     if matches!(**c, Calc::Transform(_)) {
@@ -1203,6 +1204,9 @@ impl App {
         }
         if matches!(kind, Kind::Point(_) | Kind::Vector { .. }) {
             ui.checkbox(&mut s.label, self.t(S::ShowLabel));
+        }
+        if matches!(kind, Kind::Point(_) | Kind::Geo(_) | Kind::Curve(_)) {
+            ui.checkbox(&mut s.trail, self.t(S::LeaveTrail));
         }
         self.own_domain(ui, &kind, &mut s);
         if s != row.style {

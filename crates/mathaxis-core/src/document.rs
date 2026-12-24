@@ -74,6 +74,9 @@ pub struct Style {
     pub density: u32,
     pub arrows: bool,
     pub streamlines: bool,
+    /// Deja un rastro al moverse.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub trail: bool,
     /// Partículas que recorren el campo.
     pub flow: bool,
     pub label: bool,
@@ -118,6 +121,7 @@ impl Default for Style {
             density: 12,
             arrows: true,
             streamlines: false,
+            trail: false,
             flow: false,
             label: true,
             progress: 1.0,
@@ -1063,6 +1067,16 @@ impl Command {
             Command::SetStyle { id, .. } => Some(format!("style {id}")),
             Command::SetColor { id, .. } => Some(format!("color {id}")),
             Command::SetSimulation(s) => Some(format!("sim {}", s.system)),
+            // Al arrastrar un punto cambian a la vez varios de sus números.
+            Command::Batch(v)
+                if v.iter()
+                    .all(|c| matches!(c, Command::Edit { .. } | Command::SetParam { .. })) =>
+            {
+                v.iter()
+                    .map(Command::merge_key)
+                    .collect::<Option<Vec<_>>>()
+                    .map(|v| v.join("|"))
+            }
             _ => None,
         }
     }

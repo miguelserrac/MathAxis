@@ -129,6 +129,30 @@ fn text(p: &Painter, at: Pos2, a: Align2, s: String, c: Color32, halo: Color32) 
     p.galley(r.min, g, c);
 }
 
+/// Paso de las líneas principales de la rejilla.
+fn steps(m: &Map) -> [f64; 2] {
+    let [x, y] = m.range();
+    [
+        ticks::nice_step(x[1] - x[0], f64::from(m.rect.width()) / 85.0),
+        ticks::nice_step(y[1] - y[0], f64::from(m.rect.height()) / 65.0),
+    ]
+}
+
+/// Cinco divisiones, o cuatro si el paso empieza por 2.
+fn divisions(step: f64) -> f64 {
+    let lead = step / 10f64.powf((step.log10() + 1e-9).floor());
+    if (1.5..3.0).contains(&lead) {
+        4.0
+    } else {
+        5.0
+    }
+}
+
+/// Paso de las líneas más finas de la rejilla.
+pub fn grain(m: &Map) -> [f64; 2] {
+    steps(m).map(|s| s / divisions(s))
+}
+
 /// Rejilla, ejes y etiquetas adaptados al zoom.
 pub fn grid(
     p: &Painter,
@@ -149,10 +173,7 @@ pub fn grid(
     let minor = t.border.gamma_multiply(0.55);
     let major = t.border;
     let axis = t.muted;
-    let step = [
-        ticks::nice_step(x[1] - x[0], f64::from(m.rect.width()) / 85.0),
-        ticks::nice_step(y[1] - y[0], f64::from(m.rect.height()) / 65.0),
-    ];
+    let step = steps(m);
     let polar = coords != Coords::Cartesian;
     let vline = |v: f64, s: Stroke| {
         p.vline(m.to_screen([v, 0.0]).x, m.rect.y_range(), s);
@@ -162,9 +183,7 @@ pub fn grid(
     };
     if show_grid && !polar {
         for (k, r) in [x, y].iter().enumerate() {
-            // Cinco divisiones, o cuatro si el paso empieza por 2.
-            let lead = step[k] / 10f64.powf(step[k].log10().floor());
-            let sub = if (1.5..3.0).contains(&lead) { 4.0 } else { 5.0 };
+            let sub = divisions(step[k]);
             for v in ticks::multiples(r[0], r[1], step[k] / sub) {
                 if k == 0 {
                     vline(v, Stroke::new(1.0, minor));
@@ -396,6 +415,15 @@ pub fn pieces(p: &Painter, m: &Map, list: &[Piece], own: Color32, style: &Style,
             Prim::Cloud(v) => {
                 let size = 0.7 + 0.8 * w;
                 dots(p, m, v.iter().map(|q| [q[0], q[1]]), size, c);
+            }
+            Prim::Name(q, s) => {
+                let at = m.to_screen([q[0], q[1]]);
+                let g = p.layout_no_wrap(
+                    s.clone(),
+                    egui::FontId::new(15.0, theme::math()),
+                    visible(own, dark),
+                );
+                p.galley(at + vec2(7.0, -5.0 - g.size().y), g, c);
             }
             Prim::Label(q, s) => {
                 let at = m.to_screen([q[0], q[1]]);

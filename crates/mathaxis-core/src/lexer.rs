@@ -96,11 +96,26 @@ pub fn is_letter(c: char) -> bool {
     c.is_ascii_alphabetic() || ('α'..='ω').contains(&c) || ('Α'..='Ω').contains(&c) || c == 'ϕ'
 }
 
-/// Palabra conocida más larga al principio de `s`.
+/// Palabras que no existían en los proyectos de la versión 1 del formato.
+fn is_recent(name: &str) -> bool {
+    OpKind::from_name(name).is_some_and(OpKind::is_geometric)
+}
+
 fn known(s: &[char]) -> Option<(Tok, usize)> {
+    vocabulary(s, false)
+}
+
+/// Palabra conocida más larga al principio de `s`. Con `old` solo cuentan las
+/// de los proyectos antiguos.
+fn vocabulary(s: &[char], old: bool) -> Option<(Tok, usize)> {
     let mut best: Option<(Tok, usize)> = None;
     let mut check = |name: &str, tok: &dyn Fn() -> Tok| {
         let n = name.chars().count();
+        // Una palabra reciente tiene que estar suelta: `areas` sigue siendo un
+        // producto de letras.
+        if is_recent(name) && (old || s.get(n).is_some_and(|c| is_letter(*c))) {
+            return;
+        }
         if best.as_ref().is_none_or(|b| b.1 < n)
             && s.len() >= n
             && name.chars().zip(s).all(|(a, b)| a == *b)
@@ -131,6 +146,30 @@ fn known(s: &[char]) -> Option<(Tok, usize)> {
         }
     }
     best
+}
+
+/// Conserva el significado de una fila antigua: separa las letras que hoy
+/// formarían una palabra y entonces eran un producto.
+pub fn protect(input: &str) -> String {
+    let c: Vec<char> = input.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < c.len() {
+        let mut n = 1;
+        if is_letter(c[i]) {
+            let (now, old) = (known(&c[i..]), vocabulary(&c[i..], true));
+            n = old.as_ref().map_or(1, |k| k.1);
+            if now != old {
+                out.extend(&c[i..i + n]);
+                out.push(' ');
+                i += n;
+                continue;
+            }
+        }
+        out.extend(&c[i..i + n]);
+        i += n;
+    }
+    out
 }
 
 /// Palabras reservadas que no pueden escribirse como producto de letras.

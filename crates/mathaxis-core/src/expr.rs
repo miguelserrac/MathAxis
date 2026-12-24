@@ -82,19 +82,33 @@ macro_rules! ops {
 
 ops! {
     Diff "diff" 1 3, Grad "grad" 1 1, Jacobian "jacobian" 1 1,
-    Tangent "tangent" 2 2, TangentPlane "tangentplane" 3 3, Taylor "taylor" 4 4,
+    Tangent "tangent" 2 3, TangentPlane "tangentplane" 3 3, Taylor "taylor" 4 4,
     Integral "integral" 4 4, Integral2 "integral2" 7 7, Integral3 "integral3" 10 10,
-    Roots "roots" 3 3, Extrema "extrema" 3 3, Intersect "intersect" 4 4,
+    Roots "roots" 3 3, Extrema "extrema" 3 3, Intersect "intersect" 2 4,
     Revolve "revolve" 4 4, Contour "contour" 2 2,
-    Vector "vector" 1 2, Plane "plane" 2 2,
+    Vector "vector" 1 2, Plane "plane" 2 3,
     Transpose "transpose" 1 1, Det "det" 1 1, Inv "inv" 1 1, Rank "rank" 1 1, Trace "trace" 1 1,
     Solve "solve" 2 2, Eig "eig" 1 1, Lu "lu" 1 1, Qr "qr" 1 1, Svd "svd" 1 1,
     Transform "transform" 1 1,
+    Segment "segment" 2 2, Line "line" 2 2, Ray "ray" 2 2, Circle "circle" 2 3,
+    Polygon "polygon" 3 32, Midpoint "midpoint" 1 2, Center "center" 1 1,
+    Perpendicular "perpendicular" 2 2, Parallel "parallel" 2 2, Bisector "bisector" 2 3,
+    PointOn "pointon" 2 2, Locus "locus" 2 4,
+    Sphere "sphere" 2 2, Cylinder "cylinder" 3 3, Cone "cone" 3 3,
+    Prism "prism" 2 2, Pyramid "pyramid" 2 2, Tetrahedron "tetrahedron" 2 2, Cube "cube" 2 2,
+    Octahedron "octahedron" 2 2, Dodecahedron "dodecahedron" 2 2, Icosahedron "icosahedron" 2 2,
+    Distance "distance" 2 2, Angle "angle" 2 3, Length "length" 1 1,
+    Perimeter "perimeter" 1 1, Area "area" 1 1, Volume "volume" 1 1,
 }
 
 impl OpKind {
     pub fn from_name(s: &str) -> Option<OpKind> {
         OpKind::ALL.iter().copied().find(|f| f.name() == s)
+    }
+
+    /// Construcción o medición geométrica.
+    pub fn is_geometric(self) -> bool {
+        self >= OpKind::Segment && self <= OpKind::Volume
     }
 }
 

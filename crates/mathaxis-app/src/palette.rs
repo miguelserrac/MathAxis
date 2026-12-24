@@ -118,6 +118,14 @@ fn commands() -> Vec<(S, Cmd)> {
         ],
     );
     add(
+        S::TabGeometry,
+        crate::geometry::Make::ALL
+            .into_iter()
+            .map(Cmd::Make)
+            .chain([Cmd::Snap, Cmd::Trail, Cmd::ClearTrails])
+            .collect(),
+    );
+    add(
         S::Coordinates,
         vec![
             Cmd::Coords(Coords::Cartesian),

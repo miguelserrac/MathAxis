@@ -14,12 +14,14 @@ use mathaxis_core::{
     calculus,
     document::{Document, Fill, Mechanism, Row, SimView, Simulation, SpaceMode, Style, View},
     expr::Expr,
+    geo::Geo,
     model::{calc_view, Calc, Curve, Dom, Kind, Model, Surface, SurfaceForm},
     program::eval_const,
     strings::Msg,
 };
 use mathaxis_geometry::{
     field::{typical_speed, Field, Flow},
+    figure,
     mesh::{self, Mesh},
     surface::SurfaceProgram,
     ticks,
@@ -62,6 +64,23 @@ pub struct Play {
     pub playing: bool,
 }
 
+/// Rastro de cada fila que lo deja. No forma parte del proyecto.
+pub type Trails = HashMap<String, Trace>;
+
+/// Sitios por los que ha pasado un objeto.
+#[derive(Clone, Default)]
+pub struct Trace {
+    /// Contenido de la fila la última vez que se apuntó.
+    key: u64,
+    path: Vec<[f64; 3]>,
+    ghosts: std::collections::VecDeque<Arc<Vec<Piece>>>,
+    last: Option<Arc<Vec<Piece>>>,
+}
+
+/// Posiciones y figuras que recuerda un rastro.
+const PATH: usize = 6000;
+const GHOSTS: usize = 160;
+
 pub struct Engine {
     pub model: Arc<Model>,
     text: u64,
@@ -69,6 +88,9 @@ pub struct Engine {
     pub values: Values,
     values_key: u64,
     pub play: HashMap<String, Play>,
+    pub trails: Trails,
+    /// Construcción a medias, que se dibuja en el espacio.
+    pub sketch: Vec<Piece>,
     answers: Jobs<Option<Res<Answer>>>,
     flats: Jobs<Res<Vec<Piece>>>,
     solids: Jobs<Res<Solid>>,
@@ -124,6 +146,8 @@ impl Engine {
             values: Default::default(),
             values_key: 0,
             play: HashMap::new(),
+            trails: Trails::default(),
+            sketch: Vec::new(),
             answers: Jobs::new(notify.clone(), sync),
             flats: Jobs::new(notify.clone(), sync),
             solids: Jobs::new(notify.clone(), sync),
@@ -287,7 +311,13 @@ impl Engine {
         if r.error.is_some() || !r.missing.is_empty() {
             return None;
         }
-        if !matches!(r.kind, Kind::Calc(_) | Kind::Value(_) | Kind::Matrix(_)) {
+        let given = match r.kind {
+            Kind::Calc(_) | Kind::Value(_) | Kind::Matrix(_) | Kind::Geo(_) => false,
+            // Las coordenadas escritas a mano ya se ven.
+            Kind::Point(_) => !r.built,
+            _ => true,
+        };
+        if given {
             return None;
         }
         let k = self.row_key(i);
@@ -452,8 +482,16 @@ impl Engine {
         let id = format!("{}{}", row.id, if w.solid { "|3" } else { "|2" });
         let (kind, style) = (self.model.rows[i].kind.clone(), row.style.clone());
         let (v, w) = (self.values.clone(), *w);
+        let name = self.model.rows[i].name.clone().filter(|_| style.label);
         self.flats.get(&id, k, &mut self.patience, move |ctl| {
-            pieces::build(&kind, &style, &v, &w, ctl)
+            let mut list = pieces::build(&kind, &style, &v, &w, ctl)?;
+            // Los puntos con nombre lo llevan al lado.
+            if let (Some(n), Kind::Point(_), Some(Prim::Point(p))) =
+                (name, &kind, list.first().map(|p| p.prim.clone()))
+            {
+                list.push(Piece::new(Prim::Name(p, italic(&n))));
+            }
+            Ok(list)
         })
     }
 
@@ -540,6 +578,10 @@ impl Engine {
             }
             if let Some(p) = self.pieces(doc, i, w) {
                 if let Ok(p) = &*p {
+                    let past = self.trail(doc, i, p);
+                    if !past.is_empty() {
+                        out.push((i, Arc::new(past)));
+                    }
                     if !p.is_empty() {
                         out.push((i, Arc::new(p.clone())));
                     }
@@ -552,7 +594,83 @@ impl Engine {
         out
     }
 
-    fn drawable(&self, doc: &Document, i: usize) -> bool {
+    /// Apunta por dónde ha pasado una fila y devuelve su rastro.
+    fn trail(&mut self, doc: &Document, i: usize, now: &[Piece]) -> Vec<Piece> {
+        let row = &doc.expressions[i];
+        if !row.style.trail {
+            self.trails.remove(&row.id);
+            return Vec::new();
+        }
+        let k = self.row_key(i);
+        let t = self.trails.entry(row.id.clone()).or_default();
+        if t.key != k {
+            t.key = k;
+            if let (Kind::Point(_), Some(Prim::Point(p))) =
+                (&self.model.rows[i].kind, now.first().map(|p| &p.prim))
+            {
+                if t.path.len() >= PATH {
+                    t.path.drain(..PATH / 4);
+                }
+                t.path.push(*p);
+            } else {
+                if let Some(l) = t.last.take() {
+                    t.ghosts.push_back(l);
+                }
+                if t.ghosts.len() > GHOSTS {
+                    t.ghosts.pop_front();
+                }
+                let lines = now
+                    .iter()
+                    .filter(|p| matches!(p.prim, Prim::Line(_) | Prim::Point(_)))
+                    .cloned()
+                    .map(|p| Piece {
+                        alpha: 0.3 * p.alpha,
+                        width: 0.45 * p.width,
+                        ..p
+                    });
+                t.last = Some(Arc::new(lines.collect()));
+            }
+        }
+        let mut out: Vec<Piece> = t.ghosts.iter().flat_map(|g| g.iter().cloned()).collect();
+        if t.path.len() > 1 {
+            out.push(
+                Piece::new(Prim::Line(t.path.clone()))
+                    .width(0.45)
+                    .alpha(0.5),
+            );
+            out.push(Piece::new(Prim::Cloud(Arc::new(t.path.clone()))).width(0.5));
+        }
+        out
+    }
+
+    /// Cómo quedaría un objeto que aún no está en la lista.
+    pub fn preview(&self, kind: &Kind, w: &Window) -> Vec<Piece> {
+        let mut out = pieces::build(
+            kind,
+            &Style::default(),
+            &self.values,
+            w,
+            &Control::default(),
+        )
+        .unwrap_or_default();
+        if let Kind::Geo(g) = kind {
+            // Una esfera se esboza con tres círculos máximos.
+            if let Geo::Sphere { c, r } = &**g {
+                for n in 0..3 {
+                    let n = (0..3).map(|k| Expr::int(i64::from(k == n))).collect();
+                    let g = Geo::Circle {
+                        c: c.clone(),
+                        r: r.clone(),
+                        n,
+                    };
+                    out.extend(self.preview(&Kind::Geo(Box::new(g)), w));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn drawable(&self, doc: &Document, i: usize) -> bool {
         let r = &self.model.rows[i];
         shown(doc, i) && r.error.is_none() && r.missing.is_empty() && r.kind.dim().is_some()
     }
@@ -667,6 +785,24 @@ impl Engine {
     fn solid_kind(k: &Kind) -> Option<Kind> {
         match k {
             Kind::Surface(_) | Kind::Implicit { dim: 3, .. } => Some(k.clone()),
+            Kind::Geo(g) => match &**g {
+                Geo::Sphere { c, r } => {
+                    let square = |e: Expr| e.pow(Expr::int(2));
+                    let mut f: Vec<Expr> = ["x", "y", "z"]
+                        .iter()
+                        .zip(c)
+                        .map(|(v, c)| square(Expr::var(v).sub(c.clone())))
+                        .collect();
+                    f.push(square(r.clone()).neg());
+                    Some(Kind::Implicit {
+                        dim: 3,
+                        f: Expr::Add(f),
+                        only: Vec::new(),
+                    })
+                }
+                Geo::Cylinder { .. } | Geo::Cone { .. } | Geo::Solid { .. } => Some(k.clone()),
+                _ => None,
+            },
             Kind::Plane { point, normal } => {
                 let f = ["x", "y", "z"]
                     .iter()
@@ -882,8 +1018,10 @@ impl Engine {
                 }
             }
             let w = self.window(doc, i, &eye, &zone);
+            let mut past = Vec::new();
             if let Some(p) = self.pieces(doc, i, &w) {
                 if let Ok(list) = &*p {
+                    past = self.trail(doc, i, list);
                     let c = self.convert(&row.id, Arc::as_ptr(&p) as u64, list, row, &eye, dark);
                     items.extend(
                         c.shapes
@@ -894,6 +1032,7 @@ impl Engine {
                 }
             }
             let mut extra = self.marks(doc, i, 3).unwrap_or_default();
+            extra.extend(past);
             let mut flow = self.flow_pieces(row);
             if eye.open && !row.style.is_limited() {
                 for p in &mut flow {
@@ -916,6 +1055,13 @@ impl Engine {
             let to = |p| here.local(p);
             let (s, _) = space::shapes(&[&pin], t.accent, &Style::default(), dark, &to);
             items.extend(s.into_iter().map(|s| item("", s, here, false)));
+        }
+        if !self.sketch.is_empty() {
+            let all: Vec<&Piece> = self.sketch.iter().collect();
+            let to = |p| here.local(p);
+            let (s, t) = space::shapes(&all, t.accent, &Style::default(), dark, &to);
+            items.extend(s.into_iter().map(|s| item("", s, here, false)));
+            tags.extend(t);
         }
         let more = eye.open && self.uncover(doc, &eye, &mut tags);
         Space {
@@ -1334,6 +1480,7 @@ pub fn mesh_of(
             let p = mathaxis_core::Program::one(&f, &["x", "y", "z"])?;
             Ok(mesh::implicit(&p.bind(&val), b, n, cap))
         }
+        Kind::Geo(g) => Ok(cut(figure::body(&figure::figure(g, &val)?), own)),
         _ => Ok(Mesh::default()),
     }
 }

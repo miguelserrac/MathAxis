@@ -20,6 +20,12 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Caja opcional con **Ajustar la caja al contenido** y aviso de lo que recorta.
 - Las imágenes se pueden ajustar al contenido, y las mallas de superficies
   infinitas piden la región, visible en el visor.
+- **Geometría interactiva**, con su pestaña y 33 herramientas: puntos, rectas,
+  circunferencias, polígonos, planos, cuerpos, intersecciones, medidas y lugares
+  geométricos, con el ratón o por escrito (`segment(A, B)`, `circle(C, r)`…).
+- **Puntos que se arrastran** en 2D y 3D, ligados a parámetros o sujetos a un
+  objeto, con imán a la rejilla y a las figuras. Los objetos pueden dejar rastro.
+- MCP: `construct` y `move_point`; `trail` en el estilo.
 - Integrador implícito **Radau IIA** de orden 5, adaptativo y con jacobiana
   simbólica, para sistemas rígidos. El modo **Automático** pasa a él cuando hace
   falta y lo indica.
@@ -34,6 +40,9 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
 ### Cambiado
 
+- Los arcos de valores notables son exactos: `acos(√2/2)` es `π/4`.
+- Las palabras de geometría, como `area` o `line`, quedan reservadas. Los
+  proyectos anteriores que las usaban como nombres se convierten al abrirlos.
 - El método de integración predeterminado es el automático. En los sistemas que no
   son rígidos da los mismos resultados que Dormand-Prince.
 - Los proyectos usan `schema_version: 2`. Los de la versión 1 se convierten al

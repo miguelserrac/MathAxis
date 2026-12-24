@@ -38,6 +38,18 @@ pub fn shoot(
     play: &std::collections::HashMap<String, crate::engine::Play>,
     shot: &Shot,
 ) -> Result<Image, String> {
+    shoot_with(device, queue, doc, play, &Default::default(), shot)
+}
+
+/// Lo mismo, con los rastros que hay en la ventana.
+pub fn shoot_with(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    doc: &Document,
+    play: &std::collections::HashMap<String, crate::engine::Play>,
+    trails: &crate::engine::Trails,
+    shot: &Shot,
+) -> Result<Image, String> {
     let k = shot.scale.clamp(0.5, 4.0);
     let [w, h] = shot.size.map(|x| (x as f32 * k).round() as u32);
     let limit = device.limits().max_texture_dimension_2d.min(MAX_SIDE);
@@ -55,6 +67,7 @@ pub fn shoot(
     let mut scene = Renderer::new(device, queue, || {});
     let mut engine = Engine::new(Arc::new(|| {}), true);
     engine.play.clone_from(play);
+    engine.trails.clone_from(trails);
     let rect = Rect::from_min_size(
         pos2(0.0, 0.0),
         vec2(shot.size[0] as f32, shot.size[1] as f32),
