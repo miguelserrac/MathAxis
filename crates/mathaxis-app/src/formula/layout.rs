@@ -5,7 +5,7 @@
 
 use super::{
     metrics::{constants, glyph, italic},
-    tree::{is_function, split_words, Cursor, Delim, Node, Seq},
+    tree::{complex_words, is_complex, is_function, split_words, Cursor, Delim, Node, Seq},
 };
 use mathaxis_core::lexer::is_letter;
 
@@ -135,7 +135,10 @@ impl Layout {
 
 /// Maqueta una fórmula con el cuerpo `size`.
 pub fn layout(s: &Seq, size: f32) -> Layout {
-    let mut b = Builder { path: Vec::new() };
+    let mut b = Builder {
+        path: Vec::new(),
+        complex: is_complex(s),
+    };
     b.seq(s, size, false)
 }
 
@@ -146,11 +149,24 @@ enum Class {
     Rel,
     Punct,
     Word,
+    /// Última letra de una palabra: la separa de lo que sigue.
+    Tail,
     Open,
+}
+
+/// Sitio de una letra dentro de una palabra.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    None,
+    First,
+    Middle,
+    Last,
 }
 
 struct Builder {
     path: Vec<(usize, usize)>,
+    /// Fila `complex:`.
+    complex: bool,
 }
 
 const MIN: f32 = 8.5;
@@ -194,7 +210,7 @@ impl Builder {
             });
             return out;
         }
-        let words = upright(s);
+        let words = upright(s, self.complex);
         let mut x = 0.0;
         let mut prev: Option<Class> = None;
         // Altura de lo que lleva el exponente o el subíndice.
@@ -216,7 +232,7 @@ impl Builder {
                 (_, Class::Rel) | (Some(Class::Rel), _) => 0.27,
                 (_, Class::Bin) | (Some(Class::Bin), _) => 0.21,
                 (Some(Class::Punct), _) => 0.18,
-                (Some(Class::Word), Class::Ord | Class::Word) => 0.15,
+                (Some(Class::Tail), Class::Ord | Class::Word) => 0.15,
                 (Some(Class::Ord), Class::Word) => 0.14,
                 _ => 0.0,
             } * size;
@@ -259,12 +275,12 @@ impl Builder {
                     out.add(l, from + 0.02 * size, y);
                     x = end;
                     // Tras `sin²` sigue siendo el nombre de una función.
-                    if !(i > 0 && words[i - 1]) {
+                    if !(i > 0 && words[i - 1] != Part::None) {
                         prev = Some(Class::Ord);
                     }
                     continue;
                 }
-                n => self.node(i, n, size, tight, words[i]),
+                n => self.node(i, n, size, tight, words[i] != Part::None),
             };
             if let (Node::Char(' '), false) = (n, tight) {
                 b.width = 0.22 * size;
@@ -428,8 +444,8 @@ impl Builder {
 }
 
 /// Letras que forman parte del nombre de una función: van rectas.
-fn upright(s: &Seq) -> Vec<bool> {
-    let mut out = vec![false; s.len()];
+fn upright(s: &Seq, complex: bool) -> Vec<Part> {
+    let mut out = vec![Part::None; s.len()];
     let mut i = 0;
     while i < s.len() {
         let mut j = i;
@@ -441,10 +457,22 @@ fn upright(s: &Seq) -> Vec<bool> {
             continue;
         }
         let run: Vec<char> = s[i..j].iter().filter_map(Node::char).collect();
+        let mut mark = |a: usize, b: usize| {
+            out[i + a..i + b].fill(Part::Middle);
+            out[i + a] = Part::First;
+            out[i + b - 1] = Part::Last;
+        };
+        let w: String = run.iter().collect();
+        if complex && complex_words().any(|c| c == w) {
+            mark(0, run.len());
+            i = j;
+            continue;
+        }
         for (a, b) in split_words(&run) {
             let w: String = run[a..b].iter().collect();
-            if b - a > 1 && (is_function(&w) || w == "map") {
-                out[i + a..i + b].iter_mut().for_each(|x| *x = true);
+            let head = matches!(w.as_str(), "map" | "complex" | "for");
+            if b - a > 1 && (is_function(&w) || head) {
+                mark(a, b);
             }
         }
         i = j;
@@ -452,22 +480,17 @@ fn upright(s: &Seq) -> Vec<bool> {
     out
 }
 
-fn class_of(s: &Seq, i: usize, words: &[bool]) -> Class {
+fn class_of(s: &Seq, i: usize, words: &[Part]) -> Class {
     match &s[i] {
         Node::Char(c) => match c {
             '+' | '−' | '·' => Class::Bin,
             '=' | '~' | '<' | '>' | '≤' | '≥' | '≠' | '→' => Class::Rel,
             ',' | ';' | ':' => Class::Punct,
-            _ if words[i] => {
-                // Solo la última letra separa el nombre de lo que sigue.
-                let last = !words.get(i + 1).copied().unwrap_or(false);
-                let first = i == 0 || !words[i - 1];
-                if first || last {
-                    Class::Word
-                } else {
-                    Class::Open
-                }
-            }
+            _ if words[i] != Part::None => match words[i] {
+                Part::First => Class::Word,
+                Part::Last => Class::Tail,
+                _ => Class::Open,
+            },
             _ => Class::Ord,
         },
         Node::Group {
@@ -491,6 +514,8 @@ fn delimiter(d: Delim, left: bool, up: f32, down: f32, size: f32) -> (Layout, f3
         (Delim::Brace, true) => '{',
         (Delim::Brace, false) => '}',
         (Delim::Bar, _) => '|',
+        (Delim::Bracket, true) => '[',
+        (Delim::Bracket, false) => ']',
     };
     if half <= 0.62 * size && d != Delim::Bar {
         let g = glyph(ch);
@@ -515,6 +540,13 @@ fn delimiter(d: Delim, left: bool, up: f32, down: f32, size: f32) -> (Layout, f3
         Delim::Bar => {
             w = 0.3 * size;
             vec![[0.5 * w, t], [0.5 * w, b]]
+        }
+        Delim::Bracket => {
+            w = 0.36 * size;
+            let (x, e) = (0.12 * size, 0.3 * size);
+            [[e, t], [x, t], [x, b], [e, b]]
+                .map(|p| [flip(p[0], w), p[1]])
+                .to_vec()
         }
         Delim::Paren => {
             let sag = (0.2 * size + 0.05 * half).min(0.4 * size);

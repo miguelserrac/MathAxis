@@ -7,9 +7,9 @@ use crate::{
 };
 use mathaxis_core::{
     calculus,
-    document::{Crossing, Mechanism, SectionKind, SimView, Simulation},
+    document::{Crossing, Mechanism, SectionKind, SimView, Simulation, SEQUENCE},
     expr::{Expr, Func, Sym},
-    model::OdeSystem,
+    model::{OdeSystem, Sequence},
     num::{fmt_sig, Num},
     program::{eval_const, Program},
     simplify::simplify,
@@ -26,12 +26,16 @@ pub struct MapSystem {
     pub var: Sym,
     pub rhs: Expr,
     pub start: Option<Expr>,
+    /// Lugar del valor inicial.
+    pub first: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Ode(OdeSystem),
     Map(MapSystem),
+    /// Sucesión que depende de varios términos anteriores o de su lugar.
+    Terms(Sequence),
 }
 
 impl Source {
@@ -39,11 +43,18 @@ impl Source {
     pub fn of(m: &Model, i: usize) -> Option<Source> {
         match &m.rows.get(i)?.kind {
             Kind::Ode(k) | Kind::Init(k) => Some(Source::Ode(m.systems[*k].clone())),
-            Kind::Map { var, rhs, start } => Some(Source::Map(MapSystem {
+            Kind::Map {
+                var,
+                rhs,
+                start,
+                first,
+            } => Some(Source::Map(MapSystem {
                 var: var.clone(),
                 rhs: rhs.clone(),
                 start: start.clone(),
+                first: *first,
             })),
+            Kind::Sequence(s) => Some(Source::Terms((**s).clone())),
             Kind::Start(k) if *k != i => Source::of(m, *k),
             _ => None,
         }
@@ -52,7 +63,11 @@ impl Source {
     pub fn key(&self) -> String {
         match self {
             Source::Ode(s) => s.key(),
-            Source::Map(m) => format!("map {}", m.var),
+            Source::Map(m) => match m.var.split_once("_{") {
+                Some((name, _)) => format!("{SEQUENCE}{name}"),
+                None => format!("map {}", m.var),
+            },
+            Source::Terms(s) => format!("{SEQUENCE}{}", s.name),
         }
     }
 
@@ -60,12 +75,52 @@ impl Source {
         match self {
             Source::Ode(s) => s.states.iter().map(|s| s.to_string()).collect(),
             Source::Map(m) => vec![m.var.to_string()],
+            Source::Terms(s) => vec![format!("{}_{{{}}}", s.name, s.letter)],
         }
     }
 
+    /// Avanza a pasos enteros, sin tiempo continuo.
     pub fn is_map(&self) -> bool {
-        matches!(self, Source::Map(_))
+        !matches!(self, Source::Ode(_))
     }
+
+    /// Lugar del primer término.
+    pub fn first(&self) -> i64 {
+        match self {
+            Source::Ode(_) => 0,
+            Source::Map(m) => m.first,
+            Source::Terms(s) => s.first,
+        }
+    }
+}
+
+/// Primeros términos de una sucesión, `n + 1` como mucho.
+pub fn terms(s: &Sequence, val: &dyn Fn(&str) -> Option<f64>, n: usize) -> Result<Vec<f64>, Msg> {
+    let mut names: Vec<&str> = s.back.iter().map(|v| &**v).collect();
+    names.push(&s.letter);
+    let p = Program::one(&s.rhs, &names)?;
+    let b = p.bind(val);
+    let mut ev = b.evaluator();
+    let mut out = s
+        .start
+        .iter()
+        .map(|e| eval_const(e, val))
+        .collect::<Result<Vec<f64>, Msg>>()?;
+    let mut at = vec![0.0; names.len()];
+    while out.len() <= n {
+        let k = out.len();
+        for (j, x) in at[..s.back.len()].iter_mut().enumerate() {
+            *x = out[k - 1 - j];
+        }
+        at[s.back.len()] = (s.first + k as i64) as f64;
+        let x = ev.at(&at);
+        out.push(x);
+        let lost = !x.is_finite() && !s.back.is_empty();
+        if lost || x.abs() > 1e12 {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Función cuyos ceros se buscan durante la integración, ya resuelta.
@@ -139,6 +194,8 @@ pub struct Run {
     pub sweep: Vec<(f64, Track)>,
     /// Órbita de un mapa.
     pub orbit: Vec<f64>,
+    /// Lugar del primer término de la órbita.
+    pub first: i64,
     pub cycle: Vec<f64>,
 }
 
@@ -211,6 +268,7 @@ pub fn run(
     };
     let mut out = Run {
         states: src.states(),
+        first: src.first(),
         ..Default::default()
     };
     match src {
@@ -236,6 +294,10 @@ pub fn run(
                     ctl,
                 ));
             }
+        }
+        Source::Terms(s) => {
+            let n = (sim.duration as usize).clamp(2, 5000);
+            out.orbit = terms(s, val, n)?;
         }
         Source::Ode(s) => {
             let sys = System::new(s)?;
@@ -350,7 +412,7 @@ impl Run {
                 .orbit
                 .iter()
                 .enumerate()
-                .map(|(n, x)| vec![n as f64, *x])
+                .map(|(n, x)| vec![(r.first + n as i64) as f64, *x])
                 .collect();
             return t;
         }

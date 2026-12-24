@@ -235,6 +235,8 @@ pub enum Animation {
     /// Va y viene.
     Bounce,
     Once,
+    /// Avanza sin fin, a tantas unidades por segundo como indica su velocidad.
+    Clock,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,7 +278,11 @@ impl Param {
             min: if time { 0.0 } else { -10.0 },
             max: 10.0,
             step: 0.01,
-            animation: Animation::Loop,
+            animation: if time {
+                Animation::Clock
+            } else {
+                Animation::Loop
+            },
             speed: 1.0,
         }
     }
@@ -292,7 +298,16 @@ impl Param {
         } else {
             x
         };
-        x.clamp(self.min, self.max)
+        self.bounded(x)
+    }
+
+    /// El reloj no tiene final.
+    fn bounded(&self, x: f64) -> f64 {
+        if self.animation == Animation::Clock {
+            x.max(self.min)
+        } else {
+            x.clamp(self.min, self.max)
+        }
     }
 }
 
@@ -679,6 +694,9 @@ pub enum Mechanism {
     DoublePendulum,
 }
 
+/// Comienzo del nombre de los sistemas que son sucesiones.
+pub const SEQUENCE: &str = "seq ";
+
 /// Configuración de un sistema dinámico, asociada a sus variables.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -797,6 +815,30 @@ pub struct Document {
     pub view: View,
     #[serde(default)]
     pub simulations: Vec<Simulation>,
+    /// Semilla de las muestras aleatorias que no fijan la suya.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seed: u64,
+    /// Unidad de los ángulos en las funciones trigonométricas.
+    #[serde(default, skip_serializing_if = "AngleUnit::is_radians")]
+    pub angles: AngleUnit,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AngleUnit {
+    #[default]
+    Radians,
+    Degrees,
+}
+
+impl AngleUnit {
+    pub fn is_radians(&self) -> bool {
+        *self == AngleUnit::Radians
+    }
 }
 
 impl Document {
@@ -884,13 +926,17 @@ impl Document {
     }
 
     pub fn simulation(&self, system: &str) -> Simulation {
+        let mut plain = Simulation::default();
+        if system.starts_with(SEQUENCE) {
+            plain.view = SimView::Series;
+        }
         self.simulations
             .iter()
             .find(|s| s.system == system)
             .cloned()
             .unwrap_or_else(|| Simulation {
                 system: system.into(),
-                ..Default::default()
+                ..plain
             })
     }
 
@@ -1112,6 +1158,8 @@ pub enum Command {
     SetView(Box<View>),
     SetSimulation(Box<Simulation>),
     SetTitle(String),
+    SetAngles(AngleUnit),
+    SetSeed(u64),
     Replace(Box<Document>),
     Batch(Vec<Command>),
 }
@@ -1332,13 +1380,13 @@ fn apply(doc: &mut Document, c: Command) -> Result<Vec<String>, Msg> {
                     if patch.min.is_none() {
                         p.min = p.min.min(v);
                     }
-                    if patch.max.is_none() {
+                    if patch.max.is_none() && p.animation != Animation::Clock {
                         p.max = p.max.max(v);
                     }
                 }
             }
             check_param(&p)?;
-            p.value = p.value.clamp(p.min, p.max);
+            p.value = p.bounded(p.value);
             let changed = p.value != doc.parameters[i].value;
             let v = p.value;
             doc.parameters[i] = p;
@@ -1364,6 +1412,8 @@ fn apply(doc: &mut Document, c: Command) -> Result<Vec<String>, Msg> {
                 None => doc.simulations.push(*s),
             }
         }
+        Command::SetAngles(a) => doc.angles = a,
+        Command::SetSeed(n) => doc.seed = n,
         Command::SetTitle(t) => doc.title = t.chars().take(200).collect(),
         Command::Replace(mut d) => {
             d.validate()?;

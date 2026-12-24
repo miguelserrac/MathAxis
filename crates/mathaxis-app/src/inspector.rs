@@ -38,6 +38,7 @@ pub struct Forms {
     pub limits: [[String; 2]; 3],
     /// Resultados visibles, para copiarlos.
     pub copied: Vec<String>,
+    pub latex: Vec<String>,
     /// Resultados con el desarrollo desplegado.
     pub steps: std::collections::BTreeSet<String>,
 }
@@ -49,6 +50,7 @@ impl Default for Forms {
             at: ["1".into(), "1".into()],
             limits: [unit(), unit(), unit()],
             copied: Vec::new(),
+            latex: Vec::new(),
             steps: Default::default(),
         }
     }
@@ -78,10 +80,14 @@ pub fn kind_name(k: &Kind) -> S {
         Kind::Field(_) => S::Field,
         Kind::Ode(_) => S::OdeSystem,
         Kind::Init(_) | Kind::Start(_) => S::InitialValue,
+        Kind::Map { ref var, .. } if var.contains('_') => S::SequenceLabel,
         Kind::Map { .. } => S::MapSystem,
+        Kind::Sequence(_) => S::SequenceLabel,
         Kind::Func => S::Function,
         Kind::Table(_) => S::TableObject,
+        Kind::Complex(_) => S::ComplexFunction,
         Kind::Each(..) => S::ListObject,
+        Kind::Calc(c) if matches!(**c, Calc::Complex { .. }) => S::ComplexNumber,
         Kind::Calc(_) => S::Calculation,
     }
 }
@@ -216,6 +222,7 @@ impl App {
 
     fn analysis(&mut self, ui: &mut Ui) {
         self.forms.copied.clear();
+        self.forms.latex.clear();
         let Some(i) = self.index().filter(|i| {
             let k = self.doc.expressions[*i].kind;
             matches!(k, RowType::Expression | RowType::Table)
@@ -248,7 +255,11 @@ impl App {
                     }
                 }
             }
-            Kind::Ode(_) | Kind::Init(_) | Kind::Map { .. } | Kind::Start(_) => {
+            Kind::Ode(_)
+            | Kind::Init(_)
+            | Kind::Map { .. }
+            | Kind::Sequence(_)
+            | Kind::Start(_) => {
                 if let Some(s) = self.engine.source(i) {
                     self.system_form(ui, i, &s);
                 }
@@ -275,6 +286,13 @@ impl App {
             }
             _ => {}
         }
+        let text = &self.doc.expressions[i].input;
+        if self.engine.model.sampled
+            && ["random", "randn"].iter().any(|w| text.contains(w))
+            && list::wide(ui, Icon::Restart, self.t(S::NewSample))
+        {
+            self.exec(Cmd::Resample);
+        }
         if let Some((s, o)) = tools::measure(&m.kind, m.decimals) {
             self.probe_card(ui, s, "m", &[o]);
         }
@@ -287,6 +305,12 @@ impl App {
                 let text = self.forms.copied.join("\n");
                 ui.copy_text(text);
                 self.notify(self.t(S::ResultsCopied));
+            }
+            if !self.forms.latex.is_empty()
+                && list::wide(ui, Icon::Glyph("𝑓"), self.t(S::CopyLatex))
+            {
+                ui.copy_text(self.forms.latex.join("\n"));
+                self.notify(self.t(S::LatexCopied));
             }
         }
     }
@@ -360,6 +384,7 @@ impl App {
         }
         let head = title.map(|t| format!("{t}: ")).unwrap_or_default();
         self.forms.copied.push(format!("{head}{}", s.text));
+        self.forms.latex.extend(s.latex.iter().cloned());
         let Some(Ok(a)) = &**a else { return };
         if a.steps.is_empty() {
             return;
@@ -714,7 +739,7 @@ impl App {
         if s.view == SimView::Phase {
             self.equilibria_card(ui, &key);
         }
-        if map {
+        if matches!(src, Source::Map(_)) {
             self.cycle_card(ui, &key);
         }
     }
@@ -1162,7 +1187,7 @@ impl App {
         self.row_title(ui, i);
         let row = self.doc.expressions[i].clone();
         let kind = self.engine.model.rows[i].kind.clone();
-        let system = matches!(kind, Kind::Ode(_) | Kind::Map { .. });
+        let system = matches!(kind, Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_));
         if kind.dim().is_none() && !system {
             widgets::empty(ui, self.t(S::NothingDrawn));
             return;

@@ -273,6 +273,8 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::Ode(_) => "differential_equation",
         Kind::Init(_) => "initial_condition",
         Kind::Map { .. } => "discrete_map",
+        Kind::Sequence(_) => "sequence",
+        Kind::Complex(_) => "complex_function",
         Kind::Start(_) => "map_initial_value",
         Kind::Func => "function",
         Kind::Calc(_) => "calculation",

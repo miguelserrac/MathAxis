@@ -189,6 +189,7 @@ fn panels_menus_and_dialogs() {
         (RibbonTab::Calculus, "calculo"),
         (RibbonTab::Algebra, "algebra"),
         (RibbonTab::Dynamics, "dinamica"),
+        (RibbonTab::Data, "datos"),
         (RibbonTab::Export, "exportar"),
     ] {
         w.app().ribbon = tab;

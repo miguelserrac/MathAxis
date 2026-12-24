@@ -264,6 +264,7 @@ fn variables(m: &Model) -> BTreeSet<String> {
         .flat_map(|s| match s {
             Source::Ode(o) => o.vars.iter().map(|v| v.to_string()).collect(),
             Source::Map(m) => vec![m.var.to_string()],
+            Source::Terms(s) => vec![s.name.to_string()],
         })
         .collect()
 }
@@ -298,6 +299,7 @@ fn prepare(doc: &Document, w: &Which) -> Result<Ready, String> {
                     let mut one = match x {
                         Source::Ode(o) => o.vars,
                         Source::Map(m) => vec![m.var],
+                        Source::Terms(s) => vec![s.name],
                     }
                     .into_iter();
                     one.any(|v| names.contains(&*v))
@@ -462,6 +464,7 @@ fn describe(r: &Ready) -> Value {
     let vars: Vec<String> = match &r.source {
         Source::Ode(o) => o.vars.iter().map(|v| v.to_string()).collect(),
         Source::Map(m) => vec![m.var.to_string()],
+        Source::Terms(s) => vec![s.name.to_string()],
     };
     json!({
         "kind": if r.source.is_map() { "map" } else { "ode" },
@@ -650,7 +653,7 @@ fn simulate(c: &Ctx, a: SimulateArgs) -> Res {
         let k = max.min(n);
         let rows: Vec<Value> = (0..k)
             .map(|i| i * n.saturating_sub(1) / k.saturating_sub(1).max(1))
-            .map(|j| json!([j, out.orbit[j]]))
+            .map(|j| json!([out.first + j as i64, out.orbit[j]]))
             .collect();
         v["columns"] = json!(["n", states[0]]);
         v["rows"] = json!(rows);
@@ -823,6 +826,9 @@ fn bifurcation(c: &Ctx, a: BifurcationArgs) -> Res {
     let name = canonical(&a.parameter);
     if r.session.doc().param(&name).is_none() {
         return Err(format!("\"{name}\" is not a parameter of the system."));
+    }
+    if matches!(r.source, Source::Terms(_)) {
+        return Err(fail(mathaxis_core::strings::S::WhyTerms.into()));
     }
     let map = r.source.is_map();
     let observe = match &a.observe {

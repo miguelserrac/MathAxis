@@ -195,6 +195,32 @@ fn matrix_buttons() {
 }
 
 #[test]
+fn lists_are_written_as_they_read() {
+    for (keys, text) in [
+        ("[1...10]", "[1...10]"),
+        ("[0,0.5...3]", "[0, 0.5...3]"),
+        ("[n^2 for n=1...5]", "[n^(2)for n = 1...5]"),
+        ("[n for n=1...5,m=1...3]", "[n for n = 1...5, m = 1...3]"),
+        ("L[3]", "L[3]"),
+        ("L_1[3]^2", "L_{1}[3]^(2)"),
+        ("L[1...3]", "L[1...3]"),
+        ("2[1...3]x", "2[1...3]x"),
+        // Con más de una celda sigue siendo una matriz.
+        ("A[1,2]", "A[1, 2]"),
+        ("a [3]", "a [3]"),
+        ("y=[1,2,3]x", "y = [1, 2, 3]x"),
+    ] {
+        let e = typed(keys);
+        assert_eq!(e.text(), text, "{keys}");
+        // Al volver a abrirlo dice lo mismo.
+        assert_eq!(to_text(&parse(text, &ctx())), text, "{keys}");
+    }
+    // Un espacio separa el producto del índice.
+    assert_eq!(typed("a [1...3]").text(), "a*[1...3]");
+    assert_eq!(to_text(&parse("a [1...3]", &ctx())), "a*[1...3]");
+}
+
+#[test]
 fn completion_opens_arguments() {
     let mut e = typed("2inte");
     assert_eq!(e.prefix().as_deref(), Some("inte"));

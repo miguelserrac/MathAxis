@@ -68,6 +68,24 @@ pub fn table(t: &TableModel, style: &Style, v: &Values, w: &Window) -> Res {
     Ok(out)
 }
 
+/// Superficies de una familia que se dibujan a la vez.
+pub const SOLIDS: usize = 24;
+
+/// Valores con los que se dibuja cada elemento de una familia; los de siempre si
+/// la fila no lo es.
+pub fn members(k: &Kind, v: &Values) -> Vec<Values> {
+    let Kind::Each(_, data) = k else {
+        return vec![v.clone()];
+    };
+    (0..length(data).min(FAMILY))
+        .map(|r| {
+            let mut own = (**v).clone();
+            own.extend(data.iter().map(|s| (s.name.to_string(), s.values[r])));
+            Arc::new(own)
+        })
+        .collect()
+}
+
 /// Un objeto por elemento de la lista.
 pub fn each(
     k: &Kind,
@@ -90,8 +108,13 @@ pub fn each(
         out.extend(points(all));
         return Ok(out);
     }
-    if n > FAMILY {
-        return Err(Msg::with(S::FamilyTooBig, [FAMILY.to_string()]));
+    let most = if w.solid && crate::engine::exportable(k).is_some() {
+        SOLIDS
+    } else {
+        FAMILY
+    };
+    if n > most {
+        return Err(Msg::with(S::FamilyTooBig, [most.to_string()]));
     }
     let mut out = Vec::new();
     let mut own = (**v).clone();

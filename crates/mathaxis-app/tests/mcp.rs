@@ -291,6 +291,17 @@ fn a_client_frames_the_space() {
     let p = dir.path().join("m.obj");
     let v = c.call("export_mesh", json!({ "id": id(2), "path": p }));
     assert!(v.get("region").is_none(), "{v}");
+    // Una familia se exporta entera: tres esferas separadas.
+    let v = c.call(
+        "add_expression",
+        json!({ "inputs": ["sphere((5k, 0, 0), 1) for k = 1...3"] }),
+    );
+    let v = c.call(
+        "export_mesh",
+        json!({ "id": v["added"][0]["id"], "path": p, "overwrite": true }),
+    );
+    assert_eq!(v["watertight"], true, "{v}");
+    assert_eq!(v["size_mm"], json!([120.0, 20.0, 20.0]), "{v}");
     w.settle();
     let s = &w.app().doc.expressions[2].style;
     assert_eq!(s.domain["y"], [-2.0, 2.0]);

@@ -63,6 +63,17 @@ impl Host for Remote {
         Ok((img.png()?, [img.width, img.height]))
     }
 
+    fn latex(
+        &self,
+        m: &Model,
+        input: &str,
+        result: Option<&mathaxis_numeric::answer::Answer>,
+    ) -> (String, Vec<String>) {
+        let s = crate::formula::parse(input, &m.ctx);
+        let lines = result.map(crate::list::latex).unwrap_or_default();
+        (crate::formula::latex::write(&s), lines)
+    }
+
     fn fit(&self, doc: &Document, rows: Option<&[usize]>) -> Option<View> {
         let size = self.0.lock().size;
         let mut e = Engine::new(Arc::new(|| {}), true);
@@ -98,6 +109,7 @@ impl Host for Remote {
             .get(row)
             .and_then(|r| exportable(&r.kind))
             .ok_or("Only surfaces can be exported as a mesh.")?;
+        let all = crate::pieces::members(&m.rows[row].kind, &values(doc, &m, ctl));
         let o = MeshOptions {
             scale: r.scale,
             cells: r.cells,
@@ -110,7 +122,7 @@ impl Host for Remote {
             // Como en la primera versión, la zona de referencia por defecto.
             region: Some(r.region.unwrap_or(doc.view.bounds.axes())),
         };
-        let p = build(&kind, &own, doc, &values(doc, &m, ctl), &o, ctl).map_err(en)?;
+        let p = build(&kind, &own, doc, &all, &o, ctl).map_err(en)?;
         let f = match r.format {
             host::MeshFormat::StlBinary => MeshFormat::StlBinary,
             host::MeshFormat::StlAscii => MeshFormat::StlAscii,

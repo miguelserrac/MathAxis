@@ -275,6 +275,9 @@ impl Engine {
     /// Cuerpo de la fila `i` si lo tiene; se calcula en segundo plano.
     pub fn body(&mut self, doc: &Document, i: usize) -> Option<Arc<Res<Body>>> {
         let row = &doc.expressions[i];
+        if self.member.is_none() && matches!(self.model.rows[i].kind, Kind::Each(..)) {
+            return self.family(doc, i);
+        }
         let kind = match &self.model.rows[i].kind {
             k @ (Kind::Implicit { dim: 2, .. } | Kind::Region(_)) => k.clone(),
             k => Self::solid_kind(k)?,
@@ -283,9 +286,38 @@ impl Engine {
             k.add(self.row_key(i)).debug(&row.style.domain);
         });
         let (own, v) = (row.style.domain.clone(), self.values_of(doc, i));
-        self.bodies.get(&row.id, k, &mut self.patience, move |ctl| {
+        let slot = self.slot(row);
+        self.bodies.get(&slot, k, &mut self.patience, move |ctl| {
             body(&kind, &own, &v, ctl)
         })
+    }
+
+    /// Cuerpo de toda una familia de superficies.
+    fn family(&mut self, doc: &Document, i: usize) -> Option<Arc<Res<Body>>> {
+        Self::solid_kind(&self.model.rows[i].kind)?;
+        let mut all = Body::default();
+        let (mut known, mut open, mut wait) = (Vec::new(), false, false);
+        self.each_member(i, &mut |e| match e.body(doc, i).as_deref() {
+            Some(Ok(b)) => {
+                open |= b.range.is_none();
+                known.extend(b.range.filter(|_| !b.cloud.is_empty()));
+                all.cloud.extend(&b.cloud);
+            }
+            Some(Err(_)) => {}
+            None => wait = true,
+        });
+        if wait {
+            return None;
+        }
+        if !open {
+            let ends: Vec<[f64; 3]> = known
+                .iter()
+                .flat_map(|r| [r.map(|r| r[0]), r.map(|r| r[1])])
+                .collect();
+            all.range = Some(hull(&ends).unwrap_or([[0.0; 2]; 3]));
+        }
+        all.cloud = thin(&all.cloud);
+        Some(Arc::new(Ok(all)))
     }
 
     /// Zona donde se calcula la fila `i` para una cámara.
@@ -307,7 +339,7 @@ impl Engine {
             return match b.as_ref().as_ref().ok().and_then(|b| b.range) {
                 Some(r) => {
                     let mut r = room(r);
-                    if self.bodies.is_running(&row.id) {
+                    if self.bodies.is_running(&self.slot(row)) {
                         // Lo que se sabe es de hace un instante: se deja sitio.
                         r = r.map(|r| {
                             let e = 0.3 * (r[1] - r[0]);
@@ -397,7 +429,8 @@ impl Engine {
             k.add(self.row_key(i)).debug(&(near, &row.style.domain));
         });
         let (v, own) = (self.values_of(doc, i), row.style.domain.clone());
-        let r = self.heights.get(&row.id, k, &mut self.patience, move |_| {
+        let slot = self.slot(row);
+        let r = self.heights.get(&slot, k, &mut self.patience, move |_| {
             height_range(&s, &near, &own, &v)
         });
         // Muy por encima de lo que se ve, un polo no debe agotar los colores.
@@ -489,8 +522,9 @@ impl Engine {
             k.add(self.row_key(i)).debug(&(near, d));
         });
         let (p, near, v) = (p.prog.clone(), *near, self.values_of(doc, i));
+        let slot = self.slot(&doc.expressions[i]);
         self.domains
-            .get(&doc.expressions[i].id, k, &mut self.patience, move |_| {
+            .get(&slot, k, &mut self.patience, move |_| {
                 focus(&p.bind(&value(&v)), d, &near)
             })
             .map_or(Some(d), |d| Some(*d))

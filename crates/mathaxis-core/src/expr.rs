@@ -114,6 +114,9 @@ ops! {
     Histogram "histogram" 1 3, Spline "spline" 2 3, Interpolate "interpolate" 2 3,
     Normal "normal" 2 4, Binomial "binomial" 2 4, Poisson "poisson" 1 3,
     Student "student" 1 3, ChiSquare "chisq" 1 3, Regression "regression" 2 2,
+    List "list" 1 500, Steps "[...]" 2 3, Element "[]" 2 2, Each "for" 2 7,
+    Random "random" 1 2, Randn "randn" 1 2,
+    Re "re" 1 1, Im "im" 1 1, Arg "arg" 1 1, Conj "conj" 1 1,
 }
 
 impl OpKind {
@@ -124,6 +127,16 @@ impl OpKind {
     /// Construcción o medición geométrica.
     pub fn is_geometric(self) -> bool {
         self >= OpKind::Segment && self <= OpKind::Volume
+    }
+
+    /// Da una lista o uno de sus elementos.
+    pub fn is_list(self) -> bool {
+        self >= OpKind::List && self <= OpKind::Randn
+    }
+
+    /// Solo tiene sentido con números complejos.
+    pub fn is_complex(self) -> bool {
+        self >= OpKind::Re && self <= OpKind::Conj
     }
 
     /// Palabra que no existía en los proyectos de la versión 1 del formato.

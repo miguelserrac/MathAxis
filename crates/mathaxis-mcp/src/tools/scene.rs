@@ -2,7 +2,7 @@
 
 use super::*;
 use mathaxis_core::{
-    document::{Animation, Dash, Document, Fill, ParamPatch, RowType, Style, ViewMode},
+    document::{AngleUnit, Animation, Dash, Document, Fill, ParamPatch, RowType, Style, ViewMode},
     Command,
 };
 use serde_json::json;
@@ -29,8 +29,11 @@ pub fn tools() -> Vec<Tool> {
              \"F(x, y, z) = (-y, x, 0.2)\", \"A = [[2, 1], [1, 3]]\", \"eig(A)\", \
              \"segment(A, B)\", \"circle(C, r)\", \"integral(sin(x), x, 0, pi)\", \"tangentplane(f, 1, 0)\", \"revolve(sqrt(x), 0, 4, x)\". \
              A system of differential equations is several rows sent together: \"x' = y\", \
-             \"y' = -x\", \"x(0) = 1\". Undefined symbols become parameters with a slider. If any \
-             row is invalid nothing is added and the error says why.",
+             \"y' = -x\", \"x(0) = 1\". Lists give families: \"y = k x for k = 1...5\", \"[n^2 for n = 1...10]\", \
+             \"randn(100)\". Recursive sequences are \"a_{n+1} = 0.5 a_n + 1\" with \"a_0 = 1\". Rows \
+             that start with \"complex:\" use i and z: \"complex: w = (z^2 - 1)/(z^2 + 1)\" is \
+             coloured by domain. LaTeX is accepted too. Undefined symbols become parameters with \
+             a slider. If any row is invalid nothing is added and the error says why.",
             add,
         ),
         tool(
@@ -70,7 +73,45 @@ pub fn tools() -> Vec<Tool> {
              1 it covers the whole range in 10 seconds.",
             animate,
         ),
+        tool(
+            "set_clock",
+            "Set global clock",
+            Effect::Edit,
+            "Control the global time t, a parameter that advances `speed` units per second and \
+             never ends. Any formula that uses t moves with it, e.g. y = sin(x - t).",
+            set_clock,
+        ),
+        tool(
+            "set_angle_unit",
+            "Set angle unit",
+            Effect::Edit,
+            "Choose radians (the default) or degrees for the trigonometric functions of the whole \
+             project. In degrees sin(30) is 1/2 and asin(1) is 90. Rows starting with `complex:` \
+             always use radians.",
+            set_angle_unit,
+        ),
+        tool(
+            "to_latex",
+            "Rows as LaTeX",
+            Effect::Read,
+            "Write rows and their results in LaTeX, ready to paste in a document. Rows can also \
+             be added or changed in LaTeX: add_expression and update_expression accept inputs \
+             such as \\frac{x^2}{2} or \\int_0^1 x\\,dx.",
+            to_latex,
+        ),
+        tool(
+            "resample",
+            "New random sample",
+            Effect::Edit,
+            "Change the seed of the project, so that random(n) and randn(n) without their own seed \
+             give another sample. Samples are reproducible: the same seed gives the same numbers.",
+            resample,
+        ),
     ]
+}
+
+fn latex_rows(t: &str) -> Option<Vec<String>> {
+    mathaxis_core::latex::read(t)
 }
 
 fn yes() -> bool {
@@ -260,6 +301,8 @@ enum AnimationArg {
     /// Back and forth.
     Bounce,
     Once,
+    /// Never ends: advances `speed` units per second.
+    Clock,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -364,6 +407,8 @@ fn get_scene(c: &Ctx, a: SceneArgs) -> Res {
             "parameters": params,
             "view": doc.view,
             "simulations": doc.simulations,
+            "angle_unit": doc.angles,
+            "seed": doc.seed,
             "can_undo": undo,
             "can_redo": redo,
         }),
@@ -374,6 +419,14 @@ fn get_scene(c: &Ctx, a: SceneArgs) -> Res {
 fn add(c: &Ctx, a: AddArgs) -> Res {
     if a.inputs.is_empty() || a.inputs.len() > 50 {
         return Err("inputs must have between 1 and 50 rows.".into());
+    }
+    let mut a = a;
+    if matches!(a.kind, RowKind::Expression) {
+        a.inputs = a
+            .inputs
+            .into_iter()
+            .flat_map(|t| latex_rows(&t).unwrap_or_else(|| vec![t]))
+            .collect();
     }
     let o = Insert {
         kind: match a.kind {
@@ -444,9 +497,14 @@ fn update(c: &Ctx, a: UpdateArgs) -> Res {
         let row = s.doc().row(&a.id).map_err(fail)?.clone();
         let mut list = Vec::new();
         if let Some(t) = &a.input {
+            let input = match row.is_expression().then(|| latex_rows(t)).flatten() {
+                Some(l) if l.len() == 1 => l[0].clone(),
+                Some(_) => return Err("input has several equations; give one.".into()),
+                None => t.trim().to_owned(),
+            };
             list.push(Command::Edit {
                 id: a.id.clone(),
-                input: t.trim().to_owned(),
+                input,
             });
         }
         if let Some(color) = a.color {
@@ -598,6 +656,139 @@ fn set_parameter(c: &Ctx, a: ParamArgs) -> Res {
     Ok(Out::new(json!({ "parameter": v }), detail))
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ClockArgs {
+    /// Start or pause it. Unchanged if omitted.
+    playing: Option<bool>,
+    /// Current time.
+    time: Option<f64>,
+    /// Units of t per second.
+    speed: Option<f64>,
+}
+
+fn set_clock(c: &Ctx, a: ClockArgs) -> Res {
+    if a.playing.is_none() && a.time.is_none() && a.speed.is_none() {
+        return Err("Give at least one of playing, time or speed.".into());
+    }
+    let doc = c.hub.session.lock().doc().clone();
+    let was = c.hub.animated.lock().contains_key("t");
+    let old = doc.param("t").map_or(0.0, |p| p.min);
+    let patch = ParamPatch {
+        value: a.time,
+        // El tiempo puede empezar antes de cero si se pide.
+        min: a.time.filter(|t| *t < old),
+        speed: a.speed,
+        animation: Some(Animation::Clock),
+        ..Default::default()
+    };
+    let (n, cmd) = with_param(&doc, "t", patch)?;
+    c.hub.set_animated(&n, false);
+    let doc = edit(c, cmd, "set_clock");
+    // Se retoma desde el valor nuevo, o como estaba si ha fallado.
+    let on = if doc.is_ok() {
+        a.playing.unwrap_or(was)
+    } else {
+        was
+    };
+    c.hub.set_animated(&n, on);
+    let doc = doc?;
+    Ok(Out::new(
+        json!({ "clock": param_json(&doc, &n), "playing": on }),
+        format!("t {}", if on { "▶" } else { "■" }),
+    ))
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum UnitArg {
+    Radians,
+    Degrees,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UnitArgs {
+    unit: UnitArg,
+}
+
+fn set_angle_unit(c: &Ctx, a: UnitArgs) -> Res {
+    let unit = match a.unit {
+        UnitArg::Radians => AngleUnit::Radians,
+        UnitArg::Degrees => AngleUnit::Degrees,
+    };
+    let doc = edit(c, Command::SetAngles(unit), "set_angle_unit")?;
+    let detail = match unit {
+        AngleUnit::Radians => "radians",
+        AngleUnit::Degrees => "degrees",
+    };
+    Ok(Out::new(json!({ "angle_unit": doc.angles }), detail))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SeedArgs {
+    /// Seed to use. The next one by default.
+    seed: Option<u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LatexArgs {
+    /// Rows to write. Every expression by default.
+    #[serde(default)]
+    ids: Vec<String>,
+    /// Include the results of each row.
+    #[serde(default = "yes")]
+    results: bool,
+}
+
+fn to_latex(c: &Ctx, a: LatexArgs) -> Res {
+    let doc = c.hub.session.lock().doc().clone();
+    let m = Model::build(&doc);
+    let rows: Vec<usize> = if a.ids.is_empty() {
+        let some = |i: &usize| {
+            let r = &doc.expressions[*i];
+            r.is_expression() && !r.input.trim().is_empty()
+        };
+        (0..doc.expressions.len()).filter(some).collect()
+    } else {
+        let find = |id: &String| doc.index(id).map_err(fail);
+        a.ids.iter().map(find).collect::<Result<_, _>>()?
+    };
+    let value = known(&doc, &m, &c.ctl);
+    let list: Vec<Value> = rows
+        .iter()
+        .map(|&i| {
+            let (row, r) = (&doc.expressions[i], &m.rows[i]);
+            let ready = a.results && r.error.is_none() && r.missing.is_empty();
+            let found = ready
+                .then(|| mathaxis_numeric::answer::answer(&r.kind, r.decimals, &value, &c.ctl));
+            let found = found.flatten().and_then(Result::ok);
+            let (latex, results) = c.host.latex(&m, &row.input, found.as_ref());
+            let mut v = json!({ "id": row.id, "input": row.input, "latex": latex });
+            if !results.is_empty() {
+                v["results"] = json!(results);
+            }
+            v
+        })
+        .collect();
+    let n = list.len();
+    Ok(Out::new(json!({ "rows": list }), format!("{n}")))
+}
+
+fn resample(c: &Ctx, a: SeedArgs) -> Res {
+    let doc = c.hub.session.lock().doc().clone();
+    let seed = a.seed.unwrap_or(doc.seed.wrapping_add(1));
+    let doc = edit(c, Command::SetSeed(seed), "resample")?;
+    let used = Model::build(&doc).sampled;
+    let mut v = json!({ "seed": doc.seed });
+    if !used {
+        v["note"] = "No row uses random or randn without its own seed.".into();
+    }
+    Ok(Out::new(v, format!("seed {seed}")))
+}
+
 fn animate(c: &Ctx, a: AnimateArgs) -> Res {
     let doc = c.hub.session.lock().doc().clone();
     let patch = ParamPatch {
@@ -608,6 +799,7 @@ fn animate(c: &Ctx, a: AnimateArgs) -> Res {
             AnimationArg::Loop => Animation::Loop,
             AnimationArg::Bounce => Animation::Bounce,
             AnimationArg::Once => Animation::Once,
+            AnimationArg::Clock => Animation::Clock,
         }),
         ..Default::default()
     };

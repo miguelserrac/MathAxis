@@ -1,31 +1,32 @@
 //! Listas de números: columnas de las tablas, sus estadísticos, ajustes de
 //! modelos, interpolación, histogramas y distribuciones.
 
-use super::*;
+use super::{list::MAX_PIECES, *};
 use crate::{
     data::{segments, sorted},
     num::parse_decimal,
     program::Program,
 };
-use std::{
-    collections::hash_map::DefaultHasher,
-    fmt,
-    hash::{Hash, Hasher},
-    sync::Arc,
-};
-
-/// Nombre de una lista escrita en una fórmula.
-pub(super) fn is_list(name: &str) -> bool {
-    name.starts_with('[')
-}
+use std::{fmt, sync::Arc};
 
 /// Columna de datos a la que se refiere una fórmula.
 #[derive(Clone)]
 pub struct Series {
     pub name: Sym,
     pub values: Arc<[f64]>,
+    /// Los mismos valores, si todos son exactos.
+    pub exact: Option<Arc<[Num]>>,
     /// Identifica el contenido.
     pub stamp: u64,
+}
+
+impl Series {
+    pub fn num(&self, k: usize) -> Num {
+        match &self.exact {
+            Some(v) => v[k],
+            None => number(self.values[k]),
+        }
+    }
 }
 
 impl PartialEq for Series {
@@ -48,6 +49,11 @@ pub struct TableModel {
     pub data: Vec<Series>,
     pub rows: usize,
     pub dim: usize,
+}
+
+/// No tiene valor, como un dato que falta.
+fn undefined(e: &Expr) -> bool {
+    e.as_num().is_some_and(|n| !n.to_f64().is_finite())
 }
 
 fn in_order(e: &Expr, out: &mut Vec<Sym>) {
@@ -98,18 +104,22 @@ pub fn columnar(
 
 /// Elementos de una lista que se suman símbolo a símbolo.
 const MAX_SYMBOLIC: usize = 60;
+/// Elementos sin valor racional que se operan sin evaluar.
+const MAX_SHOWN: usize = 12;
 /// Elementos que se suman como fracciones exactas.
 const MAX_EXACT: usize = 1000;
-/// Tramos de una interpolación dentro de otra fórmula.
-const MAX_PIECES: usize = 200;
-
-fn exact(x: f64) -> Option<Expr> {
+fn exact(x: f64) -> Option<Num> {
     let t = format!("{}", x.abs());
     if t.len() > 12 {
         return None;
     }
     let n = parse_decimal(&t).filter(|n| n.is_exact())?;
-    Some(Expr::Num(if x < 0.0 { n.neg() } else { n }))
+    Some(if x < 0.0 { n.neg() } else { n })
+}
+
+/// El decimal escrito, o el valor en coma flotante si no es corto.
+pub(super) fn number(x: f64) -> Num {
+    exact(x).unwrap_or(Num::from_f64(x))
 }
 
 impl Resolver<'_> {
@@ -123,64 +133,6 @@ impl Resolver<'_> {
             .collect();
         out.sort_by_key(|s| self.env.columns.iter().position(|c| *c == s.name));
         out
-    }
-
-    /// Lista con estos elementos. Los números son datos, como una columna; lo que
-    /// depende de parámetros se elige según el lugar que ocupa.
-    pub(super) fn listed(&mut self, v: &[Expr]) -> Res<Expr> {
-        let v: Vec<Expr> = v.iter().map(canonical).collect();
-        v.iter().try_for_each(scalar)?;
-        let floats: Option<Vec<f64>> = v.iter().map(|e| e.as_num().map(|n| n.to_f64())).collect();
-        if let Some(x) = floats {
-            return Ok(self.numbers(&x));
-        }
-        if v.len() > MAX_PIECES {
-            return Err(Msg::with(S::ListTooLong, [MAX_PIECES.to_string()]));
-        }
-        let place: Vec<f64> = (1..=v.len()).map(|k| k as f64).collect();
-        let place = self.numbers(&place);
-        let branches = v.into_iter().enumerate().map(|(k, value)| Branch {
-            conds: vec![Cond {
-                lhs: place.clone(),
-                op: CmpOp::Eq,
-                rhs: Expr::int(k as i64 + 1),
-            }],
-            value,
-        });
-        Ok(Expr::Piecewise(branches.collect(), None))
-    }
-
-    /// Lista de números, con su contenido por nombre.
-    pub(super) fn numbers(&mut self, x: &[f64]) -> Expr {
-        let mut h = DefaultHasher::new();
-        x.iter().for_each(|x| x.to_bits().hash(&mut h));
-        let stamp = h.finish();
-        let short: Vec<String> = x.iter().take(9).map(|x| x.to_string()).collect();
-        let short = short.join(", ");
-        let name = sym(&if x.len() <= 8 && short.len() < 60 {
-            format!("[{short}]")
-        } else {
-            let first = x.first().copied().unwrap_or(f64::NAN);
-            format!("[{first}, …, #{stamp:x}]")
-        });
-        self.lists.entry(name.clone()).or_insert_with(|| Series {
-            name: name.clone(),
-            values: x.into(),
-            stamp,
-        });
-        Expr::Var(name)
-    }
-
-    /// Argumento que debe ser una lista: `[1, 2, 3]` lo es aquí, aunque suelto sea
-    /// un vector columna.
-    fn as_list(&mut self, e: Expr) -> Res<Expr> {
-        match e {
-            Expr::Matrix(m) if m.iter().all(|r| r.len() == 1) => {
-                let v: Vec<Expr> = m.into_iter().flatten().collect();
-                self.listed(&v)
-            }
-            e => Ok(e),
-        }
     }
 
     /// Elementos de una lista como expresiones.
@@ -201,13 +153,20 @@ impl Resolver<'_> {
         scalar(e)?;
         let n = length(&data);
         let fixed = e.vars().iter().all(|v| data.iter().any(|s| s.name == *v));
+        if fixed && data.iter().all(|s| s.exact.is_some()) && n <= MAX_EXACT {
+            let v = self.at_places(e, &data, 0..n)?;
+            // Una suma larga de raíces o senos no se lee mejor sin evaluar.
+            if n <= MAX_SHOWN || v.iter().all(|e| e.as_num().is_some()) {
+                return Ok(v.into_iter().filter(|e| !undefined(e)).collect());
+            }
+        }
         if fixed {
             let v = columnar(&[e], &data, n, &|_| None)?.remove(0);
             let whole = matches!(e, Expr::Var(_)) && n <= MAX_EXACT;
             return Ok(v
                 .into_iter()
                 .filter(|x| x.is_finite())
-                .map(|x| exact(x).filter(|_| whole).unwrap_or(Expr::real(x)))
+                .map(|x| Expr::Num(if whole { number(x) } else { Num::from_f64(x) }))
                 .collect());
         }
         if n > MAX_SYMBOLIC {
@@ -218,7 +177,7 @@ impl Resolver<'_> {
             .map(|r| {
                 canonical(&e.subst(&|v| {
                     let s = data.iter().find(|s| *s.name == *v)?;
-                    Some(exact(s.values[r]).unwrap_or(Expr::real(s.values[r])))
+                    Some(Expr::Num(s.num(r)))
                 }))
             })
             .collect())
@@ -250,7 +209,11 @@ impl Resolver<'_> {
     /// Media, mediana, desviación típica, suma o número de elementos.
     pub(super) fn statistic(&mut self, o: OpKind, a: &[Expr], bound: &[Sym]) -> Res<Expr> {
         let e = self.resolve(&a[0], bound)?;
+        let e = self.as_list(e)?;
         let mut v = self.elements(&e)?;
+        if v.iter().any(|e| matches!(e, Expr::Piecewise(..))) {
+            return Err(Msg::with(S::ListLive, [o.name().to_owned()]));
+        }
         let n = v.len();
         if o == OpKind::Count {
             return Ok(Expr::int(n as i64));
@@ -331,7 +294,7 @@ impl Resolver<'_> {
         if p.len() > MAX_PIECES {
             return Err(Msg::with(S::ListTooLong, [MAX_PIECES.to_string()]));
         }
-        let num = |x: f64| exact(x).unwrap_or(Expr::real(x));
+        let num = |x: f64| Expr::Num(number(x));
         let s = segments(&p, o == OpKind::Spline);
         let branches = s.iter().enumerate().map(|(i, c)| {
             let t = canonical(&at.clone().sub(num(p[i][0])));
@@ -531,7 +494,10 @@ pub(super) fn lift(r: &Resolver<'_>, k: Kind) -> Res<Kind> {
         | Kind::Point(_)
         | Kind::Vector { .. }
         | Kind::Curve(_)
-        | Kind::Implicit { dim: 2, .. }
+        | Kind::Implicit { .. }
+        | Kind::Surface(_)
+        | Kind::Plane { .. }
+        | Kind::Geo(_)
         | Kind::Region(_) => Ok(Kind::Each(Box::new(k), data)),
         _ => Err(S::ListNotHere.into()),
     }

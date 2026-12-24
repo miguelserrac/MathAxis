@@ -160,11 +160,11 @@ pub fn cobweb(m: &MapSystem, orbit: &[f64], v: &Values, x: [f64; 2]) -> Result<V
 }
 
 /// Valores de la órbita de un mapa frente al número de iteración.
-pub fn orbit_series(orbit: &[f64]) -> Vec<Piece> {
+pub fn orbit_series(orbit: &[f64], first: i64) -> Vec<Piece> {
     let line: Vec<P3> = orbit
         .iter()
         .enumerate()
-        .map(|(i, x)| [i as f64, *x, 0.0])
+        .map(|(i, x)| [(first + i as i64) as f64, *x, 0.0])
         .collect();
     let mut out = vec![Piece::new(Prim::Line(line.clone())).width(0.45).alpha(0.6)];
     if line.len() <= 400 {

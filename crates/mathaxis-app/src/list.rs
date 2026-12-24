@@ -50,6 +50,8 @@ pub struct Shown {
     pub lines: Vec<ShownLine>,
     pub notes: Vec<String>,
     pub text: String,
+    /// Lo mismo en LaTeX, si hay alguna fórmula.
+    pub latex: Vec<String>,
     /// Desarrollo, maquetado la primera vez que se despliega.
     steps: std::cell::OnceCell<Vec<Vec<ShownStep>>>,
 }
@@ -104,6 +106,23 @@ pub struct ShownLine {
     pub text: String,
 }
 
+/// Resultados en LaTeX: `x = \frac{1}{2}`.
+pub fn latex(a: &Answer) -> Vec<String> {
+    let line = |l: &mathaxis_numeric::answer::Line| {
+        let Body::Expr(e) = &l.body else { return None };
+        let e = rounded(e, l.rel);
+        let body = formula::expr_latex(&e, a.decimals || l.rel == Rel::Approx);
+        let rel = if l.rel == Rel::Eq { "=" } else { "\\approx" };
+        let name = l.name.as_ref().map(|n| formula::expr_latex(n, false));
+        Some(
+            format!("{} {rel} {body}", name.unwrap_or_default())
+                .trim()
+                .to_owned(),
+        )
+    };
+    a.lines.iter().filter_map(line).collect()
+}
+
 impl Shown {
     pub fn new(key: usize, a: &Answer, lang: Lang, size: f32) -> Shown {
         let lines = a
@@ -154,6 +173,7 @@ impl Shown {
             lines,
             notes: a.notes.iter().map(|n| n.text(lang)).collect(),
             text: a.to_text(lang),
+            latex: latex(a),
             steps: std::cell::OnceCell::new(),
         }
     }
@@ -642,7 +662,10 @@ impl App {
         row.kind == RowType::Folder
             || self.engine.model.rows.get(i).is_some_and(|r| {
                 r.kind.dim().is_some()
-                    || matches!(r.kind, Kind::Ode(_) | Kind::Map { .. } | Kind::Error)
+                    || matches!(
+                        r.kind,
+                        Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_) | Kind::Error
+                    )
             })
     }
 
@@ -1088,8 +1111,24 @@ impl App {
                         ..Default::default()
                     });
                 }
+                let clock = p.animation == Animation::Clock;
+                if clock
+                    && Btn::icon(Icon::Restart)
+                        .height(20.0)
+                        .hint(self.t(S::RewindClock))
+                        .show(ui)
+                        .clicked()
+                {
+                    patch = Some(ParamPatch {
+                        value: Some(p.min),
+                        ..Default::default()
+                    });
+                }
+                // Sin final no hay recorrido que enseñar.
                 let w = (ui.available_width() - 28.0).max(30.0);
-                if let Some(v) = self.track(ui, p, w) {
+                if clock {
+                    ui.allocate_space(vec2(w, 1.0));
+                } else if let Some(v) = self.track(ui, p, w) {
                     patch = Some(ParamPatch {
                         value: Some(v),
                         ..Default::default()
@@ -1208,8 +1247,13 @@ impl App {
                 patch.speed = Some(n.speed);
             }
         });
-        let items = [Animation::Loop, Animation::Bounce, Animation::Once]
-            .map(|a| (a, self.animation_name(a)));
+        let items = [
+            Animation::Loop,
+            Animation::Bounce,
+            Animation::Once,
+            Animation::Clock,
+        ]
+        .map(|a| (a, self.animation_name(a)));
         if widgets::segmented(ui, &mut n.animation, &items) {
             patch.animation = Some(n.animation);
         }
@@ -1283,6 +1327,12 @@ impl App {
             }
             if item(ui, Icon::Copy, self.t(S::CopyRow), "").clicked() {
                 ui.copy_text(row.input.clone());
+                ui.close();
+            }
+            if item(ui, Icon::Glyph("𝑓"), self.t(S::CopyLatex), "").clicked() {
+                let s = crate::formula::parse(&row.input, &self.engine.model.ctx);
+                ui.copy_text(crate::formula::latex::write(&s));
+                self.notify(self.t(S::LatexCopied));
                 ui.close();
             }
         }

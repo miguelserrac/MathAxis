@@ -48,8 +48,8 @@ const INSTRUCTIONS: &str =
     Every change is drawn live and the user can undo it. Start with get_scene to learn the ids. \
     Add functions, curves, surfaces, vector fields, matrices and differential equations with \
     add_expression, calculate with evaluate, integrate, find_features or linear_algebra, and look \
-    at the result with capture_view. Angles are in radians and names such as x_1 are single \
-    variables.";
+    at the result with capture_view. Angles are in radians unless set_angle_unit says otherwise, and names such as x_1 are \
+    single variables.";
 
 /// Cálculos en marcha, para poder cancelarlos: cliente e identificador.
 type Running = Mutex<HashMap<(String, String), Control>>;
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn every_tool_is_described() {
         let all = announced();
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 44);
         for t in &all {
             assert!(
                 t.description.as_ref().is_some_and(|d| d.len() > 20),

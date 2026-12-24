@@ -43,6 +43,7 @@ use std::{
 };
 
 mod extent;
+mod field;
 mod trace;
 mod zone;
 
@@ -91,11 +92,17 @@ pub struct Engine {
     pub trails: Trails,
     /// Construcción a medias, que se dibuja en el espacio.
     pub sketch: Vec<Piece>,
+    /// Superficie de una familia con la que se trabaja.
+    member: Option<usize>,
     /// Parámetros que da cada ajuste, por fila.
     fitted: std::collections::BTreeMap<String, Vec<(Sym, f64)>>,
     answers: Jobs<Option<Res<Answer>>>,
     flats: Jobs<Res<Vec<Piece>>>,
     solids: Jobs<Res<Solid>>,
+    rasters: Jobs<Res<Arc<mathaxis_render::field::Raster>>>,
+    shaders: HashMap<String, field::Shaded>,
+    /// Sombreadores que la GPU no admite: se dibujan con la CPU.
+    pub broken: mathaxis_render::Broken,
     meshes: Jobs<Option<(Shape, Place)>>,
     /// Mallas para encontrar el punto bajo el cursor.
     traces: Jobs<Option<Mesh>>,
@@ -150,10 +157,14 @@ impl Engine {
             play: HashMap::new(),
             trails: Trails::default(),
             sketch: Vec::new(),
+            member: None,
             fitted: Default::default(),
             answers: Jobs::new(notify.clone(), sync),
             flats: Jobs::new(notify.clone(), sync),
             solids: Jobs::new(notify.clone(), sync),
+            rasters: Jobs::new(notify.clone(), sync),
+            shaders: HashMap::new(),
+            broken: Default::default(),
             meshes: Jobs::new(notify.clone(), sync),
             traces: Jobs::new(notify.clone(), sync),
             covered: HashMap::new(),
@@ -183,6 +194,7 @@ impl Engine {
             for p in &doc.parameters {
                 k.add(&p.name);
             }
+            k.add(doc.seed).add(doc.angles.is_radians());
         });
         if text != self.text || self.model.rows.len() != doc.expressions.len() {
             self.text = text;
@@ -285,7 +297,41 @@ impl Engine {
                 v.extend(f.iter().map(|(n, x)| (n.to_string(), *x)));
                 Arc::new(v)
             }
-            _ => self.values.clone(),
+            _ => match self.member.and_then(|m| {
+                pieces::members(&self.model.rows[i].kind, &self.values)
+                    .into_iter()
+                    .nth(m)
+            }) {
+                Some(v) => v,
+                None => self.values.clone(),
+            },
+        }
+    }
+
+    /// Repite un trabajo con cada superficie de una familia.
+    fn each_member(&mut self, i: usize, f: &mut dyn FnMut(&mut Engine)) {
+        let old = self.member;
+        match &self.model.rows[i].kind {
+            Kind::Each(k, d) if old.is_none() && Self::solid_kind(k).is_some() => {
+                let n = mathaxis_core::model::length(d);
+                let known = |r: &usize| d.iter().all(|s| s.values[*r].is_finite());
+                let list: Vec<usize> = (0..n).filter(known).collect();
+                for r in list.into_iter().take_while(|_| n <= pieces::SOLIDS) {
+                    self.member = Some(r);
+                    f(self);
+                }
+                self.member = old;
+            }
+            _ => f(self),
+        }
+    }
+
+    /// Nombre de los resultados de una fila, distinto para cada superficie de una
+    /// familia.
+    fn slot(&self, row: &Row) -> String {
+        match self.member {
+            Some(m) => format!("{}#{m}", row.id),
+            None => row.id.clone(),
         }
     }
 
@@ -298,6 +344,10 @@ impl Engine {
         self.portraits.sweep();
         self.answers.sweep();
         self.solids.sweep();
+        self.rasters.sweep();
+        if self.shaders.len() > 64 {
+            self.shaders.clear();
+        }
         self.meshes.sweep();
         self.traces.sweep();
         self.runs.sweep();
@@ -316,6 +366,7 @@ impl Engine {
         self.answers.busy()
             + self.flats.busy()
             + self.solids.busy()
+            + self.rasters.busy()
             + self.meshes.busy()
             + self.runs.busy()
             + self.portraits.busy()
@@ -337,6 +388,7 @@ impl Engine {
             for n in self.row_uses(i) {
                 k.add(&n).num(v.get(&n).copied().unwrap_or(f64::NAN));
             }
+            k.add(self.member);
             if matches!(r.kind, Kind::Field(_)) {
                 k.num(v.get("t").copied().unwrap_or(0.0));
             }
@@ -454,7 +506,7 @@ impl Engine {
                             .all(|j| self.model.rows[*j].missing.is_empty());
                         ok && seen.insert(k)
                     }
-                    Kind::Map { .. } => r.missing.is_empty(),
+                    Kind::Map { .. } | Kind::Sequence(_) => r.missing.is_empty(),
                     _ => false,
                 }
             })
@@ -592,13 +644,18 @@ impl Engine {
         let st = src.states();
         let ax = dynamics::axes(&sim, st.len(), 2);
         let name = |k: usize| italic(&st[*ax.get(k).unwrap_or(&0)]);
+        // `a_n` ya lleva su subíndice.
+        let stem = |k: usize| italic(st[k].split("_{").next().unwrap_or(&st[k]));
         let y = &sim.study;
         match (src.is_map(), sim.view) {
             (_, SimView::Bifurcation) if !y.param.is_empty() => {
                 [italic(&y.param), italic(&st[y.observe.min(st.len() - 1)])]
             }
-            (true, SimView::Series) => ["𝑛".into(), format!("{}ₙ", name(0))],
-            (true, _) => [format!("{}ₙ", name(0)), format!("{}ₙ₊₁", name(0))],
+            (true, _) if matches!(src, Source::Terms(_)) => {
+                [italic(&st[0][st[0].len() - 2..st[0].len() - 1]), name(0)]
+            }
+            (true, SimView::Series) => ["𝑛".into(), format!("{}ₙ", stem(0))],
+            (true, _) => [format!("{}ₙ", stem(0)), format!("{}ₙ₊₁", stem(0))],
             (false, SimView::Series) => ["𝑡".into(), String::new()],
             (false, SimView::Trajectory) if sim.mechanism != Mechanism::None => xy,
             (false, _) if st.len() >= 2 => [name(0), name(1)],
@@ -778,15 +835,18 @@ impl Engine {
         let run = self.run(i, &sim);
         let mut out = Vec::new();
         let time = self.time(&id);
-        if let Source::Map(m) = &src {
+        if src.is_map() {
             let r = run.as_ref().and_then(|r| r.as_ref().as_ref().ok())?;
             if let (SimView::Bifurcation, Some(d)) = (sim.view, &r.diagram) {
                 out.push(Piece::new(Prim::Dots(Arc::new(d.points.clone()))).alpha(0.75));
                 return Some(out);
             }
             let n = time.map_or(r.orbit.len(), |t| (t as usize + 1).min(r.orbit.len()));
+            let Source::Map(m) = &src else {
+                return Some(dynamics::orbit_series(&r.orbit[..n], r.first));
+            };
             if sim.view == SimView::Series {
-                return Some(dynamics::orbit_series(&r.orbit[..n]));
+                return Some(dynamics::orbit_series(&r.orbit[..n], r.first));
             }
             // La telaraña de un ciclo se repite: basta con las primeras vueltas.
             let web = &r.orbit[..n.min(400)];
@@ -888,6 +948,7 @@ impl Engine {
                     only: Vec::new(),
                 })
             }
+            Kind::Each(k, _) => Self::solid_kind(k),
             Kind::Calc(c) => calc_view(c)
                 .filter(|k| matches!(k, Kind::Surface(_) | Kind::Implicit { dim: 3, .. })),
             _ => None,
@@ -1092,11 +1153,14 @@ impl Engine {
             }
             if let Some(s) = self.solid(i, &row.id) {
                 if let Ok(s) = &*s {
-                    if let Some((shape, place)) =
-                        self.solid_shape(doc, i, s, failed, &eye, &zone, dark)
-                    {
-                        items.push(item(&row.id, shape, place, zone.fade));
-                    }
+                    self.each_member(i, &mut |e| {
+                        let zone = e.zone(doc, i, &eye, cells);
+                        if let Some((shape, place)) =
+                            e.solid_shape(doc, i, s, failed, &eye, &zone, dark)
+                        {
+                            items.push(item(&row.id, shape, place, zone.fade));
+                        }
+                    });
                 }
             }
             let w = self.window(doc, i, &eye, &zone);
@@ -1293,22 +1357,21 @@ impl Engine {
         });
         let (kind, values) = (Self::solid_kind(&self.model.rows[i].kind)?, v.clone());
         let (fill, opacity) = (row.style.fill, row.style.opacity);
-        let shape = self
-            .meshes
-            .get(&row.id, k, &mut self.patience, move |ctl| {
-                let m = match (&kind, dom) {
-                    (Kind::Surface(s), Some(dom)) => {
-                        let p = SurfaceProgram::new(s).ok()?;
-                        let m = mesh::grid(&p.prog.bind(&value(&values)), dom, 160, 160);
-                        cut(m, &own)
-                    }
-                    _ => mesh_of(&kind, &range, &own, &values, 128, false, ctl).ok()?,
-                };
-                let a = if fill == Fill::Solid { 1.0 } else { opacity };
-                let [r, g, b] = look.color;
-                let c = [r, g, b, (a * 255.0) as u8];
-                Some((mesh_shape(&m, &|p| here.local(p), c, 3), here))
-            })?;
+        let slot = self.slot(row);
+        let shape = self.meshes.get(&slot, k, &mut self.patience, move |ctl| {
+            let m = match (&kind, dom) {
+                (Kind::Surface(s), Some(dom)) => {
+                    let p = SurfaceProgram::new(s).ok()?;
+                    let m = mesh::grid(&p.prog.bind(&value(&values)), dom, 160, 160);
+                    cut(m, &own)
+                }
+                _ => mesh_of(&kind, &range, &own, &values, 128, false, ctl).ok()?,
+            };
+            let a = if fill == Fill::Solid { 1.0 } else { opacity };
+            let [r, g, b] = look.color;
+            let c = [r, g, b, (a * 255.0) as u8];
+            Some((mesh_shape(&m, &|p| here.local(p), c, 3), here))
+        })?;
         (*shape).clone()
     }
 
@@ -1524,6 +1587,14 @@ pub fn italic(s: &str) -> String {
     for c in s.chars() {
         match c {
             '_' => sub = true,
+            '{' => {}
+            '}' => sub = false,
+            '+' if sub => out.push('₊'),
+            '-' if sub => out.push('₋'),
+            'a'..='z' if sub && "aehijklmnoprstuvx".contains(c) => {
+                let k = "aehijklmnoprstuvx".find(c).unwrap_or(0);
+                out.extend("ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ".chars().nth(k));
+            }
             '\'' => out.push('′'),
             '0'..='9' if sub => out.extend(char::from_u32('₀' as u32 + c as u32 - '0' as u32)),
             'h' => out.push('ℎ'),

@@ -1,8 +1,8 @@
 //! Cursor, selección y teclas de una fórmula.
 
 use super::tree::{
-    is_function, is_separator, run_start, seq_at, seq_at_mut, split_words, symbol, to_text, words,
-    Cursor, Delim, Entry, Node, Seq,
+    is_function, is_range, is_separator, joined, names, run_start, seq_at, seq_at_mut, split_words,
+    symbol, to_text, words, Cursor, Delim, Entry, Node, Seq,
 };
 use mathaxis_core::lexer::is_letter;
 
@@ -324,7 +324,10 @@ impl Editor {
                 }
             }
             '[' => self.open_matrix(),
-            ']' => self.close_matrix(),
+            ']' => match self.enclosing(Delim::Bracket) {
+                Some(n) if self.matrix_depth() < Some(n) => self.close(n),
+                _ => self.close_matrix(),
+            },
             '/' | '÷' => self.fraction(),
             '^' => self.script(true),
             '_' => self.script(false),
@@ -471,6 +474,7 @@ impl Editor {
             self.leave(true);
             return;
         }
+        self.unbox();
         // Solo cuenta entre letras: `a tan` no es `atan`.
         if self.prev().and_then(Node::char).is_some_and(is_letter) {
             self.put(Node::Char(' '));
@@ -499,7 +503,8 @@ impl Editor {
             self.leave(true);
         }
         if matches!(c, ',' | ';') {
-            if let Some(Node::Matrix { .. }) = self.parent() {
+            self.unbox();
+            if self.rebox() || matches!(self.parent(), Some(Node::Matrix { .. })) {
                 return if c == ',' {
                     self.matrix_column()
                 } else {
@@ -528,6 +533,9 @@ impl Editor {
         }
         self.finish_gamma(c);
         self.put(Node::Char(c));
+        if c == '.' {
+            self.unbox();
+        }
         if is_letter(c) && !matches!(self.in_script(), Some(Node::Sub(_))) {
             self.complete_word();
         }
@@ -669,7 +677,81 @@ impl Editor {
 
     // --------------------------------------------------------------- matrices
 
+    /// Nivel de la matriz en la que está el cursor.
+    fn matrix_depth(&self) -> Option<usize> {
+        let p = &self.cursor.path;
+        (0..p.len())
+            .rev()
+            .find(|&k| matches!(seq_at(&self.root, &p[..k])[p[k].0], Node::Matrix { .. }))
+    }
+
+    /// La lista de una fila en la que se escribe es un rango o una comprensión:
+    /// deja de ser una matriz.
+    fn unbox(&mut self) {
+        let range = is_range(self.seq());
+        let list = matches!(
+            self.parent(),
+            Some(Node::Matrix { cells, cols, entry: Entry::List }) if cells.len() == *cols
+        );
+        if !range || !list {
+            return;
+        }
+        let Some((i, k)) = self.cursor.path.pop() else {
+            return;
+        };
+        let pos = self.cursor.pos;
+        let apart = names(&self.seq()[..i]);
+        let Node::Matrix { cells, .. } = self.seq_mut().remove(i) else {
+            return;
+        };
+        let before: usize = cells[..k].iter().map(|c| c.len() + 1).sum();
+        // Con un espacio delante era un producto y no un índice.
+        let i = if i > 0 && self.seq()[i - 1] == Node::Char(' ') {
+            self.seq_mut()[i - 1] = Node::Char('·');
+            i
+        } else if apart {
+            self.seq_mut().insert(i, Node::Char('·'));
+            i + 1
+        } else {
+            i
+        };
+        self.seq_mut().insert(
+            i,
+            Node::Group {
+                delim: Delim::Bracket,
+                body: joined(cells),
+                closed: false,
+            },
+        );
+        self.cursor.path.push((i, 0));
+        self.cursor.pos = before + pos;
+    }
+
+    /// `A[1, 2]`: con más de una celda es una matriz y no un índice.
+    fn rebox(&mut self) -> bool {
+        let index = matches!(
+            self.parent(),
+            Some(Node::Group { delim: Delim::Bracket, body, .. }) if !is_range(body)
+        );
+        let Some(&(i, _)) = self.cursor.path.last().filter(|_| index) else {
+            return false;
+        };
+        let up = self.cursor.path[..self.cursor.path.len() - 1].to_vec();
+        let n = &mut seq_at_mut(&mut self.root, &up)[i];
+        let body = std::mem::take(n.child_mut(0));
+        *n = Node::Matrix {
+            cells: vec![body],
+            cols: 1,
+            entry: Entry::List,
+        };
+        true
+    }
+
     fn open_matrix(&mut self) {
+        // `L_1[3]`: el índice es de la lista, no del subíndice.
+        if matches!(self.in_script(), Some(Node::Sub(_))) && self.at_script_end() {
+            self.leave(true);
+        }
         // `[[` dentro de una lista vacía: se escriben las filas una a una.
         if self.seq().is_empty() {
             if let Some((&(i, _), up)) = self.cursor.path.split_last() {
@@ -680,6 +762,9 @@ impl Editor {
                     }
                 }
             }
+        }
+        if self.selection().is_none() && names(&self.seq()[..self.cursor.pos]) {
+            return self.open(Delim::Bracket);
         }
         let body = self.take_selection().unwrap_or_default();
         self.put(Node::Matrix {

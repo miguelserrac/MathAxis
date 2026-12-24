@@ -298,7 +298,9 @@ fn scalar(e: &Expr, value: Value) -> Result<Answer, Msg> {
         a.lines.push(Line::exact(s.clone()));
     }
     if !(shown && terminates(&s)) {
-        a.lines.push(Line::approx(x));
+        // Una fracción redondea menos: `sin(30°)` da 0.5 y no 0.49999999999999994.
+        a.lines
+            .push(Line::approx(s.as_num().map_or(x, |n| n.to_f64())));
     }
     Ok(a)
 }
@@ -426,6 +428,38 @@ fn calc(c: &Calc, value: Value, ctl: &Control) -> Result<Answer, Msg> {
                 at: vec![x0, y0, z0],
                 kind: MarkKind::Contact,
             });
+        }
+        Calc::Complex { re, im } => {
+            let exact = |e: &Expr| simplify(&with_values(e, value)).expr;
+            let (r, i) = (exact(re), exact(im));
+            let (x, y) = (eval_const(re, value)?, eval_const(im, value)?);
+            if !(x.is_finite() && y.is_finite()) {
+                a.lines.push(Line::text(S::NotDefined));
+                return Ok(a);
+            }
+            let shown = presentable(&r) && presentable(&i);
+            if shown {
+                a.lines
+                    .push(Line::exact(mathaxis_core::complex::join(&r, &i)));
+            }
+            if !(shown && terminates(&r) && terminates(&i)) {
+                a.lines.push(Line::new(Rel::Approx, complex((x, y))));
+            }
+            let m = mathaxis_core::complex::modulus(&r, &i)?;
+            let m = simplify(&m).expr;
+            if presentable(&m) {
+                a.lines.push(Line::exact(m.clone()).label(S::Modulus));
+            }
+            if !(presentable(&m) && terminates(&m)) {
+                a.lines.push(Line::approx(x.hypot(y)).label(S::Modulus));
+            }
+            if x != 0.0 || y != 0.0 {
+                let t = match mathaxis_core::complex::argument(&r, &i) {
+                    Some(t) => Line::exact(t),
+                    None => Line::approx(y.atan2(x)),
+                };
+                a.lines.push(t.label(S::Argument));
+            }
         }
         Calc::Integral { f, over } => {
             let q = quad::integrate(f, over, value, ctl)?;

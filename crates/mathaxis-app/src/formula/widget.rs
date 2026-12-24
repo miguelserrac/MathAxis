@@ -3,7 +3,10 @@
 use super::{
     edit::{Editor, Key},
     layout::{layout, Draw, Layout},
-    tree::{parse, seq_at, to_text, to_text_map, words, Cursor, Delim, Node, Seq},
+    tree::{
+        complex_words, is_complex, parse, seq_at, to_text, to_text_map, words, Cursor, Delim, Node,
+        Seq,
+    },
 };
 use crate::theme::{self, Tokens};
 use egui::{
@@ -76,11 +79,25 @@ pub fn expr_layout(e: &Expr, decimals: bool, size: f32) -> Layout {
     layout(&s, size)
 }
 
+/// La misma fórmula en LaTeX.
+pub fn expr_latex(e: &Expr, decimals: bool) -> String {
+    let text = powers_of_ten(&print::to_text(e, decimals));
+    super::latex::write(&parse(&text, &ctx_of(e)))
+}
+
 /// Fórmula escrita como texto; `e` da los nombres que aparecen en ella.
 pub fn text_layout(text: &str, e: &Expr, size: f32) -> Layout {
     let mut s = parse(text, &ctx_of(e));
     bare_fractions(&mut s);
     layout(&s, size)
+}
+
+/// Filas de un texto pegado, que puede estar en LaTeX.
+pub fn lines(text: &str) -> Vec<String> {
+    super::latex::read(text).unwrap_or_else(|| {
+        let l = text.lines().map(str::trim).filter(|l| !l.is_empty());
+        l.map(str::to_owned).collect()
+    })
 }
 
 /// `1.5e-7` se ve como 1.5 · 10⁻⁷. Una suma lleva espacios, así que `2e - 7` no
@@ -275,6 +292,19 @@ fn hints() -> &'static [Hint] {
     })
 }
 
+/// Las que solo existen en las filas `complex:`.
+fn complex_hints() -> &'static [Hint] {
+    static H: std::sync::OnceLock<Vec<Hint>> = std::sync::OnceLock::new();
+    H.get_or_init(|| {
+        complex_words()
+            .map(|word| Hint {
+                word,
+                signature: format!("{word}(z)"),
+            })
+            .collect()
+    })
+}
+
 /// Cómo se escribe una función u orden con sus argumentos.
 pub fn signature(w: &str) -> String {
     let s = match w {
@@ -365,6 +395,8 @@ pub fn signature(w: &str) -> String {
         "mod" => "mod(a, b)",
         "clamp" => "clamp(x, a, b)",
         "map" => "map: x -> f(x)",
+        "complex" => "complex: w = f(z)",
+        "for" => "[f(n) for n = 1...5]",
         w if OpKind::ALL.iter().any(|o| o.name() == w) => return format!("{w}(A)"),
         w if Func::ALL.iter().any(|f| f.name() == w) => return format!("{w}(x)"),
         w => {
@@ -375,9 +407,11 @@ pub fn signature(w: &str) -> String {
 }
 
 /// Propuestas para un prefijo, las más cortas primero.
-fn matches(prefix: &str) -> Vec<&'static Hint> {
+fn matches(prefix: &str, complex: bool) -> Vec<&'static Hint> {
+    let own = if complex { complex_hints() } else { &[] };
     let mut v: Vec<&Hint> = hints()
         .iter()
+        .chain(own)
         .filter(|h| h.word.starts_with(prefix) && h.word != prefix)
         .collect();
     v.sort_by_key(|h| (h.word.len(), h.word));
@@ -452,7 +486,7 @@ impl Field<'_> {
                 );
             });
             let list = match s.editor.prefix() {
-                Some(p) if !s.dismissed => matches(&p),
+                Some(p) if !s.dismissed => matches(&p, is_complex(&s.editor.root)),
                 _ => Vec::new(),
             };
             let before = (s.editor.cursor.clone(), s.text.clone());
@@ -540,7 +574,7 @@ impl Field<'_> {
                     });
                 });
                 if let Some(prefix) = s.editor.prefix().filter(|_| !s.dismissed) {
-                    let list = matches(&prefix);
+                    let list = matches(&prefix, is_complex(&s.editor.root));
                     if let Some(k) = popup(
                         ui,
                         self.id,
@@ -565,9 +599,9 @@ impl Field<'_> {
                     out.changed |= s.edit(|e| e.type_text(&t));
                 }
                 Event::Paste(t) => {
-                    let mut lines = t.lines().map(str::trim).filter(|l| !l.is_empty());
-                    let first = lines.next().unwrap_or_default().to_owned();
-                    s.extra = lines.map(str::to_owned).collect();
+                    let mut lines = lines(&t).into_iter();
+                    let first = lines.next().unwrap_or_default();
+                    s.extra = lines.collect();
                     let seq = parse(&first, self.ctx);
                     out.changed |= s.edit(|e| e.insert_seq(seq));
                 }

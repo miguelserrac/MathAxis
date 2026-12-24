@@ -35,7 +35,17 @@ enum Slot {
     Makes(Icon, S, &'static [Make]),
     /// Operaciones de cálculo o álgebra en un desplegable.
     Tools(Icon, S, &'static [Tool]),
+    /// Otros objetos que se pueden añadir.
+    More(Icon, S, &'static [Cmd]),
 }
+
+const OBJECTS: &[Cmd] = &[
+    Cmd::Family,
+    Cmd::Sequence,
+    Cmd::Complex,
+    Cmd::Matrix,
+    Cmd::Ode,
+];
 
 fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
     use Slot::*;
@@ -46,9 +56,14 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
         RibbonTab::Graph => vec![
             (
                 S::GroupInsert,
-                [Cmd::NewRow, Cmd::Point, Cmd::Vector, Cmd::Plane, Cmd::Field]
-                    .map(Do)
-                    .into(),
+                vec![
+                    Do(Cmd::NewRow),
+                    Do(Cmd::Point),
+                    Do(Cmd::Vector),
+                    Do(Cmd::Plane),
+                    Do(Cmd::Field),
+                    More(Icon::More, S::MoreDerivatives, OBJECTS),
+                ],
             ),
             (
                 S::Coordinates,
@@ -270,7 +285,7 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
             (S::Integrator, vec![Method, Tolerance]),
             (
                 S::GroupSimulate,
-                vec![Do(Cmd::Play), Do(Cmd::Restart), Speed],
+                vec![Do(Cmd::Play), Do(Cmd::Restart), Speed, Do(Cmd::Clock)],
             ),
             (
                 S::GroupViews,
@@ -822,7 +837,7 @@ impl App {
             Slot::Method => S::MethodLabel,
             Slot::Tolerance => S::Tolerances,
             Slot::Speed => S::Speed,
-            Slot::Makes(_, s, _) | Slot::Tools(_, s, _) => *s,
+            Slot::Makes(_, s, _) | Slot::Tools(_, s, _) | Slot::More(_, s, _) => *s,
         })
     }
 
@@ -988,6 +1003,16 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     for t in *list {
                         self.menu_item(ui, Cmd::Tool(*t));
+                    }
+                });
+            }
+            Slot::More(icon, _, list) => {
+                let r = big(ui, w, *icon, text, true, false);
+                Popup::menu(&r).show(|ui| {
+                    ui.set_width(270.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for c in *list {
+                        self.menu_item(ui, c.clone());
                     }
                 });
             }

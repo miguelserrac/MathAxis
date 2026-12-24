@@ -165,6 +165,36 @@ impl Printer {
                 self.out += "..";
                 self.expr(&v[2], 0);
             }
+            Expr::Op(OpKind::Steps, v) => {
+                self.out.push('[');
+                self.list(&v[..v.len() - 1]);
+                self.out += "...";
+                self.expr(&v[v.len() - 1], 0);
+                self.out.push(']');
+            }
+            Expr::Op(OpKind::Each, v) => {
+                self.out.push('[');
+                self.expr(&v[0], 0);
+                self.out += " for ";
+                self.list(&v[1..]);
+                self.out.push(']');
+            }
+            Expr::Op(OpKind::Element, v) => {
+                self.expr(&v[0], 3);
+                // Un rango ya trae sus corchetes.
+                let open = !matches!(v[1], Expr::Op(OpKind::Steps | OpKind::Each, _));
+                if open {
+                    self.out.push('[');
+                }
+                self.expr(&v[1], 0);
+                if open {
+                    self.out.push(']');
+                }
+            }
+            // El resto identifica el lugar donde está escrita.
+            Expr::Op(o @ (OpKind::Random | OpKind::Randn), v) if v.len() == 3 => {
+                self.call(o.name(), &v[..1]);
+            }
             Expr::Op(o, v) => self.call(o.name(), v),
             Expr::Piecewise(br, None) if br.len() == 1 => self.paren(prec > 0, |p| {
                 p.expr(&br[0].value, 0);

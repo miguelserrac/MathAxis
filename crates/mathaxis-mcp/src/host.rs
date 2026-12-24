@@ -1,7 +1,7 @@
 //! Lo que las herramientas necesitan de la aplicación: dibujar y exportar.
 
-use mathaxis_core::{document::View, table::Table, Document};
-use mathaxis_numeric::Control;
+use mathaxis_core::{document::View, table::Table, Document, Model};
+use mathaxis_numeric::{answer::Answer, Control};
 
 /// Imagen pedida por un cliente.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -80,4 +80,6 @@ pub trait Host: Send + Sync + 'static {
         ctl: &Control,
     ) -> Result<MeshFile, String>;
     fn table(&self, doc: &Document, r: &TableRequest, ctl: &Control) -> Result<Table, String>;
+    /// Fila en LaTeX y, si se da, su resultado línea a línea.
+    fn latex(&self, m: &Model, input: &str, result: Option<&Answer>) -> (String, Vec<String>);
 }

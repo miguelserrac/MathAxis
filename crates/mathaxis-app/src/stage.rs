@@ -10,7 +10,10 @@ use egui::{
     pos2, vec2, Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2,
 };
 use mathaxis_core::document::{Document, ViewMode};
-use mathaxis_render::{Eye, Quality, Renderer};
+use mathaxis_render::{
+    field::{domain_color, encode},
+    Eye, Field, Fields, Quality, Renderer,
+};
 
 /// Rectángulos del plano y del espacio según el modo de vista.
 pub fn split(rect: Rect, mode: ViewMode) -> (Option<Rect>, Option<Rect>) {
@@ -35,7 +38,7 @@ pub fn split(rect: Rect, mode: ViewMode) -> (Option<Rect>, Option<Rect>) {
 }
 
 /// Zona de la esquina superior derecha que ocupan los controles del visor.
-pub const CONTROLS: Vec2 = vec2(212.0, 40.0);
+pub const CONTROLS: Vec2 = vec2(262.0, 40.0);
 
 /// Leyenda de las series, en la esquina con menos dibujo debajo.
 fn legend(
@@ -92,6 +95,39 @@ fn legend(
     }
 }
 
+/// Imagen del plano dentro del dibujo de egui.
+struct Show {
+    field: Field,
+    frame: u64,
+}
+
+impl egui_wgpu::CallbackTrait for Show {
+    fn prepare(
+        &self,
+        _: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _: &egui_wgpu::ScreenDescriptor,
+        _: &mut wgpu::CommandEncoder,
+        all: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        if let Some(f) = all.get_mut::<Fields>() {
+            f.prepare(queue, &self.field, self.frame);
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        all: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(f) = all.get::<Fields>() {
+            f.paint(pass, &self.field.id);
+        }
+    }
+}
+
 pub fn paint_plane(
     p: &Painter,
     rect: Rect,
@@ -106,6 +142,21 @@ pub fn paint_plane(
     if background {
         p.rect_filled(rect, 0, t.canvas);
     }
+    let ctx = p.ctx().clone();
+    let images = e.fields(doc, &m, f64::from(p.pixels_per_point()));
+    let colored = !images.is_empty();
+    for f in images {
+        let show = Show {
+            field: f,
+            frame: ctx.cumulative_pass_nr(),
+        };
+        p.add(egui_wgpu::Callback::new_paint_callback(rect, show));
+    }
+    // Sobre una imagen, la rejilla solo se insinúa.
+    let faint = Tokens {
+        border: t.border.gamma_multiply(0.35),
+        ..*t
+    };
     let names = e.plane_axes(doc);
     plane::grid(
         &p,
@@ -113,7 +164,7 @@ pub fn paint_plane(
         doc.view.coords,
         doc.view.grid,
         doc.view.axes,
-        t,
+        if colored { &faint } else { t },
         [&names[0], &names[1]],
         reserve,
     );
@@ -134,6 +185,10 @@ pub fn paint_plane(
         let r = &doc.expressions[i];
         plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
     }
+    if colored {
+        let raise = if reserve == Vec2::ZERO { 0.0 } else { 36.0 };
+        wheel(&p, rect, raise, t);
+    }
     legend(&p, rect, doc, e, t, reserve, &drawn);
     for q in doc.view.pins.iter().filter(|q| q.flat) {
         pin(
@@ -149,6 +204,62 @@ pub fn paint_plane(
 /// Par de coordenadas con pocas cifras.
 pub fn pair(x: f64, y: f64) -> String {
     format!("({}, {})", short(x), short(y))
+}
+
+/// Número complejo `a + b i` con pocas cifras.
+pub fn complex(z: [f64; 2]) -> String {
+    let sign = if z[1] < 0.0 { '−' } else { '+' };
+    format!("{} {sign} {}i", short(z[0]), short(z[1].abs()))
+}
+
+/// Punto del plano complejo y valor de la función en él.
+pub fn complex_text(z: [f64; 2], w: [f64; 2]) -> String {
+    let z = complex(z);
+    if !(w[0].is_finite() && w[1].is_finite()) {
+        return format!("z = {z}   w = —");
+    }
+    format!(
+        "z = {z}   w = {}   |w| = {}   arg w = {}",
+        complex(w),
+        short(w[0].hypot(w[1])),
+        short(w[1].atan2(w[0]))
+    )
+}
+
+/// Rueda de color: qué argumento tiene cada tono.
+fn wheel(p: &Painter, rect: Rect, raise: f32, t: &Tokens) {
+    if rect.width() < 260.0 || rect.height() < 220.0 {
+        return;
+    }
+    let c = rect.left_bottom() + vec2(46.0, -46.0 - raise);
+    let (r, n) = (22.0, 48);
+    p.circle(c, 38.0, t.panel, Stroke::new(1.0, t.border));
+    let mut m = egui::Mesh::default();
+    for k in 0..=n {
+        let a = k as f32 / n as f32 * std::f32::consts::TAU;
+        let d = vec2(a.cos(), -a.sin());
+        for q in [0.35, 1.0] {
+            // Dentro, módulos menores que 1; fuera, mayores.
+            let z = [f64::from(d.x), f64::from(-d.y)].map(|x| x * f64::from(q * 1.6));
+            let [r8, g, b] = domain_color(z, false).map_or([0; 3], encode);
+            m.colored_vertex(c + d * r * q, Color32::from_rgb(r8, g, b));
+        }
+        if k > 0 {
+            let i = 2 * k as u32;
+            m.add_triangle(i - 2, i - 1, i);
+            m.add_triangle(i - 1, i, i + 1);
+        }
+    }
+    p.add(egui::Shape::mesh(m));
+    for (d, s) in [
+        (vec2(1.0, 0.0), "1"),
+        (vec2(0.0, -1.0), "𝑖"),
+        (vec2(-1.0, 0.0), "−1"),
+        (vec2(0.0, 1.0), "−𝑖"),
+    ] {
+        let font = FontId::new(10.5, theme::math());
+        p.text(c + d * 30.0, Align2::CENTER_CENTER, s, font, t.text2);
+    }
 }
 
 pub fn short(x: f64) -> String {

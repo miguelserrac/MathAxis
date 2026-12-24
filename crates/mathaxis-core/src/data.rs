@@ -90,7 +90,9 @@ fn fresh() -> u64 {
 /// Nombre tal como lo lee el analizador: `x_1` y `x_{1}` son el mismo.
 pub fn canonical_name(name: &str) -> Option<String> {
     match parse_row(name, &Default::default()) {
-        Ok(RowAst::Expr(Expr::Var(n), _)) if !RESERVED.contains(&&*n) && !n.contains('\'') => {
+        Ok(RowAst::Expr(Expr::Var(n), _))
+            if !RESERVED.contains(&&*n) && !n.contains(['\'', '+', '-']) =>
+        {
             Some(n.to_string())
         }
         _ => None,
@@ -360,7 +362,7 @@ pub fn read(text: &str) -> Result<Import, Msg> {
 /// Texto de un archivo: UTF-8, UTF-16 con marca o Windows-1252.
 pub fn decode(bytes: &[u8]) -> Cow<'_, str> {
     let wide = |b: &[u8], f: fn([u8; 2]) -> u16| {
-        let u: Vec<u16> = b.chunks_exact(2).map(|p| f([p[0], p[1]])).collect();
+        let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|p| f(*p)).collect();
         Cow::Owned(String::from_utf16_lossy(&u))
     };
     match bytes {

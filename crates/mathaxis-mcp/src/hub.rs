@@ -108,9 +108,14 @@ impl Hub {
             };
             // A velocidad 1 recorre todo el intervalo en diez segundos.
             let span = p.max - p.min;
-            m.at += m.sign * dt * p.speed * span / 10.0;
+            m.at += if p.animation == Animation::Clock {
+                dt * p.speed
+            } else {
+                m.sign * dt * p.speed * span / 10.0
+            };
             let mut go = true;
             match p.animation {
+                Animation::Clock => {}
                 Animation::Loop => {
                     if m.at > p.max || m.at < p.min {
                         m.at = p.min + (m.at - p.min).rem_euclid(span);
@@ -153,7 +158,12 @@ impl Hub {
         let s = self.session.lock();
         if let Some(p) = s.doc().param(name) {
             // Una animación de una sola pasada empieza de nuevo al final.
-            let at = if p.value >= p.max { p.min } else { p.value };
+            let clock = p.animation == mathaxis_core::document::Animation::Clock;
+            let at = if p.value >= p.max && !clock {
+                p.min
+            } else {
+                p.value
+            };
             a.insert(name.to_owned(), Motion { at, sign: 1.0 });
         }
     }

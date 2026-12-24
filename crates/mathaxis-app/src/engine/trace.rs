@@ -169,41 +169,32 @@ impl Engine {
             if !self.drawable(doc, i) || (opaque && doc.expressions[i].style.fill != Fill::Solid) {
                 continue;
             }
-            let id = doc.expressions[i].id.clone();
             let Some(kind) = Self::solid_kind(&self.model.rows[i].kind) else {
                 continue;
             };
-            let zone = self.zone(doc, i, eye, 4);
             let own = doc.expressions[i].style.clone();
-            let inside = |p: &[f64; 3]| {
-                let l = own.limits();
-                let ok = if zone.fade { near(p) } else { keep(p) };
-                ok && (0..3).all(|k| p[k] >= l[k][0] && p[k] <= l[k][1])
-            };
-            let t = self.hit(
-                doc,
-                &kind,
-                i,
-                &id,
-                &zone.range,
-                &own.domain,
-                ray,
-                span,
-                &inside,
-            );
-            let Some(t) = t.filter(|t| best.is_none_or(|b| *t < b.0)) else {
-                continue;
-            };
-            let mut at = ray.at(t);
-            if let Kind::Surface(s) = &kind {
-                if s.form == SurfaceForm::Z {
-                    let v = self.values_of(doc, i);
-                    if let Some([z, ..]) = gradient_at(s, &v, [at[0], at[1]]) {
-                        at[2] = z;
+            self.each_member(i, &mut |e| {
+                let zone = e.zone(doc, i, eye, 4);
+                let inside = |p: &[f64; 3]| {
+                    let l = own.limits();
+                    let ok = if zone.fade { near(p) } else { keep(p) };
+                    ok && (0..3).all(|k| p[k] >= l[k][0] && p[k] <= l[k][1])
+                };
+                let t = e.hit(doc, &kind, i, &zone.range, &own.domain, ray, span, &inside);
+                let Some(t) = t.filter(|t| best.is_none_or(|b| *t < b.0)) else {
+                    return;
+                };
+                let mut at = ray.at(t);
+                if let Kind::Surface(s) = &kind {
+                    if s.form == SurfaceForm::Z {
+                        let v = e.values_of(doc, i);
+                        if let Some([z, ..]) = gradient_at(s, &v, [at[0], at[1]]) {
+                            at[2] = z;
+                        }
                     }
                 }
-            }
-            best = Some((t, Hit { row: i, at }));
+                best = Some((t, Hit { row: i, at }));
+            });
         }
         best
     }
@@ -270,7 +261,6 @@ impl Engine {
         doc: &Document,
         kind: &Kind,
         i: usize,
-        id: &str,
         b: &Range3,
         own: &Own,
         ray: &Ray,
@@ -292,7 +282,8 @@ impl Engine {
                     k.add(self.row_key(i)).debug(&(b, own));
                 });
                 let (kind, b, own) = (kind.clone(), *b, own.clone());
-                let m = self.traces.get(id, k, &mut self.patience, move |ctl| {
+                let slot = self.slot(&doc.expressions[i]);
+                let m = self.traces.get(&slot, k, &mut self.patience, move |ctl| {
                     mesh_of(&kind, &b, &own, &v, 96, false, ctl).ok()
                 })?;
                 pick::mesh(m.as_ref().as_ref()?, ray, span, keep)

@@ -1,0 +1,750 @@
+//! Imágenes del plano calculadas píxel a píxel: coloreado de dominio y
+//! fractales. Cada una guarda su textura y solo se rehace cuando cambia algo.
+
+use crate::{gpu::FORMAT, wgsl};
+use bytemuck::{Pod, Zeroable};
+use mathaxis_core::{
+    expr::{Expr, Sym},
+    program::Program,
+    strings::{Msg, S},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    num::NonZeroU64,
+    sync::{
+        mpsc::{channel, Receiver, Sender},
+        Arc, Mutex,
+    },
+};
+
+/// Instrucciones por píxel que admite un sombreador.
+pub const MAX_OPS: usize = 1500;
+/// Instrucciones por fotograma: por encima, la imagen se completa por franjas.
+const BUDGET: f64 = 6e9;
+/// Lado de la primera versión de una imagen costosa, respecto al definitivo.
+const COARSE: u32 = 6;
+
+/// Sombreador de una imagen del plano.
+#[derive(Clone, Debug)]
+pub struct FieldShader {
+    pub source: String,
+    pub key: u64,
+    /// Instrucciones de un píxel.
+    pub ops: f64,
+    pub params: Vec<Sym>,
+}
+
+impl FieldShader {
+    /// Coloreado de dominio de una función compleja.
+    pub fn domain(f: &Expr) -> Result<FieldShader, Msg> {
+        let p = Program::complex(f)?;
+        if p.ops.len() > MAX_OPS {
+            return Err(S::TooComplex.into());
+        }
+        let mut src = String::from(include_str!("shaders/field.wgsl"));
+        src += "var<private> o: array<f32, 2>;\n";
+        src += wgsl::HELPERS;
+        src += &wgsl::function(&p, "value", 2)?;
+        src += include_str!("shaders/domain.wgsl");
+        Ok(FieldShader::finish(src, p.ops.len() as f64 + 60.0, &p))
+    }
+
+    fn finish(source: String, ops: f64, p: &Program) -> FieldShader {
+        let mut h = DefaultHasher::new();
+        source.hash(&mut h);
+        FieldShader {
+            key: h.finish(),
+            source,
+            ops,
+            params: p.params.clone(),
+        }
+    }
+}
+
+/// Imagen ya calculada en la CPU, con doble precisión.
+#[derive(Debug)]
+pub struct Raster {
+    pub size: [u32; 2],
+    /// RGBA con el alfa ya multiplicado.
+    pub rgba: Vec<u8>,
+    /// Zona del plano que cubre.
+    pub range: [[f64; 2]; 2],
+}
+
+#[derive(Clone, Debug)]
+pub enum Source {
+    Shader {
+        shader: Arc<FieldShader>,
+        params: Vec<f32>,
+        look: [f32; 4],
+    },
+    Raster(Arc<Raster>),
+}
+
+/// Lo que hay que dibujar en un recuadro del plano.
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub id: String,
+    pub source: Source,
+    pub opacity: f32,
+    /// Centro de la vista, unidades por píxel y tamaño en píxeles.
+    pub center: [f64; 2],
+    pub unit: [f64; 2],
+    pub size: [u32; 2],
+}
+
+impl Field {
+    /// La precisión simple basta para distinguir los píxeles de esta vista.
+    pub fn suits(center: [f64; 2], unit: [f64; 2], size: [u32; 2]) -> bool {
+        (0..2).all(|k| {
+            let far = center[k].abs() + unit[k] * f64::from(size[k]);
+            unit[k] > 6.0 * f64::from(f32::EPSILON) * far
+        })
+    }
+
+    fn key(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.opacity.to_bits().hash(&mut h);
+        match &self.source {
+            Source::Shader {
+                shader,
+                params,
+                look,
+            } => {
+                shader.key.hash(&mut h);
+                params
+                    .iter()
+                    .chain(look)
+                    .for_each(|x| x.to_bits().hash(&mut h));
+                self.size.hash(&mut h);
+                for x in self.center.iter().chain(&self.unit) {
+                    x.to_bits().hash(&mut h);
+                }
+            }
+            Source::Raster(r) => Arc::as_ptr(r).hash(&mut h),
+        }
+        h.finish()
+    }
+}
+
+/// Sombreadores que el controlador no ha podido compilar.
+pub type Broken = Arc<Mutex<HashSet<u64>>>;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Block {
+    view: [f32; 4],
+    size: [f32; 4],
+    look: [f32; 4],
+    params: [[f32; 4]; 16],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Blit {
+    from: [f32; 2],
+    size: [f32; 2],
+    done: f32,
+    linear: f32,
+    pad: [f32; 2],
+}
+
+struct Layer {
+    texture: wgpu::Texture,
+    size: [u32; 2],
+    bind: wgpu::BindGroup,
+    blit: wgpu::Buffer,
+    /// Filas ya calculadas.
+    rows: u32,
+}
+
+struct Image {
+    key: u64,
+    /// Versión reducida y definitiva.
+    layers: [Option<Layer>; 2],
+    frame: u64,
+}
+
+enum Slot {
+    Pending,
+    Ready(Arc<wgpu::RenderPipeline>, u64),
+    Failed,
+}
+
+type Built = (u64, Option<wgpu::RenderPipeline>);
+
+pub struct Fields {
+    device: wgpu::Device,
+    layout: wgpu::PipelineLayout,
+    block: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    blit: wgpu::RenderPipeline,
+    blit_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    linear: bool,
+    pipes: HashMap<u64, Slot>,
+    jobs: Sender<Arc<FieldShader>>,
+    done: Mutex<Receiver<Built>>,
+    broken: Broken,
+    images: HashMap<String, Image>,
+    frame: u64,
+    /// Instrucciones que quedan por gastar en este fotograma.
+    left: f64,
+    /// Queda algo por completar en el siguiente fotograma.
+    more: bool,
+    /// Se espera a terminar: capturas y exportación.
+    sync: bool,
+    notify: Arc<dyn Fn() + Send + Sync>,
+}
+
+fn build(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    s: &FieldShader,
+) -> Option<wgpu::RenderPipeline> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("mathaxis field"),
+        source: wgpu::ShaderSource::Wgsl(s.source.as_str().into()),
+    });
+    let p = flat(device, layout, &module, FORMAT, None);
+    match pollster::block_on(scope.pop()) {
+        None => Some(p),
+        Some(e) => {
+            debug_assert!(false, "{e}");
+            None
+        }
+    }
+}
+
+/// Un triángulo que cubre todo el destino.
+fn flat(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    module: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mathaxis field"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn uniform_entry(size: usize) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: NonZeroU64::new(size as u64),
+        },
+        count: None,
+    }
+}
+
+impl Fields {
+    /// `target` es el formato en el que dibuja egui.
+    pub fn new(
+        device: &wgpu::Device,
+        target: wgpu::TextureFormat,
+        broken: Broken,
+        sync: bool,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Fields {
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(notify);
+        let group = |entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("mathaxis field"),
+                entries,
+            })
+        };
+        let own = group(&[uniform_entry(size_of::<Block>())]);
+        let blit_layout = group(&[
+            uniform_entry(size_of::<Blit>()),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ]);
+        let pipe = |g: &wgpu::BindGroupLayout| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("mathaxis field"),
+                bind_group_layouts: &[Some(g)],
+                immediate_size: 0,
+            })
+        };
+        let layout = pipe(&own);
+        let block = buffer(device, size_of::<Block>());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mathaxis field"),
+            layout: &own,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: block.as_entire_binding(),
+            }],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mathaxis blit"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
+        });
+        let blit = flat(
+            device,
+            &pipe(&blit_layout),
+            &module,
+            target,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mathaxis field"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let (jobs, rx) = channel::<Arc<FieldShader>>();
+        let (tx, done) = channel();
+        if !sync {
+            let (dev, lay, call) = (device.clone(), layout.clone(), notify.clone());
+            let worker = std::thread::Builder::new()
+                .name("fields".into())
+                .stack_size(32 << 20)
+                .spawn(move || {
+                    while let Ok(s) = rx.recv() {
+                        let run = std::panic::AssertUnwindSafe(|| build(&dev, &lay, &s));
+                        let p = std::panic::catch_unwind(run).ok().flatten();
+                        if tx.send((s.key, p)).is_err() {
+                            break;
+                        }
+                        call();
+                    }
+                });
+            drop(worker);
+        }
+        Fields {
+            device: device.clone(),
+            layout,
+            block,
+            bind,
+            blit,
+            blit_layout,
+            sampler,
+            linear: target.is_srgb(),
+            pipes: HashMap::new(),
+            jobs,
+            done: Mutex::new(done),
+            broken,
+            images: HashMap::new(),
+            frame: 0,
+            left: BUDGET,
+            more: false,
+            sync,
+            notify,
+        }
+    }
+
+    /// Falta compilar algo o completar alguna imagen.
+    pub fn pending(&self) -> bool {
+        self.more || self.pipes.values().any(|p| matches!(p, Slot::Pending))
+    }
+
+    fn receive(&mut self, (key, p): Built) {
+        let slot = match p {
+            Some(p) => Slot::Ready(Arc::new(p), self.frame),
+            None => {
+                if let Ok(mut b) = self.broken.lock() {
+                    b.insert(key);
+                }
+                Slot::Failed
+            }
+        };
+        self.pipes.insert(key, slot);
+    }
+
+    fn pipeline(&mut self, s: &Arc<FieldShader>) -> Option<Arc<wgpu::RenderPipeline>> {
+        let ready: Vec<Built> = self
+            .done
+            .lock()
+            .map_or(Vec::new(), |d| d.try_iter().collect());
+        for r in ready {
+            self.receive(r);
+        }
+        if !self.pipes.contains_key(&s.key) {
+            if self.sync {
+                let p = build(&self.device, &self.layout, s);
+                self.receive((s.key, p));
+            } else {
+                let sent = self.jobs.send(s.clone()).is_ok();
+                let slot = if sent { Slot::Pending } else { Slot::Failed };
+                self.pipes.insert(s.key, slot);
+            }
+        }
+        if self.pipes.len() > 24 {
+            let old = self.frame.saturating_sub(600);
+            self.pipes
+                .retain(|_, p| !matches!(p, Slot::Ready(_, t) if *t < old));
+        }
+        match self.pipes.get_mut(&s.key) {
+            Some(Slot::Ready(p, t)) => {
+                *t = self.frame;
+                Some(p.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn layer(&self, size: [u32; 2]) -> Layer {
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("mathaxis field"),
+            size: extent(size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let blit = buffer(&self.device, size_of::<Blit>());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mathaxis blit"),
+            layout: &self.blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: blit.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &texture.create_view(&Default::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        Layer {
+            texture,
+            size,
+            bind,
+            blit,
+            rows: 0,
+        }
+    }
+
+    /// Prepara la imagen para el fotograma `frame`.
+    pub fn prepare(&mut self, queue: &wgpu::Queue, f: &Field, frame: u64) {
+        if frame != self.frame {
+            self.frame = frame;
+            self.left = BUDGET;
+            self.more = false;
+            self.images.retain(|_, i| i.frame + 2 >= frame);
+        }
+        if f.size.contains(&0) {
+            return;
+        }
+        let key = f.key();
+        match &f.source {
+            Source::Raster(r) => {
+                let mut layers = match self.images.remove(&f.id) {
+                    Some(i) if i.key == key => i.layers,
+                    _ => [None, None],
+                };
+                if layers[1].is_none() {
+                    let mut l = self.layer(r.size);
+                    queue.write_texture(
+                        l.texture.as_image_copy(),
+                        &r.rgba,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(4 * r.size[0]),
+                            rows_per_image: None,
+                        },
+                        extent(r.size),
+                    );
+                    l.rows = r.size[1];
+                    layers = [None, Some(l)];
+                }
+                if let Some(l) = &layers[1] {
+                    // Sitio de la vista dentro de la imagen, que suele ser mayor.
+                    let (mut from, mut size) = ([0.0; 2], [0.0; 2]);
+                    for k in 0..2 {
+                        let w = r.range[k][1] - r.range[k][0];
+                        let h = f.unit[k] * f64::from(f.size[k]);
+                        size[k] = (h / w) as f32;
+                        let a = if k == 0 {
+                            f.center[0] - h / 2.0 - r.range[0][0]
+                        } else {
+                            r.range[1][1] - f.center[1] - h / 2.0
+                        };
+                        from[k] = (a / w) as f32;
+                    }
+                    self.place(queue, l, from, size);
+                }
+                let image = Image { key, layers, frame };
+                self.images.insert(f.id.clone(), image);
+            }
+            Source::Shader {
+                shader,
+                params,
+                look,
+            } => {
+                let Some(pipe) = self.pipeline(shader) else {
+                    // Mientras se compila se sigue viendo la imagen anterior.
+                    if let Some(i) = self.images.get_mut(&f.id) {
+                        i.frame = frame;
+                    }
+                    return;
+                };
+                let old = self.images.remove(&f.id);
+                let same = old.as_ref().is_some_and(|i| i.key == key);
+                let mut layers = old.map_or([None, None], |i| i.layers);
+                let cost = |s: [u32; 2]| f64::from(s[0]) * f64::from(s[1]) * shader.ops;
+                let whole = cost(f.size);
+                let small = f.size.map(|x| x.div_ceil(COARSE));
+                let coarse = whole > BUDGET;
+                if !same {
+                    for (l, size) in layers.iter_mut().zip([small, f.size]) {
+                        match l {
+                            Some(l) if l.size == size => l.rows = 0,
+                            l => *l = None,
+                        }
+                    }
+                    if !coarse {
+                        layers[0] = None;
+                    }
+                }
+                let todo: &[(usize, [u32; 2])] = if coarse && !self.sync {
+                    &[(0, small), (1, f.size)]
+                } else {
+                    &[(1, f.size)]
+                };
+                // Con margen de sobra se suavizan los bordes.
+                let n = if whole * 4.0 < BUDGET { 2.0 } else { 1.0 };
+                for (k, size) in todo {
+                    let mut l = layers[*k].take().unwrap_or_else(|| self.layer(*size));
+                    let samples = if *k == 0 { 1.0 } else { n };
+                    let row = f64::from(size[0]) * shader.ops * f64::from(samples * samples);
+                    while l.rows < size[1] {
+                        // Al menos una franja por fotograma, para acabar siempre.
+                        let can = (self.left / row).max(f64::from(size[1]) / 256.0);
+                        let rows = (can as u32).clamp(1, size[1] - l.rows);
+                        self.strip(queue, &pipe, &l, f, params, *look, samples, rows);
+                        l.rows += rows;
+                        self.left -= row * f64::from(rows);
+                        if self.sync {
+                            self.left = BUDGET;
+                        } else if self.left <= 0.0 {
+                            break;
+                        }
+                    }
+                    self.more |= l.rows < size[1];
+                    self.place(queue, &l, [0.0; 2], [1.0; 2]);
+                    layers[*k] = Some(l);
+                    if self.left <= 0.0 {
+                        break;
+                    }
+                }
+                if layers[1].as_ref().is_some_and(|l| l.rows == l.size[1]) {
+                    layers[0] = None;
+                } else {
+                    self.more = true;
+                }
+                let image = Image { key, layers, frame };
+                self.images.insert(f.id.clone(), image);
+            }
+        }
+        if self.more {
+            (self.notify)();
+        }
+    }
+
+    /// Dibuja una franja de filas. Va en un envío propio: así ninguna orden
+    /// ocupa la GPU demasiado tiempo seguido.
+    #[allow(clippy::too_many_arguments)]
+    fn strip(
+        &self,
+        queue: &wgpu::Queue,
+        pipe: &wgpu::RenderPipeline,
+        l: &Layer,
+        f: &Field,
+        params: &[f32],
+        look: [f32; 4],
+        samples: f32,
+        rows: u32,
+    ) {
+        let k = f64::from(f.size[0]) / f64::from(l.size[0]);
+        let j = f64::from(f.size[1]) / f64::from(l.size[1]);
+        let mut b = Block {
+            view: [
+                f.center[0] as f32,
+                f.center[1] as f32,
+                (f.unit[0] * k) as f32,
+                (f.unit[1] * j) as f32,
+            ],
+            size: [l.size[0] as f32, l.size[1] as f32, samples, f.opacity],
+            look,
+            params: [[0.0; 4]; 16],
+        };
+        for (i, x) in params.iter().take(64).enumerate() {
+            b.params[i / 4][i % 4] = *x;
+        }
+        queue.write_buffer(&self.block, 0, bytemuck::bytes_of(&b));
+        let mut e = self.device.create_command_encoder(&Default::default());
+        {
+            let first = l.rows == 0;
+            let mut pass = e.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mathaxis field"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &l.texture.create_view(&Default::default()),
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if first {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_scissor_rect(0, l.rows, l.size[0], rows);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([e.finish()]);
+    }
+
+    fn place(&self, queue: &wgpu::Queue, l: &Layer, from: [f32; 2], size: [f32; 2]) {
+        let b = Blit {
+            from,
+            size,
+            done: l.rows as f32 / l.size[1] as f32,
+            linear: f32::from(u8::from(self.linear)),
+            pad: [0.0; 2],
+        };
+        queue.write_buffer(&l.blit, 0, bytemuck::bytes_of(&b));
+    }
+
+    /// Pega la imagen en el recuadro actual.
+    pub fn paint(&self, pass: &mut wgpu::RenderPass<'static>, id: &str) {
+        let Some(i) = self.images.get(id) else { return };
+        pass.set_pipeline(&self.blit);
+        for l in i.layers.iter().flatten().filter(|l| l.rows > 0) {
+            pass.set_bind_group(0, &l.bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+fn extent(size: [u32; 2]) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: size[0],
+        height: size[1],
+        depth_or_array_layers: 1,
+    }
+}
+
+fn buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("mathaxis field"),
+        size: size as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Color de `oklch` en luz lineal, igual que en el sombreador.
+pub fn oklch(l: f64, c: f64, h: f64) -> [f64; 3] {
+    let (a, b) = (c * h.cos(), c * h.sin());
+    let q = [
+        l + 0.396_337_777_4 * a + 0.215_803_757_3 * b,
+        l - 0.105_561_345_8 * a - 0.063_854_172_8 * b,
+        l - 0.089_484_177_5 * a - 1.291_485_548 * b,
+    ]
+    .map(|x| x * x * x);
+    [
+        4.076_741_662_1 * q[0] - 3.307_711_591_3 * q[1] + 0.230_969_929_2 * q[2],
+        -1.268_438_004_6 * q[0] + 2.609_757_401_1 * q[1] - 0.341_319_396_5 * q[2],
+        -0.004_196_086_3 * q[0] - 0.703_418_614_7 * q[1] + 1.707_614_701 * q[2],
+    ]
+    .map(|x| x.clamp(0.0, 1.0))
+}
+
+/// Color de un número complejo: el tono es su argumento y la luz, su módulo.
+/// `None` si no está definido.
+pub fn domain_color(w: [f64; 2], grid: bool) -> Option<[f64; 3]> {
+    if !w.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let s = w[0].abs().max(w[1].abs());
+    if s == 0.0 {
+        return Some(oklch(0.32, 0.0, 0.0));
+    }
+    let m = s.ln() + 0.5 * ((w[0] / s).powi(2) + (w[1] / s).powi(2)).ln();
+    let h = w[1].atan2(w[0]);
+    let t = (0.5 * m).atan() * std::f64::consts::FRAC_2_PI;
+    let mut l = 0.64 + 0.32 * t;
+    if grid {
+        let p = m / std::f64::consts::LN_2;
+        let q = h * 6.0 / std::f64::consts::PI;
+        l *= 0.86 + 0.09 * (p - p.floor()) + 0.09 * (q - q.floor());
+    }
+    Some(oklch(l, 0.13 * (1.0 - t.powi(4)), h + 0.95))
+}
+
+/// Codificación sRGB de una luz lineal.
+pub fn encode(c: [f64; 3]) -> [u8; 3] {
+    c.map(|x| {
+        let y = if x <= 0.003_130_8 {
+            12.92 * x
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        };
+        (y * 255.0).round().clamp(0.0, 255.0) as u8
+    })
+}

@@ -21,6 +21,7 @@ use std::{collections::HashMap, f64::consts::TAU, sync::Arc};
 pub mod data;
 mod figures;
 mod study;
+pub use data::{members, SOLIDS};
 pub use figures::anchors;
 
 pub type P3 = [f64; 3];
@@ -553,6 +554,8 @@ fn shape(kind: &Kind, style: &Style, v: &Values, w: &Window, ctl: &Control) -> R
             let base = lo + if w.open { -0.15 } else { 1e-3 } * (hi - lo);
             contour_pieces(&s.value, &l, v, w, &|_| base, false)?
         }
+        // Su imagen se calcula píxel a píxel.
+        Kind::Complex(_) => Vec::new(),
         Kind::Calc(c) => calc_pieces(c, style, v, w, ctl)?,
         Kind::Geo(g) => figures::draw(g, v, w)?,
         Kind::Table(t) => data::table(t, style, v, w)?,
@@ -582,6 +585,12 @@ fn calc_pieces(c: &Calc, style: &Style, v: &Values, w: &Window, ctl: &Control) -
             let solid = w.solid;
             let up = move |c: f64| if solid { c } else { 0.0 };
             return contour_pieces(f, &l, v, w, &up, style.label);
+        }
+        Calc::Complex { re, im } => {
+            let p = vec3(&[re.clone(), im.clone()], v)?;
+            if p.iter().all(|x| x.is_finite()) {
+                out.push(Piece::new(Prim::Point(p)));
+            }
         }
         Calc::Integral { f, over } if over.len() == 1 => {
             let r = &over[0];

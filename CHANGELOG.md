@@ -57,6 +57,20 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - MCP: `solve`, `integrate_symbolic`, `limit`, `series` y `batch`, que ejecuta
   varias herramientas en un solo paso de deshacer; `steps` en las de cálculo, y más
   operaciones en `differentiate` y `linear_algebra`.
+- **Listas**: rangos `[1...10]`, comprensiones `[n^2 for n = 1...6]`, elementos
+  `L[3]` y operaciones elemento a elemento. Una lista dentro de una fórmula dibuja una
+  **familia** completa: `y = sin(k x) for k = 1...4`.
+- **Números complejos** en las filas `complex:`, con el resultado exacto, y
+  **coloreado de dominio** en la GPU: `complex: w = (z^2-1)/(z^2+1)`.
+- **Sucesiones recursivas**, `a_{n+1} = 0.5 a_n + 1`, con su serie, su telaraña y su
+  diagrama de bifurcación.
+- **Grados o radianes** en cada proyecto, siempre a la vista en el visor.
+- **Reloj `t`**: las fórmulas que lo usan avanzan solas, con reproducir, pausar,
+  rebobinar y velocidad.
+- Muestras aleatorias `random(n)` y `randn(n)`, reproducibles con semilla.
+- **LaTeX**: se pega en el editor o en la lista y se copian filas y resultados.
+- MCP: `set_clock`, `set_angle_unit`, `resample` y `to_latex`; `add_expression` y
+  `update_expression` admiten LaTeX.
 - MCP: `construct` y `move_point`; `trail` en el estilo.
 - Integrador implícito **Radau IIA** de orden 5, adaptativo y con jacobiana
   simbólica, para sistemas rígidos. El modo **Automático** pasa a él cuando hace
@@ -73,8 +87,10 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 ### Cambiado
 
 - Los arcos de valores notables son exactos: `acos(√2/2)` es `π/4`.
-- Las palabras de geometría, cálculo y datos nuevas, como `area`, `line`, `sum` o
-  `mean`, quedan reservadas. Los proyectos anteriores que las usaban como nombres se convierten al abrirlos.
+- Un parámetro `t` nuevo es un reloj que no se detiene. Los proyectos anteriores
+  conservan su animación.
+- Las palabras nuevas del lenguaje, como `area`, `line`, `sum`, `mean`, `for` o
+  `random`, quedan reservadas. Los proyectos anteriores que las usaban como nombres se convierten al abrirlos.
 - El método de integración predeterminado es el automático. En los sistemas que no
   son rígidos da los mismos resultados que Dormand-Prince.
 - Los proyectos usan `schema_version: 2`. Los de la versión 1 se convierten al

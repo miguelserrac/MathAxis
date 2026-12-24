@@ -296,6 +296,75 @@ impl Builder<'_> {
     }
 }
 
+impl crate::complex::Alg for Builder<'_> {
+    type V = u32;
+
+    fn num(&mut self, n: Num) -> Result<u32, Msg> {
+        self.emit(Op::Const(n.to_f64()))
+    }
+    fn real(&mut self, e: &Expr) -> Result<u32, Msg> {
+        // Puede ser un valor temporal: su dirección no sirve para recordarlo.
+        self.build(e)
+    }
+    fn add(&mut self, a: &u32, b: &u32) -> Result<u32, Msg> {
+        match (self.known(a), self.known(b)) {
+            (Some(0.0), _) => Ok(*b),
+            (_, Some(0.0)) => Ok(*a),
+            _ => self.emit(Op::Add(*a, *b)),
+        }
+    }
+    fn sub(&mut self, a: &u32, b: &u32) -> Result<u32, Msg> {
+        match (self.known(a), self.known(b)) {
+            (_, Some(0.0)) => Ok(*a),
+            (Some(0.0), _) => self.emit(Op::Neg(*b)),
+            _ => self.emit(Op::Sub(*a, *b)),
+        }
+    }
+    fn mul(&mut self, a: &u32, b: &u32) -> Result<u32, Msg> {
+        match (self.known(a), self.known(b)) {
+            (Some(1.0), _) => Ok(*b),
+            (_, Some(1.0)) => Ok(*a),
+            (Some(-1.0), _) => self.emit(Op::Neg(*b)),
+            _ => self.emit(Op::Mul(*a, *b)),
+        }
+    }
+    fn div(&mut self, a: &u32, b: &u32) -> Result<u32, Msg> {
+        self.emit(Op::Div(*a, *b))
+    }
+    fn pow(&mut self, a: &u32, b: &u32) -> Result<u32, Msg> {
+        match self.known(b) {
+            Some(x) if x.fract() == 0.0 && x.abs() < 1024.0 => self.power(*a, Num::int(x as i64)),
+            _ => self.emit(Op::Pow(*a, *b)),
+        }
+    }
+    fn f1(&mut self, f: Func, a: &u32) -> Result<u32, Msg> {
+        self.emit(Op::F1(f, *a))
+    }
+    fn f2(&mut self, f: Func, a: &u32, b: &u32) -> Result<u32, Msg> {
+        self.emit(Op::F2(f, *a, *b))
+    }
+    fn select(&mut self, c: &[crate::complex::Test<u32>], a: &u32, b: &u32) -> Result<u32, Msg> {
+        let mut all: Option<u32> = None;
+        for (l, o, r) in c {
+            let t = self.emit(Op::Cmp(*o, *l, *r))?;
+            all = Some(match all {
+                Some(p) => self.emit(Op::And(p, t))?,
+                None => t,
+            });
+        }
+        match all {
+            Some(c) => self.emit(Op::Select(c, *a, *b)),
+            None => Ok(*a),
+        }
+    }
+    fn known(&self, v: &u32) -> Option<f64> {
+        match self.p.ops[*v as usize] {
+            Op::Const(x) => Some(x),
+            _ => None,
+        }
+    }
+}
+
 /// Cociente de enteros escrito como producto: `1/3`.
 fn quotient(v: &[Expr]) -> Option<Num> {
     let mut acc = Num::ONE;
@@ -327,6 +396,32 @@ impl Program {
         for e in exprs {
             let i = b.expr(e)?;
             b.p.outs.push(i);
+        }
+        let mut p = b.p;
+        p.sweep();
+        Ok(p)
+    }
+
+    /// Parte real e imaginaria de una expresión compleja, en `x` e `y`.
+    pub fn complex(e: &Expr) -> Result<Program, Msg> {
+        Program::complexes(&[e])
+    }
+
+    /// Lo mismo con varias expresiones, que dan dos salidas cada una.
+    pub fn complexes(list: &[&Expr]) -> Result<Program, Msg> {
+        let coords = ["x", "y"];
+        let mut b = Builder {
+            p: Program {
+                coords: coords.iter().map(|c| crate::expr::sym(c)).collect(),
+                ..Default::default()
+            },
+            seen: HashMap::new(),
+            nodes: HashMap::new(),
+            coords: &coords,
+        };
+        for e in list {
+            let (re, im) = crate::complex::split_with(&mut b, e)?;
+            b.p.outs.extend([re, im]);
         }
         let mut p = b.p;
         p.sweep();

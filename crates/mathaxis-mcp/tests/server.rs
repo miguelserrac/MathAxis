@@ -43,6 +43,14 @@ impl Host for Plain {
     fn table(&self, _: &Document, _: &TableRequest, _: &Control) -> Result<Table, String> {
         Ok(Table::new("a", &["x"]))
     }
+    fn latex(
+        &self,
+        _: &mathaxis_core::Model,
+        input: &str,
+        _: Option<&mathaxis_numeric::answer::Answer>,
+    ) -> (String, Vec<String>) {
+        (input.to_owned(), Vec::new())
+    }
 }
 
 struct Rig {
@@ -135,7 +143,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 40);
+    assert_eq!(tools.len(), 44);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -604,7 +612,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 40);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 44);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -660,7 +668,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 40);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 44);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();
@@ -947,4 +955,103 @@ fn data_tables_and_fits() {
     let before = r.hub.session.lock().doc().expressions.len();
     r.ok("undo", json!({}));
     assert!(r.hub.session.lock().doc().expressions.len() < before);
+}
+
+#[test]
+fn lists_complex_numbers_and_project_units() {
+    let r = start(McpConfig::default());
+    let add = |t: &str| r.ok("add_expression", json!({ "inputs": [t] }))["added"][0].clone();
+    let v = add("y = k x for k = 1...3");
+    assert!(v["error"].is_null(), "{v}");
+    let v = add("complex: w = (z^2 - 1)/(z^2 + 1)");
+    assert_eq!(v["kind"], "complex_function", "{v}");
+    let v = add("complex: (1 + i)^2");
+    let lines = v["result"]["lines"].as_array().unwrap().clone();
+    assert_eq!(lines[0]["expression"], "2i", "{v}");
+    assert!(lines.iter().any(|l| l["label"] == "Modulus"), "{v}");
+    let v = add("a_{n+1} = 0.5 a_n + 1");
+    assert_eq!(v["kind"], "discrete_map", "{v}");
+    let v = add("F_{n+1} = F_n + F_{n-1}");
+    assert_eq!(v["kind"], "sequence", "{v}");
+
+    // Grados y radianes.
+    let sin = || r.ok("evaluate", json!({ "expression": "sin(30)" }));
+    let before = sin();
+    r.ok("set_angle_unit", json!({ "unit": "degrees" }));
+    let after = sin();
+    assert_ne!(before, after);
+    assert_eq!(after["lines"][0]["expression"], "1/2", "{after}");
+    assert_eq!(r.ok("get_scene", json!({}))["angle_unit"], "degrees");
+    r.ok("undo", json!({}));
+    assert_eq!(sin(), before);
+
+    // El reloj avanza sin fin.
+    let v = r.ok(
+        "set_clock",
+        json!({ "playing": true, "speed": 2.0, "time": 5.0 }),
+    );
+    assert_eq!(v["playing"], true, "{v}");
+    for _ in 0..20 {
+        r.hub.animate(0.5);
+    }
+    let t = r.hub.session.lock().doc().value("t").unwrap();
+    assert!((t - 25.0).abs() < 1e-9, "{t}");
+    let v = r.ok("set_clock", json!({ "playing": false }));
+    assert_eq!(v["clock"]["value"], 25.0, "{v}");
+    r.bad("set_clock", json!({}));
+    r.bad("set_clock", json!({ "speed": -1.0 }));
+
+    // Otra muestra.
+    let v = r.ok("resample", json!({}));
+    assert!(v["note"].is_string(), "{v}");
+    let v = add("randn(5)");
+    let id = v["id"].clone();
+    let read = || {
+        let s = r.ok("get_scene", json!({}));
+        let l = s["expressions"].as_array().unwrap().clone();
+        l.iter().find(|e| e["id"] == id).unwrap()["result"].clone()
+    };
+    let one = read();
+    r.ok("resample", json!({ "seed": 99 }));
+    let two = read();
+    assert_ne!(one, two);
+    r.ok("resample", json!({ "seed": 1 }));
+    r.ok("resample", json!({ "seed": 99 }));
+    assert_eq!(read(), two);
+
+    // Las filas se pueden escribir en LaTeX.
+    let v = add("\\int_0^1 x^2\\,dx");
+    assert_eq!(v["input"], "integral(x^2, x, 0, 1)", "{v}");
+    r.ok(
+        "update_expression",
+        json!({ "id": v["id"], "input": "\\frac{1}{2}" }),
+    );
+    let v = r.ok("to_latex", json!({ "ids": [v["id"]] }));
+    assert_eq!(v["rows"].as_array().unwrap().len(), 1, "{v}");
+}
+
+#[test]
+fn sequences_as_systems() {
+    let r = start(McpConfig::default());
+    let fib = json!(["F_0 = 0", "F_1 = 1", "F_{n+1} = F_n + F_{n-1}"]);
+    let v = r.ok(
+        "simulate_ode",
+        json!({ "equations": fib, "duration": 10, "show": false }),
+    );
+    assert!(v.to_string().contains("55"), "{v}");
+    let e = r.bad(
+        "bifurcation",
+        json!({ "equations": fib, "parameter": "F_0", "from": 0, "to": 1 }),
+    );
+    assert!(e.contains("previous"), "{e}");
+    r.bad("phase_portrait", json!({ "equations": fib }));
+    let v = r.ok(
+        "bifurcation",
+        json!({ "equations": ["a_0 = 0.4", "a_{n+1} = r a_n (1 - a_n)"],
+                "parameter": "r", "from": 2.8, "to": 3.8, "show": false }),
+    );
+    assert!(
+        v["points"].as_u64().is_some_and(|n| n > 100) || v["points"].is_array(),
+        "{v}"
+    );
 }

@@ -345,7 +345,9 @@ impl Engine {
                     let k = if open { 0.6 } else { 1.0 };
                     let r = frame.map(|r| r.map(|x| k * x));
                     let r = if open { r } else { frame };
-                    heights = join(heights, height_range(&s, &r, &own, &v));
+                    for v in pieces::members(&kind, &v) {
+                        heights = join(heights, height_range(&s, &r, &own, &v));
+                    }
                 }
                 _ => keep = [true; 3],
             }

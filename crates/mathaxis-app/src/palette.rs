@@ -83,6 +83,9 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::Plane,
             Cmd::Field,
             Cmd::Matrix,
+            Cmd::Family,
+            Cmd::Sequence,
+            Cmd::Complex,
             Cmd::Ode,
             Cmd::Map,
         ],
@@ -217,6 +220,7 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::Table,
             Cmd::ImportData,
             Cmd::PasteData,
+            Cmd::Resample,
             Cmd::Join,
             Cmd::Residuals,
         ]
@@ -253,6 +257,8 @@ fn commands() -> Vec<(S, Cmd)> {
         vec![
             Cmd::Play,
             Cmd::Restart,
+            Cmd::Clock,
+            Cmd::Rewind,
             Cmd::SimView(SimView::Trajectory),
             Cmd::SimView(SimView::Phase),
             Cmd::SimView(SimView::Series),
@@ -268,7 +274,13 @@ fn commands() -> Vec<(S, Cmd)> {
     add(S::Export, exports());
     add(
         S::Preferences,
-        vec![Cmd::Settings, Cmd::Theme, Cmd::Language, Cmd::Mcp],
+        vec![
+            Cmd::Angles,
+            Cmd::Settings,
+            Cmd::Theme,
+            Cmd::Language,
+            Cmd::Mcp,
+        ],
     );
     add(S::HelpMenu, vec![Cmd::Syntax, Cmd::Shortcuts, Cmd::About]);
     v

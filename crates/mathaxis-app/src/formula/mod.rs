@@ -1,6 +1,7 @@
 //! Editor de fórmulas: árbol de edición, teclas, maquetación y control de egui.
 
 pub mod edit;
+pub mod latex;
 pub mod layout;
 pub mod metrics;
 pub mod tree;

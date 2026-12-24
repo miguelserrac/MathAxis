@@ -214,6 +214,11 @@ impl App {
         let Some(c) = cursor else { return };
         let world = m.to_world(c);
         self.viewer.readout = stage::pair(world[0], world[1]);
+        if let Some(i) = self.engine.complex_row(&doc, self.index()) {
+            if let Some(w) = self.engine.complex_at(i, world) {
+                self.viewer.readout = stage::complex_text(world, w);
+            }
+        }
         let spot = if let Some((_, k)) = near {
             let at = [k.at[0], k.at[1]];
             Some((at, self.t(k.kind.name()).to_owned(), t.text))
@@ -710,6 +715,7 @@ impl App {
             self.side_bar(ui, r, full);
         }
         let bar = self.transport(ui, full, t);
+        let bar = self.clock_bar(ui, full, bar).or(bar);
         if !self.viewer.readout.is_empty() {
             let g = ui.painter().layout_no_wrap(
                 self.viewer.readout.clone(),
@@ -774,6 +780,86 @@ impl App {
         if widgets::segmented(&mut c, &mut m, &items) {
             self.exec(Cmd::Mode(m));
         }
+        // La unidad de los ángulos cambia lo que significa `sin(30)`: siempre a
+        // la vista.
+        let radians = self.doc.angles.is_radians();
+        let r = Rect::from_min_size(r.min - vec2(50.0, 0.0), vec2(46.0, 26.0));
+        let mut c = ui.new_child(egui::UiBuilder::new().id_salt("angles").max_rect(r));
+        let (text, hint) = if radians {
+            ("RAD", S::AnglesRadians)
+        } else {
+            ("DEG", S::AnglesDegrees)
+        };
+        if Btn::new(text)
+            .active(!radians)
+            .height(26.0)
+            .full()
+            .hint(self.t(hint))
+            .show(&mut c)
+            .clicked()
+        {
+            self.exec(Cmd::Angles);
+        }
+    }
+
+    /// Tiempo global `t`: reproducir, volver al principio y velocidad.
+    fn clock_bar(&mut self, ui: &mut Ui, full: Rect, under: Option<Rect>) -> Option<Rect> {
+        let p = self.clock()?.clone();
+        let t = Tokens::of(ui);
+        let y = under.map_or(full.bottom() - 30.0, |r| r.top() - 24.0);
+        let area = Rect::from_center_size(pos2(full.center().x, y), vec2(212.0, 34.0));
+        ui.painter().rect(
+            area,
+            CornerRadius::same(7),
+            t.panel,
+            Stroke::new(1.0, t.border),
+            StrokeKind::Inside,
+        );
+        let mut c = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("clock")
+                .max_rect(area.shrink2(vec2(6.0, 0.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        c.spacing_mut().item_spacing.x = 4.0;
+        let on = self.hub.animated.lock().contains_key("t");
+        let icon = if on { Icon::Pause } else { Icon::Play };
+        for (icon, active, hint, cmd) in [
+            (Icon::Restart, false, S::RewindClock, Cmd::Rewind),
+            (icon, on, S::ClockTime, Cmd::Clock),
+        ] {
+            let b = Btn::icon(icon).active(active).height(24.0);
+            if b.hint(self.t(hint)).show(&mut c).clicked() {
+                self.exec(cmd);
+            }
+        }
+        let (rect, _) = c.allocate_exact_size(vec2(76.0, 24.0), Sense::hover());
+        c.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("t = {:.2}", p.value),
+            theme::mono(11.5),
+            t.text,
+        );
+        let mut speed = p.speed;
+        let r = c.add_sized(
+            vec2(56.0, 20.0),
+            egui::DragValue::new(&mut speed)
+                .range(0.01..=100.0)
+                .speed(0.02)
+                .max_decimals(2)
+                .suffix("×"),
+        );
+        if r.on_hover_text(self.t(S::Speed)).changed() {
+            self.set_param(
+                "t",
+                mathaxis_core::document::ParamPatch {
+                    speed: Some(speed),
+                    ..Default::default()
+                },
+            );
+        }
+        Some(under.map_or(area, |r| r.union(area)))
     }
 
     /// Orientaciones, proyección y encuadre de la vista 3D.
@@ -887,7 +973,8 @@ impl App {
         };
         let time = now.map_or(still, |p| p.time);
         let label = if src.is_map() {
-            format!("n = {} / {}", time as i64, to as i64)
+            let n = src.first();
+            format!("n = {} / {}", n + time as i64, n + to as i64)
         } else {
             format!("t = {time:.2} / {}", mathaxis_core::num::fmt_sig(to, 4))
         };

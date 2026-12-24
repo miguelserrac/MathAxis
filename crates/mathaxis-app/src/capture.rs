@@ -12,7 +12,7 @@ use mathaxis_core::Document;
 use mathaxis_render::{
     capture::{read, Image},
     gpu::FORMAT,
-    Quality, Renderer,
+    Fields, Quality, Renderer,
 };
 use std::sync::Arc;
 
@@ -66,6 +66,8 @@ pub fn shoot_with(
     let mut painter = Painter::new(device, FORMAT, RendererOptions::default());
     let mut scene = Renderer::new(device, queue, || {});
     let mut engine = Engine::new(Arc::new(|| {}), true);
+    let fields = Fields::new(device, FORMAT, engine.broken.clone(), true, || {});
+    painter.callback_resources.insert(fields);
     engine.play.clone_from(play);
     engine.trails.clone_from(trails);
     let rect = Rect::from_min_size(

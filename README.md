@@ -76,9 +76,17 @@ omitirse: `2x`, `x y`, `(x+1)(x-1)`. Los nombres griegos se convierten solos:
 | Matriz | `A = [[2,1],[1,3]]` |
 | Ecuaciones diferenciales | `x' = y`, `y' = -x`, `x(0) = 1` |
 | Segundo orden | `θ'' = -(g/L) sin(θ) - k θ'` |
+| Lista | `[1...10]`, `[n^2 for n = 1...6]`, `L[3]`, `randn(50)` |
+| Familia | `y = sin(k x) for k = 1...4`, `x^2 + y^2 = [1, 4, 9]` |
+| Número complejo | `complex: (1 + 2i)/(3 - i)` |
+| Función compleja | `complex: w = (z^2-1)/(z^2+1)` |
+| Sucesión | `a_{n+1} = 0.5 a_n + 1`, `a_0 = 1` |
 | Mapa discreto | `map: x -> r x (1 - x)` |
 | Ajuste a unos datos | `y_1 ~ m x_1 + b`, `y_1 ~ a e^(-b x_1) + c` |
 | Columnas de una tabla | `(x_1, ln(y_1))`, `mean(y_1)`, `y = x_1 x^2` |
+
+También se puede pegar LaTeX, en el editor o en la lista, y copiar así cualquier fila
+o resultado.
 
 Las coordenadas cilíndricas son `(r, θ, z)` y las esféricas `(ρ, θ, φ)`, con θ
 acimutal y φ medido desde el eje +z.
@@ -112,6 +120,11 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 - Puntos notables pulsables, trazado con el ratón y puntos fijados.
 - Color por altura, curvas de nivel, transparencia y hasta tres planos de corte.
 - Campos con flechas, líneas de corriente y partículas animadas.
+- Familias de curvas y superficies a partir de listas.
+- Coloreado de dominio de funciones complejas: el tono es el argumento y la luz, el
+  módulo.
+- Reloj `t` para animar cualquier fórmula, y ángulos en grados o radianes según el
+  proyecto.
 - Mover un slider no recompila nada: los parámetros viajan a la GPU aparte.
 
 ### Geometría
@@ -186,6 +199,10 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 - La búsqueda de primitivas es por reglas: puede no encontrar una que exista. En ese
   caso lo dice y queda la integral numérica.
+- Una lista tiene como mucho 1000 elementos y dibuja hasta 200 curvas o 24
+  superficies a la vez.
+- La variable compleja y la unidad `i` solo existen en las filas `complex:`, donde los
+  ángulos van siempre en radianes.
 - Las tablas admiten 32 columnas y 500 000 celdas. En un ajuste no lineal el mínimo
   encontrado puede ser local: conviene mirar la curva y los residuos.
 - Las soluciones numéricas de una ecuación se buscan en una región, de −10 a 10 en
@@ -253,7 +270,7 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 
 | Grupo | Herramientas |
 | --- | --- |
-| Escena | `get_scene`, `add_expression`, `update_expression`, `remove_expression`, `set_visibility`, `set_parameter`, `animate_parameter` |
+| Escena | `get_scene`, `add_expression`, `update_expression`, `remove_expression`, `set_visibility`, `set_parameter`, `animate_parameter`, `set_clock`, `set_angle_unit`, `resample`, `to_latex` |
 | Geometría | `construct`, `move_point` |
 | Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `integrate_symbolic`, `limit`, `series`, `solve`, `find_features`, `linear_algebra` |
 | Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section` |

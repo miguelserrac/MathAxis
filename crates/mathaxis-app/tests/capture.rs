@@ -61,3 +61,44 @@ fn transparent_and_oversized_shots() {
     shot.size = [100_000, 10];
     assert!(shoot(&device, &queue, &doc, &Default::default(), &shot).is_err());
 }
+
+/// Con la vista lejos del origen y mucho zoom, la precisión simple no distingue
+/// los píxeles: se calcula con doble precisión y el dibujo debe ser el mismo.
+#[test]
+fn domain_colouring_matches_in_both_precisions() {
+    use mathaxis_core::{Command, Session};
+    let (_, device, queue) = mathaxis_render::capture::headless().unwrap();
+    let draw = |text: &str, x: f64| {
+        let mut s = Session::default();
+        s.execute(Command::add(text), "").unwrap();
+        let mut doc = s.doc().as_ref().clone();
+        doc.view.mode = mathaxis_core::document::ViewMode::D2;
+        doc.view.plane.center = [x, 0.0];
+        doc.view.plane.width = 6.0;
+        doc.view.axes = false;
+        doc.view.grid = false;
+        let shot = Shot {
+            size: [300, 200],
+            scale: 1.0,
+            dark: true,
+            transparent: false,
+            fit: false,
+        };
+        shoot(&device, &queue, &doc, &Default::default(), &shot).unwrap()
+    };
+    let near = draw("complex: w = (z^2-1)/(z^2+1) + sin(z)/3", 0.0);
+    let far = draw(
+        "complex: w = ((z-65536)^2-1)/((z-65536)^2+1) + sin(z-65536)/3",
+        65536.0,
+    );
+    assert_eq!((near.width, near.height), (300, 200));
+    let mut hues = std::collections::HashSet::new();
+    let mut wrong = 0;
+    for (a, b) in near.rgba.chunks(4).zip(far.rgba.chunks(4)) {
+        hues.insert([a[0] / 32, a[1] / 32, a[2] / 32]);
+        wrong += usize::from((0..3).any(|k| a[k].abs_diff(b[k]) > 12));
+    }
+    assert!(hues.len() > 40, "{}", hues.len());
+    // Solo cambian los bordes de las bandas, que la GPU suaviza.
+    assert!(wrong < 300 * 200 / 12, "{wrong}");
+}

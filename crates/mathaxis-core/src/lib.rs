@@ -3,6 +3,7 @@
 
 pub mod build;
 pub mod calculus;
+pub mod complex;
 pub mod data;
 pub mod document;
 pub mod drag;
@@ -12,6 +13,7 @@ pub mod gauss;
 pub mod geo;
 pub mod integrate;
 pub mod interval;
+pub mod latex;
 pub mod lexer;
 pub mod limit;
 pub mod matrix;

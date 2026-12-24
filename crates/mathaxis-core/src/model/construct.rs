@@ -306,7 +306,7 @@ impl Resolver<'_> {
         Ok(geo::norm(&geo::sub(&q, c)))
     }
 
-    fn is_measure(&self, e: &Expr) -> bool {
+    pub(super) fn is_measure(&self, e: &Expr) -> bool {
         use OpKind::*;
         match e {
             Expr::Op(o, _) => matches!(o, Distance | Angle | Length | Perimeter | Area | Volume),
@@ -377,6 +377,16 @@ impl Resolver<'_> {
         let e = Expr::Op(o, a.to_vec());
         match self.object(&e)? {
             Geo::Point(v) => Ok(Expr::Tuple(v)),
+            // El seno de un ángulo medido lo espera en la unidad del proyecto.
+            Geo::Measure {
+                what: What::Angle,
+                value,
+                ..
+            } if self.env.degrees => Ok(Expr::Mul(vec![
+                value,
+                Expr::int(180),
+                Expr::Const(Const::Pi).recip(),
+            ])),
             Geo::Measure { value, .. } => Ok(value),
             Geo::Meet(..) => Err(Msg::with(S::NoClosedForm, [e.to_string()])),
             _ => Err(Msg::with(S::FigureInFormula, [e.to_string()])),

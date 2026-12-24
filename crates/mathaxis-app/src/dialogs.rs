@@ -248,6 +248,32 @@ const SYNTAX: &[(S, &[(&str, S)])] = &[
         ],
     ),
     (
+        S::LanguageHelp,
+        &[
+            ("[1...10]", S::HelpRange),
+            ("[0, 0.5...3]", S::HelpRange),
+            ("[n^2 for n = 1...6]", S::HelpComprehension),
+            ("[2, 3, 5, 7][3]", S::HelpIndex),
+            ("y = [1, 2, 3] sin(x)", S::HelpFamily),
+            ("y = sin(k x) for k = 1...4", S::HelpFamily),
+            ("random(50)", S::HelpRandom),
+            ("randn(50, 7)", S::HelpRandn),
+            ("a_{n+1} = 0.5 a_n + 1", S::HelpRecursion),
+            ("F_{n+1} = F_n + F_{n-1}", S::HelpFibonacci),
+            ("y = sin(x - t)", S::HelpClock),
+            ("complex: w = (z^2 - 1)/(z^2 + 1)", S::HelpDomain),
+            ("complex: (1 + 2i)/(3 - i)", S::HelpComplexPoint),
+            (
+                "complex: [e^(2 pi i k/5) for k = 1...5]",
+                S::HelpComplexRoots,
+            ),
+            (
+                "complex: e^(i t) + e^(3 i t)/3, t = 0..2pi",
+                S::HelpComplexCurve,
+            ),
+        ],
+    ),
+    (
         S::TabData,
         &[
             ("mean([2, 4, 4, 5])", S::MeanLabel),

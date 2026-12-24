@@ -76,6 +76,14 @@ impl Window {
         n.text.clone()
     }
 
+    /// Queda alguna imagen del plano por terminar.
+    fn painting(&mut self) -> bool {
+        let gpu = self.app().gpu.renderer.clone();
+        let r = gpu.read();
+        let f = r.callback_resources.get::<mathaxis_render::Fields>();
+        f.is_some_and(|f| f.pending())
+    }
+
     pub fn key(&mut self, m: Modifiers, k: Key) {
         self.0.key_press_modifiers(m, k);
         self.settle();
@@ -108,7 +116,14 @@ impl Window {
         // Fuera del periodo en que se dibuja con menos detalle.
         std::thread::sleep(Duration::from_millis(220));
         self.settle();
-        let i = self.0.render().unwrap();
+        let mut i = self.0.render().unwrap();
+        // Las imágenes del plano se calculan al dibujar.
+        let end = Instant::now() + Duration::from_secs(20);
+        while self.painting() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+            self.0.step();
+            i = self.0.render().unwrap();
+        }
         let f = std::fs::File::create(std::path::Path::new(&dir).join(format!("{name}.png")));
         let mut e = png::Encoder::new(f.unwrap(), i.width(), i.height());
         e.set_color(png::ColorType::Rgba);

@@ -2,10 +2,14 @@
 
 mod construct;
 mod data;
+mod list;
+mod plane;
+mod sequence;
 mod study;
 
-use data::is_list;
 pub use data::{columnar, length, Series, TableModel};
+use list::is_list;
+pub use sequence::Sequence;
 pub use study::{bend, hessian, side, Mode, Patch, Study};
 
 use crate::{
@@ -16,7 +20,7 @@ use crate::{
     lexer::{lex, SynError, Tok},
     matrix::{self, Mat},
     num::Num,
-    parser::{literal, parse_row, scan, ParseCtx, Range, RowAst},
+    parser::{literal, parse_row, scan, ComplexRow, ParseCtx, Range, RowAst},
     simplify::{canonical, simplify, tidy_expr},
     strings::{Msg, S},
     zeros::zero_form,
@@ -138,6 +142,11 @@ pub enum Calc {
         /// Número de niveles repartidos automáticamente si `levels` está vacío.
         count: usize,
     },
+    /// Número complejo, dibujado como un punto.
+    Complex {
+        re: Expr,
+        im: Expr,
+    },
     /// `det`, `inv`, `rank`, `trace`, `eig`, `lu`, `qr`, `svd`.
     Matrix(OpKind, Mat),
     Solve(Mat, Mat),
@@ -182,7 +191,13 @@ pub enum Kind {
         rhs: Expr,
         /// Valor inicial escrito como `x(0) = …`.
         start: Option<Expr>,
+        /// Lugar del valor inicial.
+        first: i64,
     },
+    /// Función de `z`: se dibuja con el color de su argumento.
+    Complex(Box<Expr>),
+    /// Sucesión cuyos términos dependen de varios anteriores o de su lugar.
+    Sequence(Box<Sequence>),
     /// Valor inicial del mapa de la fila indicada.
     Start(usize),
     /// Construcción o medición geométrica.
@@ -243,6 +258,8 @@ pub struct Model {
     pub rows: Vec<RowModel>,
     pub systems: Vec<OdeSystem>,
     pub ctx: ParseCtx,
+    /// Alguna fila tiene muestras que dependen de la semilla del proyecto.
+    pub sampled: bool,
     env: Env,
 }
 
@@ -265,6 +282,14 @@ struct Env {
     data: HashMap<Sym, Series>,
     /// Todas las columnas, en orden.
     columns: Vec<Sym>,
+    /// Nombres definidos en filas `complex:`.
+    complex: HashMap<Sym, ComplexRow>,
+    /// Sucesiones definidas por recurrencia.
+    sequences: HashMap<Sym, sequence::Recurrence>,
+    /// Los ángulos se escriben en grados.
+    degrees: bool,
+    /// Semilla de las muestras aleatorias.
+    seed: u64,
     /// Parámetros cuyo valor sale de un ajuste, con la fila que los da.
     fitted: HashMap<Sym, usize>,
 }
@@ -329,7 +354,11 @@ impl Resolver<'_> {
             return Ok(Some(e.clone()));
         }
         let Some(raw) = self.env.defs.get(name) else {
-            return Ok(None);
+            let e = self.sequence_term(name)?;
+            if let Some(e) = &e {
+                self.done.insert(name.clone(), e.clone());
+            }
+            return Ok(e);
         };
         let e = self.enter(name, |s| s.resolve(raw, &[]))?;
         self.done.insert(name.clone(), e.clone());
@@ -353,6 +382,7 @@ impl Resolver<'_> {
             .iter()
             .map(|a| self.resolve(a, bound))
             .collect::<Res<_>>()?;
+        let args = self.as_lists(args)?;
         if args
             .iter()
             .any(|a| matches!(a, Expr::Tuple(_) | Expr::Matrix(_)))
@@ -406,14 +436,18 @@ impl Resolver<'_> {
             Expr::Op(o, args) => self.inline_op(*o, args, bound)?,
             Expr::Add(v) => {
                 let v = self.list(v, bound)?;
-                combine_sum(v)?
+                combine_sum(self.mixed(v, true)?)?
             }
             Expr::Mul(v) => {
                 let v = self.list(v, bound)?;
-                combine_product(v)?
+                combine_product(self.mixed(v, false)?)?
             }
             Expr::Pow(b, x) => {
-                let (b, x) = (self.resolve(b, bound)?, self.resolve(x, bound)?);
+                let (mut b, x) = (self.resolve(b, bound)?, self.resolve(x, bound)?);
+                let x = self.as_list(x)?;
+                if matches!(&b, Expr::Matrix(m) if m.len() > 1) {
+                    b = self.as_list(b)?;
+                }
                 match b {
                     Expr::Matrix(m) => {
                         let n = canonical(&x)
@@ -430,6 +464,7 @@ impl Resolver<'_> {
             }
             Expr::Fn(f, v) => {
                 let v = self.list(v, bound)?;
+                let v = self.as_lists(v)?;
                 if matches!(f, Func::Min | Func::Max) && v.len() == 1 {
                     if let Some(e) = self.extreme(*f, &v[0])? {
                         return Ok(e);
@@ -447,6 +482,7 @@ impl Resolver<'_> {
             }
             Expr::Tuple(v) => {
                 let v = self.list(v, bound)?;
+                let v = self.as_lists(v)?;
                 v.iter().try_for_each(scalar)?;
                 Expr::Tuple(v)
             }
@@ -460,7 +496,10 @@ impl Resolver<'_> {
                 Expr::Matrix(out)
             }
             Expr::Piecewise(..) => {
-                let e = e.try_map(&mut |c| self.resolve(c, bound))?;
+                let e = e.try_map(&mut |c| {
+                    let c = self.resolve(c, bound)?;
+                    self.as_list(c)
+                })?;
                 // Una restricción sobre un vector se reparte entre sus componentes.
                 match &e {
                     Expr::Piecewise(br, None) if br.len() == 1 => match &br[0].value {
@@ -646,6 +685,8 @@ impl Resolver<'_> {
                 self.statistic(o, a, bound)?
             }
             OpKind::Spline | OpKind::Interpolate => self.interpolation(o, a, bound)?,
+            o if o.is_complex() => Expr::Op(o, self.list(a, bound)?),
+            o if o.is_list() => self.list_op(o, a, bound)?,
             o if study::is_study(o, a) => self.embed(o, a, bound)?,
             o if o.is_geometric() => self.embedded(o, a)?,
             OpKind::Intersect if a.len() < 4 => self.embedded(o, a)?,
@@ -989,18 +1030,21 @@ impl Classifier<'_> {
                     var: v.clone(),
                     rhs,
                     start: None,
+                    first: 0,
                 })
             }
             // Los sistemas se construyen aparte.
             RowAst::Ode(..) | RowAst::Init(..) => Ok(Kind::Empty),
+            RowAst::Complex(r) => self.complex(r),
         }
     }
 
     fn inequality(&mut self, conds: &[Cond]) -> Res<Kind> {
         let mut out = Vec::new();
         for c in conds {
-            let l = split_restriction(self.r.resolve(&c.lhs, &[])?, &mut out);
-            let r = split_restriction(self.r.resolve(&c.rhs, &[])?, &mut out);
+            let (l, r) = (self.r.resolve(&c.lhs, &[])?, self.r.resolve(&c.rhs, &[])?);
+            let l = split_restriction(self.r.as_list(l)?, &mut out);
+            let r = split_restriction(self.r.as_list(r)?, &mut out);
             scalar(&l)?;
             scalar(&r)?;
             out.push(Cond {
@@ -1100,8 +1144,15 @@ impl Classifier<'_> {
 
     fn expression(&mut self, e: &Expr, ranges: &[Range]) -> Res<Kind> {
         if let Expr::Op(o, a) = e {
-            if ranges.is_empty() {
+            if ranges.is_empty() && !o.is_list() {
                 return self.command(*o, a);
+            }
+            // Una familia de figuras es la figura con listas en sus medidas.
+            if let (OpKind::Each, [body @ Expr::Op(..), by @ ..]) = (o, &a[..]) {
+                if self.r.is_figure(body) && !self.r.is_measure(body) {
+                    let e = self.r.figures(body, by)?;
+                    return self.expression(&e, ranges);
+                }
             }
         }
         let vars: Vec<Sym> = ranges.iter().map(|r| r.var.clone()).collect();
@@ -1168,7 +1219,9 @@ impl Classifier<'_> {
             if !coord {
                 // Definición: su valor ya está en el entorno.
                 if let Expr::Op(o, a) = r {
-                    return self.command(*o, a);
+                    if !o.is_list() {
+                        return self.command(*o, a);
+                    }
                 }
                 if let Some(x) = literal(r) {
                     return Ok(Kind::Param(name.clone(), x));
@@ -1200,7 +1253,8 @@ impl Classifier<'_> {
         }
         let mut l = self.r.resolve(l, &[])?;
         let mut r = self.r.resolve(r, &[])?;
-        // Igualdad de vectores columna: no hay nada que dibujar.
+        l = self.r.as_list(l)?;
+        r = self.r.as_list(r)?;
         scalar(&l)?;
         scalar(&r)?;
         let extra: Vec<Cond> = self.ranges(ranges)?.iter().flat_map(range_conds).collect();
@@ -1301,6 +1355,18 @@ impl Classifier<'_> {
                 let conds: Vec<Cond> = ranges.iter().flat_map(range_conds).collect();
                 let b = restrict(b, conds);
                 let names: Vec<&str> = args.iter().map(|a| &**a).collect();
+                // El argumento va en grados y la coordenada, en radianes.
+                let b = if self.r.env.degrees {
+                    b.subst(&|v| {
+                        let angle = matches!(v, "θ" | "φ") && names.contains(&v);
+                        angle.then(|| {
+                            let k = Expr::Const(Const::Pi).recip();
+                            Expr::Mul(vec![Expr::var(v), Expr::int(180), k])
+                        })
+                    })
+                } else {
+                    b
+                };
                 Ok(match names[..] {
                     ["θ"] => Kind::Curve(Curve::R(b)),
                     [a] => Kind::Curve(Curve::Y(b.subst1(a, &Expr::var("x")))),
@@ -1627,6 +1693,7 @@ impl Calc {
                 conds(c, f);
             }
             Calc::Tangent { f: e, a, line } => [e, a, line].into_iter().for_each(f),
+            Calc::Complex { re, im } => [re, im].into_iter().for_each(f),
             Calc::TangentPlane { f: e, a, b, z } => [e, a, b, z].into_iter().for_each(f),
             Calc::Integral { f: e, over } => {
                 f(e);
@@ -1663,7 +1730,9 @@ impl Calc {
             | Calc::Revolve { .. } => vec!["x"],
             Calc::TangentPlane { .. } | Calc::Contour { .. } => vec!["x", "y"],
             Calc::Integral { over, .. } => over.iter().map(|r| &*r.var).collect(),
-            Calc::Matrix(..) | Calc::Solve(..) | Calc::Transform(_) => vec![],
+            Calc::Matrix(..) | Calc::Solve(..) | Calc::Transform(_) | Calc::Complex { .. } => {
+                vec![]
+            }
             Calc::Study(s) => s.bound(),
         }
     }
@@ -1709,6 +1778,7 @@ impl Kind {
                 conds(only, f);
             }
             Kind::Region(c) => conds(c, f),
+            Kind::Complex(e) => f(e),
             Kind::Point(v) | Kind::Field(v) => v.iter().for_each(f),
             Kind::Vector { origin, dir } => origin.iter().chain(dir).for_each(f),
             Kind::Plane { point, normal } => point.iter().chain(normal).for_each(f),
@@ -1716,6 +1786,7 @@ impl Kind {
                 f(rhs);
                 start.iter().for_each(f);
             }
+            Kind::Sequence(s) => std::iter::once(&s.rhs).chain(&s.start).for_each(f),
             Kind::Geo(g) => {
                 g.graphs(&mut |_, e| f(e));
                 g.visit(f);
@@ -1745,8 +1816,10 @@ impl Kind {
                 }
             }
             Kind::Region(_) => vec!["x", "y"],
+            Kind::Complex(_) => vec!["x", "y", "z", crate::complex::UNIT],
             Kind::Field(v) => ["x", "y", "z"][..v.len()].to_vec(),
             Kind::Map { var, .. } => vec![&**var],
+            Kind::Sequence(s) => s.back.iter().chain([&s.letter]).map(|v| &**v).collect(),
             Kind::Calc(c) => c.bound(),
             Kind::Each(k, _) => k.coords(),
             Kind::Geo(g) => {
@@ -1762,7 +1835,7 @@ impl Kind {
     pub fn dim(&self) -> Option<usize> {
         match self {
             Kind::Curve(Curve::Param { pos, .. }) => Some(pos.len()),
-            Kind::Curve(_) | Kind::Region(_) => Some(2),
+            Kind::Curve(_) | Kind::Region(_) | Kind::Sequence(_) | Kind::Complex(_) => Some(2),
             Kind::Surface(_) | Kind::Plane { .. } => Some(3),
             Kind::Implicit { dim, .. } => Some(*dim),
             Kind::Geo(g) => Some(g.dim()),
@@ -1771,7 +1844,7 @@ impl Kind {
             Kind::Point(v) | Kind::Field(v) => Some(v.len()),
             Kind::Vector { dir, .. } => Some(dir.len()),
             Kind::Calc(c) => match &**c {
-                Calc::Tangent { .. } | Calc::Contour { .. } => Some(2),
+                Calc::Tangent { .. } | Calc::Contour { .. } | Calc::Complex { .. } => Some(2),
                 Calc::TangentPlane { .. } | Calc::Revolve { .. } => Some(3),
                 Calc::Symbolic { op, result, .. } => {
                     symbolic_view(*op, result).and_then(|k| k.dim())
@@ -1820,6 +1893,7 @@ pub fn calc_view(c: &Calc) -> Option<Kind> {
     match c {
         Calc::Symbolic { op, result, .. } => symbolic_view(*op, result),
         Calc::Study(s) => s.show.first().cloned(),
+        Calc::Complex { re, im } => Some(Kind::Point(vec![re.clone(), im.clone()])),
         Calc::Tangent { line, .. } => Some(Kind::Curve(Curve::Y(line.clone()))),
         Calc::TangentPlane { z, .. } => {
             Some(Kind::Surface(Box::new(surface(SurfaceForm::Z, z.clone()))))
@@ -1883,7 +1957,8 @@ impl Model {
                 .filter(|r| r.is_expression())
                 .map(|r| r.input.as_str())
         };
-        let ctx = scan(inputs());
+        let mut ctx = scan(inputs());
+        ctx.degrees = !doc.angles.is_radians();
         let parsed: Vec<Result<RowAst, SynError>> = doc
             .expressions
             .iter()
@@ -1896,6 +1971,8 @@ impl Model {
             })
             .collect();
         let mut env = Env {
+            seed: doc.seed,
+            degrees: ctx.degrees,
             params: doc.parameters.iter().map(|p| sym(&p.name)).collect(),
             sliders: doc
                 .parameters
@@ -1945,6 +2022,7 @@ impl Model {
                 if !c.is_formula() {
                     let s = Series {
                         name: name.clone(),
+                        exact: None,
                         values: c.values.clone(),
                         stamp: t.stamp(),
                     };
@@ -1961,8 +2039,56 @@ impl Model {
                 }
             }
         }
+        let mut bad_sequences: HashMap<usize, Msg> = HashMap::new();
+        let mut sequences: HashMap<usize, Sym> = HashMap::new();
+        {
+            let written: BTreeSet<&Sym> = parsed
+                .iter()
+                .flatten()
+                .filter_map(|p| match p {
+                    RowAst::Eq(Expr::Var(v), ..) => Some(v),
+                    _ => None,
+                })
+                .chain(&env.params)
+                .collect();
+            let known = |v: &str| written.contains(&sym(v));
+            let mut found = HashMap::new();
+            for (i, p) in parsed.iter().enumerate() {
+                let Ok(RowAst::Eq(l, r, ranges)) = p else {
+                    continue;
+                };
+                match sequence::read(l, r, &known).filter(|_| ranges.is_empty()) {
+                    Some(Ok((name, _))) if found.contains_key(&name) => {
+                        repeated.insert(i, name);
+                    }
+                    Some(Ok((name, r))) => {
+                        sequences.insert(i, name.clone());
+                        found.insert(name, r);
+                    }
+                    Some(Err(e)) => {
+                        bad_sequences.insert(i, e);
+                    }
+                    None => {}
+                }
+            }
+            env.sequences = found;
+        }
+        for (i, p) in parsed.iter().enumerate() {
+            if let Ok(RowAst::Complex(r)) = p {
+                if let Some(n) = &r.name {
+                    if env.complex.contains_key(n) {
+                        repeated.insert(i, n.clone());
+                    } else {
+                        env.complex.insert(n.clone(), (**r).clone());
+                    }
+                }
+            }
+        }
         for (i, p) in parsed.iter().enumerate() {
             let Ok(p) = p else { continue };
+            if sequences.contains_key(&i) || bad_sequences.contains_key(&i) {
+                continue;
+            }
             match p {
                 RowAst::FuncDef(name, args, body, _) => {
                     let f = FuncDef {
@@ -2010,7 +2136,9 @@ impl Model {
             }
         }
         env.fitted = fitted;
+        let sampled = parsed.iter().flatten().any(|p| p.any(&free_sample));
         let mut model = Model {
+            sampled,
             ctx,
             env,
             ..Default::default()
@@ -2066,6 +2194,17 @@ impl Model {
                         }
                     }
                 }
+                Ok(_) if bad_sequences.contains_key(&i) => {
+                    m.kind = Kind::Error;
+                    m.error = Some(whole(bad_sequences[&i].clone(), &r.input));
+                }
+                Ok(_) if sequences.contains_key(&i) => match c.r.sequence_kind(&sequences[&i]) {
+                    Ok(k) => m.kind = k,
+                    Err(e) => {
+                        m.kind = Kind::Error;
+                        m.error = Some(whole(e, &r.input));
+                    }
+                },
                 Ok(ast) => {
                     m.name = match ast {
                         RowAst::FuncDef(n, ..) => Some(n.clone()),
@@ -2165,7 +2304,10 @@ impl Model {
                 }
                 if model.env.data.contains_key(&v) || is_list(&v) {
                     // En un sistema no hay dónde repartir los elementos.
-                    if matches!(m.kind, Kind::Ode(_) | Kind::Init(_) | Kind::Map { .. }) {
+                    if matches!(
+                        m.kind,
+                        Kind::Ode(_) | Kind::Init(_) | Kind::Map { .. } | Kind::Sequence(_)
+                    ) {
                         m.error = Some(whole(S::ListNotHere.into(), &doc.expressions[i].input));
                     }
                 } else if model.env.params.contains(&v) || model.env.fitted.contains_key(&v) {
@@ -2326,6 +2468,11 @@ impl Model {
         }
         v.into_iter().collect()
     }
+}
+
+/// `random(n)` sin semilla: el analizador le añade el lugar donde está escrita.
+fn free_sample(e: &Expr) -> bool {
+    matches!(e, Expr::Op(OpKind::Random | OpKind::Randn, v) if v.len() == 3)
 }
 
 /// El único punto de la fila pertenece a un intervalo `a..b`.

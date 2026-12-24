@@ -326,11 +326,11 @@ impl App {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for (i, row) in doc.expressions.iter().enumerate() {
-                    if let Some(src @ (Source::Ode(_) | Source::Map(_))) =
+                    if let Some(src @ (Source::Ode(_) | Source::Map(_) | Source::Terms(_))) =
                         self.engine.source(i).filter(|_| {
                             matches!(
                                 self.engine.model.rows[i].kind,
-                                Kind::Ode(_) | Kind::Map { .. }
+                                Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_)
                             ) && self.engine.leaders(&doc).contains(&i)
                         })
                     {
@@ -428,7 +428,10 @@ impl App {
             let last = r.orbit.last().copied().unwrap_or(f64::NAN);
             lines.push(self.tf(
                 S::OrbitSummary,
-                &[&(r.orbit.len() - 1).to_string(), &fmt_sig(last, 9)],
+                &[
+                    &(r.first + r.orbit.len() as i64 - 1).to_string(),
+                    &fmt_sig(last, 9),
+                ],
             ));
         }
         if let Some(d) = &r.diagram {

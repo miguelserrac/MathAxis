@@ -94,21 +94,42 @@ pub fn build(
     kind: &Kind,
     own: &Own,
     doc: &Document,
-    v: &crate::pieces::Values,
+    all: &[crate::pieces::Values],
     o: &MeshOptions,
     ctl: &Control,
 ) -> Result<Prepared, Msg> {
+    if all.len() > crate::pieces::SOLIDS {
+        let n = crate::pieces::SOLIDS.to_string();
+        return Err(Msg::with(S::FamilyTooBig, [n]));
+    }
     // Sin caja, lo finito se exporta entero y lo infinito, en la región elegida.
     let whole = match doc.view.space {
         SpaceMode::Box => None,
-        SpaceMode::Open => solid_body(kind, own, v, ctl)?,
+        SpaceMode::Open => {
+            let mut hull: Option<Range3> = None;
+            let mut open = false;
+            for v in all {
+                match solid_body(kind, own, v, ctl)? {
+                    None => open = true,
+                    Some(r) => {
+                        hull = Some(hull.map_or(r, |h| {
+                            std::array::from_fn(|k| [h[k][0].min(r[k][0]), h[k][1].max(r[k][1])])
+                        }));
+                    }
+                }
+            }
+            hull.filter(|_| !open)
+        }
     };
     let region = whole
         .is_none()
         .then(|| o.region.unwrap_or_else(|| around(&doc.view, 1.0)));
     let b = whole.or(region).unwrap_or(doc.view.bounds.axes());
     // Los sólidos implícitos se cierran con las caras de la región.
-    let mut m = mesh_of(kind, &b, own, v, o.cells, true, ctl)?;
+    let mut m = Mesh::default();
+    for v in all {
+        m.append(&mesh_of(kind, &b, own, v, o.cells, true, ctl)?);
+    }
     let size = b.map(|r| r[1] - r[0]);
     let tol = 1e-7 * size.iter().fold(0.0f64, |a, x| a.max(*x));
     m = m.weld(tol);
@@ -174,7 +195,10 @@ impl App {
         };
         d.done = None;
         let (job, o) = (d.job, d.options.clone());
-        let (doc, v) = (self.doc.clone(), self.engine.values.clone());
+        let doc = self.doc.clone();
+        let v = row.map_or(Vec::new(), |i| {
+            crate::pieces::members(&self.engine.model.rows[i].kind, &self.engine.values)
+        });
         self.spawn(move || {
             let r = build(&kind, &own, &doc, &v, &o, &Control::default());
             Some(Event::Mesh(job, Box::new(r)))

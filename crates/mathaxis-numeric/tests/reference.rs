@@ -588,7 +588,7 @@ fn long_calculations_can_be_cancelled() {
 #[test]
 fn exact_and_approximate_results_are_told_apart() {
     let t = |rows: &[&str]| run(rows).to_text(Lang::Es);
-    assert_eq!(t(&["1/2 + 1/3"]), "= 5/6\n≈ 0.8333333333333333");
+    assert_eq!(t(&["1/2 + 1/3"]), "= 5/6\n≈ 0.8333333333333334");
     assert_eq!(t(&["2 + 2"]), "= 4");
     assert_eq!(t(&["a = 1.5", "2a"]), "= 3");
     assert!(t(&["sqrt(2)"]).starts_with("= sqrt(2)\n≈ 1.4142135623"));

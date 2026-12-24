@@ -5,7 +5,7 @@
 
 use mathaxis_core::{
     expr::{Func, OpKind},
-    lexer::{is_letter, GREEK},
+    lexer::{is_letter, GREEK, RECIPROCALS},
     parser::ParseCtx,
 };
 
@@ -16,6 +16,8 @@ pub enum Delim {
     Paren,
     Bar,
     Brace,
+    /// Rango, comprensión o índice de una lista. Una matriz tiene su propio nodo.
+    Bracket,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +129,53 @@ pub fn is_separator(s: &[Node], i: usize) -> bool {
         }
         _ => false,
     }
+}
+
+/// Lo que hay delante de unos corchetes puede ser una lista.
+pub fn names(before: &[Node]) -> bool {
+    match before.last() {
+        Some(Node::Char(c)) => is_letter(*c),
+        Some(
+            Node::Sub(_)
+            | Node::Matrix { .. }
+            | Node::Group {
+                delim: Delim::Paren | Delim::Bracket,
+                ..
+            },
+        ) => true,
+        _ => false,
+    }
+}
+
+/// Rango `1...10` o comprensión `n^2 for n = 1...10`.
+pub fn is_range(s: &[Node]) -> bool {
+    let dots = s
+        .windows(2)
+        .any(|w| w == [Node::Char('.'), Node::Char('.')]);
+    dots || (0..=s.len()).any(|k| {
+        let ends = s.get(k).and_then(Node::char).is_none_or(|c| !is_letter(c));
+        ends && k >= 3 && {
+            let run: Vec<char> = s[run_start(s, k)..k]
+                .iter()
+                .filter_map(Node::char)
+                .collect();
+            split_words(&run)
+                .iter()
+                .any(|(a, b)| run[*a..*b] == ['f', 'o', 'r'])
+        }
+    })
+}
+
+/// Celdas de una fila escritas seguidas.
+pub fn joined(cells: Vec<Seq>) -> Seq {
+    let mut out = Vec::new();
+    for (k, c) in cells.into_iter().enumerate() {
+        if k > 0 {
+            out.push(Node::Char(','));
+        }
+        out.extend(c);
+    }
+    out
 }
 
 /// El signo es del exponente de un número como `1e-5`.
@@ -283,6 +332,7 @@ impl Writer {
                         Delim::Paren => ("(", ")"),
                         Delim::Bar => ("abs(", ")"),
                         Delim::Brace => ("{", "}"),
+                        Delim::Bracket => ("[", "]"),
                     };
                     if *delim == Delim::Bar {
                         self.space(s, i);
@@ -291,7 +341,13 @@ impl Writer {
                     self.child(i, 0, body);
                     self.put(b);
                 }
-                Node::Matrix { cells, cols, .. } => self.matrix(i, cells, *cols, n),
+                Node::Matrix { cells, cols, .. } => {
+                    // `a[3]` sería un elemento de `a`, y esto es un producto.
+                    if cells.len() == 1 && names(&s[..i]) {
+                        self.put(" ");
+                    }
+                    self.matrix(i, cells, *cols, n);
+                }
             }
         }
         self.pos = s.len();
@@ -336,9 +392,12 @@ pub fn words() -> &'static [String] {
     static W: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     W.get_or_init(|| {
         let mut v: Vec<String> = Func::ALL.iter().map(|f| f.name().to_owned()).collect();
-        v.extend(OpKind::ALL.iter().map(|o| o.name().to_owned()));
+        let ops = OpKind::ALL.iter().filter(|o| !o.is_complex());
+        v.extend(ops.map(|o| o.name().to_owned()));
         v.extend(GREEK.iter().map(|g| g.0.to_owned()));
-        v.extend(["pi", "tau", "inf", "map"].map(String::from));
+        v.extend(["pi", "tau", "inf", "map", "complex"].map(String::from));
+        v.extend(RECIPROCALS.map(|r| r.0.to_owned()));
+        v.retain(|w| w.starts_with(is_letter));
         v.sort_by_key(|w| std::cmp::Reverse(w.len()));
         v.dedup();
         v
@@ -347,7 +406,9 @@ pub fn words() -> &'static [String] {
 
 /// Función u orden que se aplica a lo que sigue.
 pub fn is_function(w: &str) -> bool {
-    Func::ALL.iter().any(|f| f.name() == w) || OpKind::ALL.iter().any(|o| o.name() == w)
+    Func::ALL.iter().any(|f| f.name() == w)
+        || w != "for" && OpKind::ALL.iter().any(|o| !o.is_complex() && o.name() == w)
+        || RECIPROCALS.iter().any(|r| r.0 == w)
 }
 
 /// Símbolo que sustituye a una palabra: `alpha` → α.
@@ -360,6 +421,18 @@ pub fn symbol(w: &str) -> Option<char> {
         "gamma" => None,
         _ => GREEK.iter().find(|g| g.0 == w).map(|g| g.1),
     }
+}
+
+/// La fila es de números complejos, con sus propias funciones.
+pub fn is_complex(root: &Seq) -> bool {
+    let w: String = root.iter().map_while(Node::char).take(8).collect();
+    w == "complex:"
+}
+
+/// Funciones que solo existen en las filas `complex:`.
+pub fn complex_words() -> impl Iterator<Item = &'static str> {
+    let ops = OpKind::ALL.iter().filter(|o| o.is_complex());
+    ops.map(|o| o.name())
 }
 
 /// Divide letras seguidas en palabras conocidas y letras sueltas.
@@ -737,6 +810,9 @@ impl Reader<'_> {
         let mut rows: Vec<Vec<Seq>> = Vec::new();
         let mut flat: Vec<Seq> = Vec::new();
         let mut semicolons = false;
+        // `L[3]`, sin espacio, es un elemento de una lista.
+        let glued =
+            names(out) && self.i >= 2 && self.c.get(self.i - 2).is_some_and(|c| !c.is_whitespace());
         if self.depth > 60 {
             return;
         }
@@ -769,6 +845,14 @@ impl Reader<'_> {
             }
         }
         self.depth -= 1;
+        let whole = flat.iter().any(|c| is_range(c));
+        if rows.is_empty() && (whole || glued && flat.len() == 1) {
+            if !glued && names(out) {
+                out.push(Node::Char('·'));
+            }
+            out.push(Node::group(Delim::Bracket, joined(flat)));
+            return;
+        }
         if rows.is_empty() {
             out.push(Node::Matrix {
                 cells: flat,

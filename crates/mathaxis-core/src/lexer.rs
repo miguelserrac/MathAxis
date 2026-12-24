@@ -32,6 +32,8 @@ pub enum Tok {
     Const(Const),
     Func(Func),
     Op(OpKind),
+    /// `sec`, `csc` y `cot`: el inverso de otra función.
+    Recip(Func),
     Map,
     Tilde,
     Plus,
@@ -101,9 +103,15 @@ pub fn is_letter(c: char) -> bool {
 /// Riemann, la escala de un histograma.
 pub const MODES: [&str; 5] = ["left", "right", "mid", "trapezoid", "density"];
 
+/// Funciones que se escriben como el inverso de otra.
+pub const RECIPROCALS: [(&str, Func); 3] =
+    [("sec", Func::Cos), ("csc", Func::Sin), ("cot", Func::Tan)];
+
 /// Palabras que no existían en los proyectos de la versión 1 del formato.
 fn is_recent(name: &str) -> bool {
-    OpKind::from_name(name).is_some_and(OpKind::is_recent) || MODES.contains(&name)
+    OpKind::from_name(name).is_some_and(OpKind::is_recent)
+        || MODES.contains(&name)
+        || RECIPROCALS.iter().any(|r| r.0 == name)
 }
 
 fn known(s: &[char]) -> Option<(Tok, usize)> {
@@ -131,8 +139,11 @@ fn vocabulary(s: &[char], old: bool) -> Option<(Tok, usize)> {
     for f in Func::ALL {
         check(f.name(), &|| Tok::Func(*f));
     }
-    for o in OpKind::ALL {
+    for o in OpKind::ALL.iter().filter(|o| !o.is_complex()) {
         check(o.name(), &|| Tok::Op(*o));
+    }
+    for (n, f) in RECIPROCALS {
+        check(n, &|| Tok::Recip(f));
     }
     // `gamma` es la función salvo que no le sigan argumentos.
     for (n, c) in GREEK {
@@ -164,6 +175,10 @@ pub fn protect(input: &str) -> String {
     let mut i = 0;
     while i < c.len() {
         let mut n = 1;
+        // `a[3]` pide hoy un elemento de una lista; separado sigue siendo un producto.
+        if c[i] == '[' && i > 0 && (is_letter(c[i - 1]) || matches!(c[i - 1], ')' | ']' | '}')) {
+            out.push(' ');
+        }
         if is_letter(c[i]) {
             let (now, old) = (known(&c[i..]), vocabulary(&c[i..], true));
             n = old.as_ref().map_or(1, |k| k.1);
@@ -184,6 +199,69 @@ pub fn protect(input: &str) -> String {
 pub fn is_reserved_word(s: &str) -> bool {
     let c: Vec<char> = s.chars().collect();
     known(&c).is_some_and(|(_, n)| n == c.len())
+}
+
+/// Filas que empiezan por una palabra y dos puntos: `complex: w = z^2`. Devuelve
+/// los caracteres que ocupa el comienzo.
+pub fn headed(input: &str, word: &str) -> Option<usize> {
+    let rest = input.trim_start();
+    let after = rest.strip_prefix(word)?.trim_start();
+    after.starts_with(':').then(|| {
+        let n = |s: &str| s.chars().count();
+        n(input) - n(after) + 1
+    })
+}
+
+/// La fila sin su comienzo, con lo demás en su sitio.
+pub(crate) fn beheaded(input: &str, n: usize) -> String {
+    let blank = std::iter::repeat_n(' ', n);
+    blank.chain(input.chars().skip(n)).collect()
+}
+
+/// En las filas `complex:`, `i` es la unidad imaginaria y hay funciones propias.
+pub(crate) fn lex_complex(input: &str) -> Result<Vec<Token>, SynError> {
+    let mut out: Vec<Token> = Vec::new();
+    for t in lex(input)? {
+        let t = match t.tok {
+            Tok::Ident(n, 0) if &*n == "i" => Token {
+                tok: Tok::Ident(sym(crate::complex::UNIT), 0),
+                ..t
+            },
+            _ => t,
+        };
+        out.push(t);
+        // `re(z)`: letras seguidas, sin espacios, con su paréntesis.
+        if !matches!(out.last().map(|t| &t.tok), Some(Tok::LParen)) {
+            continue;
+        }
+        for o in OpKind::ALL.iter().filter(|o| o.is_complex()) {
+            let n = o.name().len();
+            let end = out.len() - 1;
+            let Some(a) = end.checked_sub(n) else {
+                continue;
+            };
+            let run = &out[a..end];
+            let same = run.iter().zip(o.name().chars()).all(|(t, c)| {
+                let own = input.chars().nth(t.pos);
+                t.len == 1 && own == Some(c)
+            });
+            let glued = run.windows(2).all(|w| w[1].pos == w[0].pos + 1)
+                && out[end].pos == run[n - 1].pos + 1;
+            if same && glued {
+                let pos = run[0].pos;
+                out.splice(
+                    a..end,
+                    [Token {
+                        tok: Tok::Op(*o),
+                        pos,
+                        len: n,
+                    }],
+                );
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn lex(input: &str) -> Result<Vec<Token>, SynError> {
@@ -327,6 +405,13 @@ pub fn lex(input: &str) -> Result<Vec<Token>, SynError> {
     Ok(out)
 }
 
+/// Hash estable entre versiones y plataformas.
+pub fn stable_hash(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// Contenido de un subíndice y caracteres consumidos.
 fn subscript(c: &[char], at: usize) -> Result<(String, usize), SynError> {
     if c.get(at) == Some(&'{') {
@@ -336,7 +421,14 @@ fn subscript(c: &[char], at: usize) -> Result<(String, usize), SynError> {
             .iter()
             .filter(|x| !x.is_whitespace())
             .collect();
-        if s.is_empty() || !s.chars().all(|x| x.is_alphanumeric()) {
+        // `n+1` es el lugar de un término de una sucesión.
+        let place = s.split_once(['+', '-']).is_some_and(|(a, b)| {
+            a.chars().count() == 1
+                && a.chars().all(is_letter)
+                && (1..=3).contains(&b.len())
+                && b.bytes().all(|b| b.is_ascii_digit())
+        });
+        if s.is_empty() || !place && !s.chars().all(|x| x.is_alphanumeric()) {
             return Err(SynError::new(at, end + 1, S::BadSubscript));
         }
         return Ok((s, end + 1));

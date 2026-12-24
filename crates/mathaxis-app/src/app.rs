@@ -207,10 +207,22 @@ impl App {
         } else {
             egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba)
         };
+        let engine = Engine::new(repaint.clone(), false);
+        let again = repaint.clone();
+        gpu.renderer
+            .write()
+            .callback_resources
+            .insert(mathaxis_render::Fields::new(
+                &gpu.device,
+                gpu.target_format,
+                engine.broken.clone(),
+                false,
+                move || again(),
+            ));
         let mut app = Self {
             hub: Arc::new(Hub::new(repaint.clone())),
             doc: Arc::default(),
-            engine: Engine::new(repaint, false),
+            engine,
             renderer: Renderer::new(&gpu.device, &gpu.queue, move || r()),
             backend: backend.into(),
             saved_settings: settings.clone(),
@@ -833,10 +845,20 @@ impl App {
             Cmd::FitRow if self.selected.is_none() => Some(S::WhySelect),
             Cmd::Cut3 if self.doc.view.clip_planes.len() >= MAX_CLIPS => Some(S::WhyClips),
             Cmd::Animate => match kind {
-                Some(Kind::Field(_) | Kind::Param(..) | Kind::Ode(_) | Kind::Map { .. }) => None,
+                Some(
+                    Kind::Field(_)
+                    | Kind::Param(..)
+                    | Kind::Ode(_)
+                    | Kind::Map { .. }
+                    | Kind::Sequence(_),
+                ) => None,
                 Some(Kind::Calc(c)) if matches!(**c, mathaxis_core::Calc::Transform(_)) => None,
                 _ => Some(S::WhyAnimate),
             },
+            Cmd::Clock | Cmd::Rewind if self.clock().is_none() => Some(S::WhyClock),
+            Cmd::Resample if !self.engine.model.sampled => Some(S::WhyRandom),
+            // La barra espaciadora también vale para el reloj.
+            Cmd::Play if self.system().is_none() && self.clock().is_some() => None,
             Cmd::Play | Cmd::Restart if self.system().is_none() => Some(S::WhySystem),
             Cmd::Method(_) => match self.system() {
                 Some((_, Source::Ode(_))) => None,
@@ -844,6 +866,7 @@ impl App {
             },
             Cmd::SimView(v) => match self.system() {
                 None => Some(S::WhySystem),
+                Some((_, Source::Terms(_))) if *v != SimView::Series => Some(S::WhyTerms),
                 Some((_, Source::Map(_)))
                     if matches!(v, SimView::Phase | SimView::Sweep | SimView::Poincare) =>
                 {
@@ -1131,6 +1154,17 @@ impl App {
                 );
                 self.after_system(ids);
             }
+            Cmd::Family => {
+                self.insert(vec!["y = sin(k x)/k for k = 1...4".into()], S::FamilyRow);
+            }
+            Cmd::Sequence => {
+                let rows = ["a_0 = 1", "a_{n+1} = 0.5 a_n + 1"].map(String::from);
+                self.insert(rows.into(), S::SequenceRow);
+            }
+            Cmd::Complex => {
+                let row = "complex: w = (z^2 - 1)/(z^2 + 1)";
+                self.insert(vec![row.into()], S::ComplexFunction);
+            }
             Cmd::Preset(id) => {
                 if let Some(p) = presets::find(id) {
                     let mut list: Vec<Command> =
@@ -1146,7 +1180,23 @@ impl App {
                     self.simulate(&s.key(), |s| s.method = m);
                 }
             }
+            Cmd::Play if self.system().is_none() => self.toggle_param("t"),
             Cmd::Play => self.toggle_play(),
+            Cmd::Clock => self.toggle_param("t"),
+            Cmd::Rewind => self.rewind(),
+            Cmd::Angles => {
+                use mathaxis_core::document::AngleUnit::*;
+                let unit = if self.doc.angles.is_radians() {
+                    Degrees
+                } else {
+                    Radians
+                };
+                self.run(Command::SetAngles(unit), S::ToggleAngles);
+            }
+            Cmd::Resample => {
+                let next = self.doc.seed.wrapping_add(1);
+                self.run(Command::SetSeed(next), S::NewSample);
+            }
             Cmd::Restart => {
                 if let Some((_, s)) = self.system() {
                     let key = s.key();
@@ -1262,10 +1312,34 @@ impl App {
         match kind {
             Kind::Field(_) => self.style(&id, |s| s.flow ^= true),
             Kind::Param(name, _) => self.toggle_param(&name),
-            Kind::Ode(_) | Kind::Map { .. } => self.toggle_play(),
+            Kind::Ode(_) | Kind::Map { .. } | Kind::Sequence(_) => self.toggle_play(),
             Kind::Calc(_) => self.viewer.morph = Some((id, 0.0)),
             _ => {}
         }
+    }
+
+    /// Parámetro `t` cuando es el reloj del proyecto y alguna fila lo usa.
+    pub fn clock(&self) -> Option<&mathaxis_core::document::Param> {
+        let p = self.doc.param("t")?;
+        let used = |r: &mathaxis_core::model::RowModel| r.uses.iter().any(|u| **u == *"t");
+        (p.animation == Animation::Clock && self.engine.model.rows.iter().any(used)).then_some(p)
+    }
+
+    /// Lleva el reloj a su principio sin pararlo.
+    fn rewind(&mut self) {
+        let on = self.hub.animated.lock().contains_key("t");
+        self.hub.set_animated("t", false);
+        let Some(p) = self.doc.param("t") else { return };
+        let value = Some(p.min);
+        self.set_param(
+            "t",
+            mathaxis_core::document::ParamPatch {
+                value,
+                ..Default::default()
+            },
+        );
+        self.hub.set_animated("t", on);
+        self.ctx.request_repaint();
     }
 
     pub fn toggle_param(&mut self, name: &str) {
@@ -1279,7 +1353,11 @@ impl App {
         let key = s.key();
         let sim = self.doc.simulation(&key);
         if !sim.view.moves() {
-            self.sim_view(SimView::Trajectory);
+            self.sim_view(if matches!(s, Source::Terms(_)) {
+                SimView::Series
+            } else {
+                SimView::Trajectory
+            });
         }
         let (from, to) = self.engine.span(&key).unwrap_or((0.0, sim.duration));
         let p = self.engine.play.entry(key).or_insert(Play {
@@ -1432,12 +1510,7 @@ impl App {
                         self.add_import(i);
                         continue;
                     }
-                    let rows: Vec<String> = t
-                        .lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(str::to_owned)
-                        .collect();
+                    let rows = crate::formula::widget::lines(&t);
                     if !rows.is_empty() {
                         self.insert(rows, S::Paste);
                     }
@@ -1615,6 +1688,7 @@ impl App {
             Animation::Loop => S::AnimLoop,
             Animation::Bounce => S::AnimBounce,
             Animation::Once => S::AnimOnce,
+            Animation::Clock => S::AnimClock,
         })
     }
 
