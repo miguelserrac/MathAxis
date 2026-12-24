@@ -489,6 +489,7 @@ fn get_scene(c: &Ctx, a: SceneArgs) -> Res {
             "expressions": rows,
             "parameters": params,
             "view": doc.view,
+            "saved_views": doc.views.iter().map(|v| &v.name).collect::<Vec<_>>(),
             "simulations": doc.simulations,
             "angle_unit": doc.angles,
             "seed": doc.seed,

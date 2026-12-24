@@ -156,13 +156,13 @@ fn projects_are_saved_opened_and_protected() {
     w.app()
         .insert(vec!["y = x".into()], mathaxis_core::S::Paste);
     w.settle();
-    w.exec(Cmd::New);
+    w.exec(Cmd::CloseTab);
     assert!(matches!(w.app().dialog, Some(Dialog::Unsaved(..))));
     w.0.get_by_label("Cancelar").click();
     w.settle();
     assert!(w.app().dialog.is_none());
     assert_eq!(w.app().doc.expressions.len(), 3);
-    w.exec(Cmd::New);
+    w.exec(Cmd::CloseTab);
     w.0.get_by_label("Descartar").click();
     w.settle();
     assert!(!w.app().is_dirty());
@@ -297,6 +297,7 @@ fn everything_is_exported() {
     while !w.app().exporting() {
         w.0.step();
     }
+    w.settle();
     w.shot("exportando");
     assert!(w.app().exporting());
     w.0.get_by_label("Cancelar").click();

@@ -3,7 +3,7 @@
 use mathaxis_core::{document::View, table::Table, Command, Document};
 use mathaxis_mcp::{
     host::{ExportFile, ExportRequest, MeshFile, MeshRequest, Shot, TableRequest},
-    Host, Hub, McpConfig, McpServer,
+    Host, Hub, McpConfig, McpServer, Request,
 };
 use mathaxis_numeric::Control;
 use serde_json::{json, Value};
@@ -159,7 +159,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 51);
+    assert_eq!(tools.len(), 59);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -767,7 +767,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 51);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 59);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -823,7 +823,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 51);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 59);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();
@@ -1235,4 +1235,78 @@ fn surfaces_are_cut_by_a_section_and_by_each_other() {
         json!({ "steps": [{ "object": "intersect", "from": [id(0), id(1)], "name": "C" }] }),
     );
     assert!(!c.to_string().contains("error"), "{c}");
+}
+
+#[test]
+fn saved_views_and_projects_in_tabs() {
+    let r = start(McpConfig::default());
+    let v = r.ok("add_expression", json!({ "inputs": ["y = x", "y = 2x"] }));
+    let b = v["added"][1]["id"].clone();
+    r.ok(
+        "set_view",
+        json!({ "mode": "2d", "center": [1, 2], "width": 8 }),
+    );
+    r.ok("save_view", json!({ "name": "Las dos" }));
+    r.ok("set_visibility", json!({ "ids": [b], "visible": false }));
+    r.ok("set_view", json!({ "center": [0, 0], "width": 30 }));
+    let v = r.ok("save_view", json!({ "name": "Una", "index": 0 }));
+    assert_eq!(v["views"], json!(["Una", "Las dos"]));
+    let v = r.ok("show_view", json!({ "name": "Las dos" }));
+    assert_eq!(v["view"]["plane"]["width"], 8.0);
+    let doc = r.hub.session.lock().doc().clone();
+    assert!(doc.expressions.iter().all(|x| x.visible));
+    r.ok("show_view", json!({ "name": "Una" }));
+    let shown = |r: &Rig| {
+        let s = r.hub.session.lock();
+        s.doc().expressions.iter().filter(|x| x.visible).count()
+    };
+    assert_eq!(shown(&r), 1);
+    r.ok("undo", json!({}));
+    assert_eq!(shown(&r), 2);
+    assert!(r
+        .bad("show_view", json!({ "name": "x" }))
+        .contains("Una, Las dos"));
+    assert!(r.bad("save_view", json!({ "name": " " })).contains("120"));
+    r.ok("present", json!({ "action": "start" }));
+    assert!(r
+        .hub
+        .requests
+        .lock()
+        .contains(&Request::Present(mathaxis_mcp::Present::Start)));
+    let v = r.ok("remove_view", json!({ "name": "Una" }));
+    assert_eq!(v["views"], json!(["Las dos"]));
+
+    // Cada proyecto en su pestaña, con su propio historial.
+    r.ok("new_project", json!({}));
+    assert!(r.hub.session.lock().doc().expressions.is_empty());
+    r.ok("add_expression", json!({ "inputs": ["z = x y"] }));
+    assert!(r
+        .bad("load_example", json!({ "id": "helice" }))
+        .contains("new_tab"));
+    r.ok("load_example", json!({ "id": "helice", "new_tab": true }));
+    let v = r.ok("list_projects", json!({}));
+    let list = v["projects"].as_array().unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(
+        (&list[2]["active"], &list[2]["name"]),
+        (&json!(true), &json!("Helix"))
+    );
+    r.ok("switch_project", json!({ "index": 0 }));
+    assert_eq!(r.hub.session.lock().doc().expressions.len(), 2);
+    r.ok("undo", json!({}));
+    assert!(r.bad("switch_project", json!({ "index": 9 })).contains("3"));
+    assert!(r
+        .bad("close_project", json!({ "index": 1 }))
+        .contains("unsaved"));
+    r.ok(
+        "close_project",
+        json!({ "index": 1, "discard_unsaved": true }),
+    );
+    r.ok("switch_project", json!({ "index": 1 }));
+    let v = r.ok("close_project", json!({}));
+    assert_eq!(v["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(v["projects"][0]["active"], true);
+    let v = r.ok("close_project", json!({ "discard_unsaved": true }));
+    assert_eq!(v["projects"].as_array().unwrap().len(), 1);
+    assert!(r.hub.session.lock().doc().expressions.is_empty());
 }

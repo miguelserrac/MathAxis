@@ -43,7 +43,7 @@ fn every_example_opens_in_both_themes_and_sizes() {
     for (k, e) in examples::ALL.iter().enumerate() {
         w.app().hub.session.lock().mark_saved();
         w.app().settings.dark = k % 2 == 0;
-        w.app().apply_theme();
+        w.app().apply_look();
         w.0.set_size(if k % 3 == 2 {
             vec2(1280.0, 720.0)
         } else {

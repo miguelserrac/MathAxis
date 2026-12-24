@@ -3,7 +3,7 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
-## [Sin publicar]
+## [0.2.0] - 2026-12-24
 
 ### Añadido
 
@@ -112,8 +112,24 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - MCP: `set_space_mode` y `fit_view`; `target` en `set_camera`, `fit` en
   `capture_view`, `region` en `export_mesh` y `domain` en el estilo.
 
+- **Pantalla de inicio** con los proyectos recientes y una galería de 42 ejemplos con
+  miniaturas. Se puede desactivar.
+- **Varios proyectos en pestañas**, cada uno con su historial y su copia de
+  recuperación.
+- **Vistas guardadas** y **modo presentación** a pantalla completa, que las recorre sin
+  modificar el proyecto.
+- Los proyectos y los datos se abren soltándolos en la ventana, y el visor admite gestos
+  táctiles.
+- Preferencias de cifras mostradas, fracciones o decimales, calidad gráfica, colores
+  distinguibles con daltonismo y alto contraste.
+- MCP: `new_project`, `list_projects`, `switch_project`, `close_project`, `save_view`,
+  `show_view`, `remove_view` y `present`. En total son 59 herramientas; las de la versión
+  anterior conservan su nombre y sus parámetros.
+
 ### Cambiado
 
+- Abrir, crear o cargar un ejemplo usa una pestaña nueva si el proyecto actual tiene
+  contenido.
 - Los arcos de valores notables son exactos: `acos(√2/2)` es `π/4`.
 - Un parámetro `t` nuevo es un reloj que no se detiene. Los proyectos anteriores
   conservan su animación.
@@ -127,6 +143,8 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
 ### Corregido
 
+- Copiar y pegar usan el portapapeles del sistema. En la 0.1.0 solo funcionaban dentro de
+  la propia ventana.
 - Muchos cálculos simultáneos ya no pueden agotar la pila y cerrar el programa.
 - Con zoom profundo, las superficies se calculan en doble precisión en la CPU y se
   avisa.
@@ -170,4 +188,5 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Interfaz en español e inglés con temas oscuro y claro.
 - Instalador para Windows y versión portable.
 
+[0.2.0]: https://github.com/miguelserrac/MathAxis/releases/tag/v0.2.0
 [0.1.0]: https://github.com/miguelserrac/MathAxis/releases/tag/v0.1.0

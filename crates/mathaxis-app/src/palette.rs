@@ -68,7 +68,16 @@ fn commands() -> Vec<(S, Cmd)> {
     let mut add = |g: S, list: Vec<Cmd>| v.extend(list.into_iter().map(|c| (g, c)));
     add(
         S::FileMenu,
-        vec![Cmd::New, Cmd::Open, Cmd::Save, Cmd::SaveAs],
+        vec![
+            Cmd::New,
+            Cmd::Open,
+            Cmd::Save,
+            Cmd::SaveAs,
+            Cmd::Home,
+            Cmd::CloseTab,
+            Cmd::NextTab,
+            Cmd::PrevTab,
+        ],
     );
     add(
         S::EditMenu,
@@ -125,6 +134,8 @@ fn commands() -> Vec<(S, Cmd)> {
             Cmd::ZoomOut,
             Cmd::ZoomReset,
             Cmd::FullScreen,
+            Cmd::SaveView,
+            Cmd::Present,
         ],
     );
     add(
@@ -344,6 +355,13 @@ impl App {
             });
         }
         all.extend(rows);
+        all.extend(self.doc.views.iter().enumerate().map(|(k, v)| Entry {
+            text: v.name.clone(),
+            group: S::SavedViews,
+            keys: String::new(),
+            icon: Icon::Image,
+            cmd: Cmd::View(k),
+        }));
         all.extend(examples::ALL.iter().map(|e| Entry {
             text: e.name.text(l).into(),
             group: S::Examples,

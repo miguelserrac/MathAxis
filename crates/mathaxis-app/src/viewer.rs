@@ -298,6 +298,24 @@ impl App {
 
     fn plane_input(&mut self, ui: &Ui, r: &egui::Response, m: &Map, held: bool) {
         let u = m.unit;
+        if let Some(g) = gesture(ui, r) {
+            let at = m.to_world(g.center_pos);
+            let k = f64::from(g.zoom_delta);
+            self.navigate(|v| {
+                let q = &mut v.plane;
+                q.width /= k;
+                let d = [
+                    -f64::from(g.translation_delta.x) * u[0],
+                    f64::from(g.translation_delta.y) * u[1],
+                ];
+                for j in 0..2 {
+                    q.center[j] = at[j] + (q.center[j] - at[j]) / k + d[j];
+                }
+            });
+            self.refresh();
+            self.viewer.touch();
+            return;
+        }
         let d = r.drag_delta();
         if !held && r.dragged() && d != egui::Vec2::ZERO {
             self.navigate(|v| {
@@ -416,6 +434,7 @@ impl App {
         } else {
             Quality::STILL
         };
+        let q = self.settings.detail.apply(q);
         let doc = self.doc.clone();
         let (gpu, texture) = (&self.gpu, &mut self.viewer.texture);
         let mut register = |s: &mathaxis_render::Renderer, fresh: bool| {
@@ -535,27 +554,29 @@ impl App {
     }
 
     fn space_input(&mut self, ui: &Ui, r: &egui::Response, rect: Rect, held: bool) {
+        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        if let Some(g) = gesture(ui, r) {
+            self.viewer.turn = None;
+            self.navigate(|v| {
+                pan_space(v, size, g.translation_delta);
+                let turn = f64::from(g.rotation_delta.to_degrees());
+                v.camera.yaw = (v.camera.yaw + turn).rem_euclid(360.0);
+                zoom(v, f64::from(g.zoom_delta), None);
+            });
+            self.refresh();
+            self.viewer.touch();
+            return;
+        }
         let d = r.drag_delta();
         if !held && r.dragged() && d != egui::Vec2::ZERO {
             let shift = ui.input(|i| i.modifiers.shift);
             let pan = shift
                 || r.dragged_by(PointerButton::Secondary)
                 || r.dragged_by(PointerButton::Middle);
-            let size = [f64::from(rect.width()), f64::from(rect.height())];
             self.viewer.turn = None;
             self.navigate(|v| {
                 if pan {
-                    let eye = eye_of(v, size);
-                    // Sin caja, las unidades siguen al zoom.
-                    let px = if eye.open {
-                        eye.pixel_at([0.0; 3]) * v.camera.distance / OPEN_DISTANCE
-                    } else {
-                        eye.pixel_at(v.camera.target)
-                    };
-                    for k in 0..3 {
-                        v.camera.target[k] +=
-                            px * (f64::from(d.y) * eye.up[k] - f64::from(d.x) * eye.right[k]);
-                    }
+                    pan_space(v, size, d);
                 } else {
                     v.camera.yaw = (v.camera.yaw - f64::from(d.x) * 0.45).rem_euclid(360.0);
                     v.camera.pitch = (v.camera.pitch + f64::from(d.y) * 0.45).clamp(-90.0, 90.0);
@@ -580,11 +601,7 @@ impl App {
     /// Pulsar en el visor le da el foco: los atajos de una tecla van a él.
     fn focus_viewer(&self, r: &egui::Response) {
         if r.is_pointer_button_down_on() {
-            self.ctx.memory_mut(|m| {
-                if let Some(id) = m.focused() {
-                    m.surrender_focus(id);
-                }
-            });
+            self.drop_focus();
         }
     }
 
@@ -615,7 +632,7 @@ impl App {
     /// Ofrece encuadrar lo que queda fuera, sin mover la vista por su cuenta.
     fn notice(&mut self, ui: &mut Ui, rect: Rect, doc: &Document, eye: &Eye, t: &Tokens) {
         let deep = crate::engine::is_deep(eye);
-        if self.viewer.fit {
+        if self.viewer.fit || self.show.is_some() {
             return;
         }
         // Se pregunta en todos los fotogramas: lo que se deja de pedir se cancela.
@@ -680,7 +697,7 @@ impl App {
         // La orden que pide encuadrar cambia el documento, y este fotograma se ha
         // dibujado todavía con el anterior; tras el primer objeto, además, la
         // vista puede pasar del espacio al plano.
-        let stale = !Arc::ptr_eq(&self.doc, self.hub.session.lock().doc());
+        let stale = !Arc::ptr_eq(&self.base, self.hub.session.lock().doc());
         if stale || !self.has_followed() {
             ui.ctx().request_repaint();
             return;
@@ -728,12 +745,15 @@ impl App {
         solid: Option<Rect>,
         t: &Tokens,
     ) {
-        self.mode_bar(ui, full);
-        if let Some(r) = solid {
-            self.side_bar(ui, r, full);
+        if self.show.is_none() {
+            self.mode_bar(ui, full);
+            if let Some(r) = solid {
+                self.side_bar(ui, r, full);
+            }
         }
         let bar = self.transport(ui, full, t);
         let bar = self.clock_bar(ui, full, bar).or(bar);
+        self.engine.player = bar;
         if !self.viewer.readout.is_empty() {
             let g = ui.painter().layout_no_wrap(
                 self.viewer.readout.clone(),
@@ -752,6 +772,7 @@ impl App {
                 .rect_filled(r, theme::RADIUS, t.panel.gamma_multiply(0.85));
             ui.painter().galley(r.min + vec2(7.0, 3.0), g, t.text2);
         }
+        self.show_controls(ui, full);
         self.busy_note(ui, full, t);
         if let Some(text) = self.draft_hint() {
             let v = match (flat, solid) {
@@ -1100,6 +1121,27 @@ impl App {
                     );
                 }
             });
+    }
+}
+
+/// Gesto con dos o más dedos sobre el visor.
+fn gesture(ui: &Ui, r: &egui::Response) -> Option<egui::MultiTouchInfo> {
+    let g = ui.input(egui::InputState::multi_touch)?;
+    let ok = r.rect.contains(g.center_pos) && g.zoom_delta.is_finite() && g.zoom_delta > 0.0;
+    ok.then_some(g)
+}
+
+/// Desplaza lo que se mira `d` puntos de la ventana.
+fn pan_space(v: &mut View, size: [f64; 2], d: egui::Vec2) {
+    let eye = eye_of(v, size);
+    // Sin caja, las unidades siguen al zoom.
+    let px = if eye.open {
+        eye.pixel_at([0.0; 3]) * v.camera.distance / OPEN_DISTANCE
+    } else {
+        eye.pixel_at(v.camera.target)
+    };
+    for k in 0..3 {
+        v.camera.target[k] += px * (f64::from(d.y) * eye.up[k] - f64::from(d.x) * eye.right[k]);
     }
 }
 

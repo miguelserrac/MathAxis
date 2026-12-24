@@ -1,0 +1,258 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 2,
+  "app_version": "0.2.0",
+  "title": "secciones-de-un-toro",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "(x^2 + y^2 + z^2 + 3)^2 = 16(x^2 + y^2)",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
+    },
+    {
+      "id": "e2",
+      "input": "nota",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
+    }
+  ],
+  "parameters": [],
+  "view": {
+    "mode": "split",
+    "space": "open",
+    "camera": {
+      "yaw": -40.0,
+      "pitch": 28.0,
+      "distance": 2.321737987330527,
+      "target": [
+        0.0,
+        -4.4408920985006264e-17,
+        1.1102230246251566e-17
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
+      ]
+    },
+    "plane": {
+      "center": [
+        0.0,
+        0.0
+      ],
+      "width": 7.014499265282642
+    },
+    "clip_planes": [],
+    "coords": "cartesian",
+    "section": {
+      "normal": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "offset": 1.0,
+      "cut": true
+    }
+  },
+  "simulations": [],
+  "views": [
+    {
+      "name": "x = 0",
+      "view": {
+        "mode": "split",
+        "space": "open",
+        "camera": {
+          "yaw": -40.0,
+          "pitch": 28.0,
+          "distance": 5.2,
+          "target": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "orthographic": false
+        },
+        "bounds": {
+          "x": [
+            -5.0,
+            5.0
+          ],
+          "y": [
+            -5.0,
+            5.0
+          ],
+          "z": [
+            -5.0,
+            5.0
+          ]
+        },
+        "plane": {
+          "center": [
+            0.0,
+            0.0
+          ],
+          "width": 9.0
+        },
+        "clip_planes": [],
+        "coords": "cartesian",
+        "section": {
+          "normal": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "offset": 0.0,
+          "cut": true
+        }
+      }
+    },
+    {
+      "name": "x = 1",
+      "view": {
+        "mode": "split",
+        "space": "open",
+        "camera": {
+          "yaw": -40.0,
+          "pitch": 28.0,
+          "distance": 5.2,
+          "target": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "orthographic": false
+        },
+        "bounds": {
+          "x": [
+            -5.0,
+            5.0
+          ],
+          "y": [
+            -5.0,
+            5.0
+          ],
+          "z": [
+            -5.0,
+            5.0
+          ]
+        },
+        "plane": {
+          "center": [
+            0.0,
+            0.0
+          ],
+          "width": 9.0
+        },
+        "clip_planes": [],
+        "coords": "cartesian",
+        "section": {
+          "normal": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "offset": 1.0,
+          "cut": true
+        }
+      }
+    },
+    {
+      "name": "x = 2",
+      "view": {
+        "mode": "split",
+        "space": "open",
+        "camera": {
+          "yaw": -40.0,
+          "pitch": 28.0,
+          "distance": 5.2,
+          "target": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "orthographic": false
+        },
+        "bounds": {
+          "x": [
+            -5.0,
+            5.0
+          ],
+          "y": [
+            -5.0,
+            5.0
+          ],
+          "z": [
+            -5.0,
+            5.0
+          ]
+        },
+        "plane": {
+          "center": [
+            0.0,
+            0.0
+          ],
+          "width": 9.0
+        },
+        "clip_planes": [],
+        "coords": "cartesian",
+        "section": {
+          "normal": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "offset": 2.0,
+          "cut": true
+        }
+      }
+    }
+  ]
+}

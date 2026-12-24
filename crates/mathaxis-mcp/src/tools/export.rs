@@ -147,11 +147,16 @@ fn sized(
     transparent: bool,
     fit: bool,
 ) -> Shot {
-    let size = px.map(|x| ((x as f32 / scale).round() as u32).max(1));
+    // El ancho en puntos se mueve un poco si así el alto pedido sale exacto.
+    let near = (px[0] as f32 / scale).round().max(1.0) as u32;
+    let tall = |w: u32| (px[1] as f32 * w as f32 / px[0] as f32).round().max(1.0);
+    let miss = |w: u32| (tall(w) * px[0] as f32 / w as f32 - px[1] as f32).abs();
+    let mut around = (0..=near / 8).flat_map(|d| [near - d, near + d]);
+    let best = around.find(|w| *w > 0 && miss(*w) < 0.25);
+    let width = best.unwrap_or(near);
     Shot {
-        // El ancho pedido se cumple aunque los puntos se redondeen.
-        scale: px[0] as f32 / size[0] as f32,
-        size,
+        scale: px[0] as f32 / width as f32,
+        size: [width, tall(width) as u32],
         dark: theme.map(|t| matches!(t, view::ThemeArg::Dark)),
         transparent,
         fit,

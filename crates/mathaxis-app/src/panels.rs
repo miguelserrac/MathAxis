@@ -21,6 +21,22 @@ use mathaxis_core::{
     presets, S,
 };
 
+/// Ancho de un botón de la cinta para que quepa su texto.
+fn label_width(ui: &Ui, text: &str) -> f32 {
+    let font = FontId::proportional(11.0);
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.into(), font, Color32::PLACEHOLDER);
+    g.size().x + 14.0
+}
+
+/// Nombre de un archivo sin su extensión.
+pub fn stem(p: &std::path::Path) -> String {
+    p.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// Alto de la barra superior.
 pub const TOP: f32 = 44.0;
 const RIBBON: f32 = 74.0;
@@ -30,6 +46,8 @@ const RIBBON: f32 = 74.0;
 enum Slot {
     Do(Cmd),
     Presets,
+    /// Vistas guardadas, en un desplegable.
+    Views,
     Method,
     Tolerance,
     Speed,
@@ -89,6 +107,10 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
             (
                 S::GroupOutput,
                 vec![Do(Cmd::Mesh(MeshFormat::StlBinary)), Do(Cmd::Image)],
+            ),
+            (
+                S::Views,
+                vec![Do(Cmd::SaveView), Slot::Views, Do(Cmd::Present)],
             ),
         ],
         RibbonTab::Geometry => {
@@ -434,13 +456,29 @@ impl App {
             .resizable(false)
             .frame(frame(10, 0))
             .show(ui, |ui| self.top_bar(ui));
-        let mut open = self.settings.ribbon;
+        let inside = self.home.open;
+        let mut open = self.settings.ribbon && !inside;
         Panel::top("ribbon")
             .exact_size(RIBBON)
             .resizable(false)
             .frame(frame(8, 0))
             .show_collapsible(ui, &mut open, |ui| self.ribbon_bar(ui));
-        self.settings.ribbon = open;
+        if !inside {
+            self.settings.ribbon = open;
+        }
+        if !self.hub.is_alone() {
+            Panel::top("tabs")
+                .exact_size(crate::tabs::TABS)
+                .resizable(false)
+                .frame(frame(8, 0))
+                .show(ui, |ui| self.tab_strip(ui));
+        }
+        if self.home.open {
+            CentralPanel::no_frame()
+                .frame(Frame::new().fill(t.canvas))
+                .show(ui, |ui| self.home_screen(ui));
+            return;
+        }
         Panel::bottom("status")
             .exact_size(26.0)
             .resizable(false)
@@ -524,6 +562,32 @@ impl App {
             ui.spacing_mut().item_spacing.y = 1.0;
             add(ui);
         });
+    }
+
+    /// Aviso mientras se arrastran archivos sobre la ventana.
+    pub fn drop_hint(&mut self) {
+        if self.ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let screen = self.ctx.content_rect();
+        let layer = egui::LayerId::new(egui::Order::Foreground, Id::unique("drop"));
+        let p = self.ctx.layer_painter(layer);
+        let t = Tokens::get(self.settings.dark);
+        p.rect_filled(screen, 0, t.canvas.gamma_multiply(0.8));
+        let r = screen.shrink(18.0);
+        let line = Stroke::new(2.0, t.accent);
+        p.rect_stroke(r, theme::RADIUS, line, StrokeKind::Inside);
+        let c = screen.center();
+        let i = Rect::from_center_size(c - vec2(0.0, 26.0), vec2(28.0, 28.0));
+        icons::paint(&p, i, Icon::Open, t.accent);
+        let text = self.t(S::DropHere);
+        p.text(
+            c + vec2(0.0, 12.0),
+            Align2::CENTER_CENTER,
+            text,
+            theme::strong(15.0),
+            t.text,
+        );
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -621,10 +685,7 @@ impl App {
                     ui.label(RichText::new(self.t(S::NoRecent)).color(t_muted(ui)));
                 }
                 for p in recent {
-                    let name = p
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
+                    let name = stem(&p);
                     let r = item(ui, Icon::Open, &name, "").on_hover_text(p.display().to_string());
                     if r.clicked() {
                         ui.close();
@@ -638,8 +699,13 @@ impl App {
             ui.separator();
             Self::submenu(ui, Icon::Library, self.t(S::Examples), |ui| {
                 prepare(ui, 300.0);
-                for e in examples::ALL {
-                    self.menu_entry(ui, Cmd::Example(e.id), self.t(e.name));
+                for g in examples::Group::ALL {
+                    Self::submenu(ui, Icon::Library, self.t(g.name()), |ui| {
+                        prepare(ui, 290.0);
+                        for e in examples::ALL.iter().filter(|e| e.group == g) {
+                            self.menu_entry(ui, Cmd::Example(e.id), self.t(e.name));
+                        }
+                    });
                 }
             });
             Self::submenu(ui, Icon::Export, self.t(S::Export), |ui| {
@@ -649,6 +715,8 @@ impl App {
                 }
             });
             ui.separator();
+            self.menu_item(ui, Cmd::Home);
+            self.menu_item(ui, Cmd::CloseTab);
             self.menu_item(ui, Cmd::Quit);
         });
         Popup::menu(&list[1]).show(|ui| {
@@ -685,6 +753,9 @@ impl App {
                 }
             });
             self.menu_item(ui, Cmd::FullScreen);
+            ui.separator();
+            self.menu_item(ui, Cmd::SaveView);
+            self.menu_item(ui, Cmd::Present);
         });
         Popup::menu(&list[3]).show(|ui| {
             prepare(ui, 240.0);
@@ -708,7 +779,7 @@ impl App {
             (RibbonTab::Data, S::TabData),
             (RibbonTab::Export, S::Export),
         ] {
-            let on = self.ribbon == tab && self.settings.ribbon;
+            let on = self.ribbon == tab && self.settings.ribbon && !self.home.open;
             let label = self.t(s);
             let font = if on {
                 theme::strong(12.5)
@@ -739,11 +810,12 @@ impl App {
                     Stroke::new(2.0, t.accent),
                 );
             }
-            if resp.double_clicked() {
+            if resp.double_clicked() && !self.home.open {
                 self.settings.ribbon ^= true;
             } else if resp.clicked() {
                 self.ribbon = tab;
                 self.settings.ribbon = true;
+                self.home.open = false;
             }
         }
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -858,6 +930,7 @@ impl App {
             Slot::Do(Cmd::Play) if self.is_playing() => S::Pause,
             Slot::Do(c) => c.short(),
             Slot::Presets => S::Presets,
+            Slot::Views => S::GoToView,
             Slot::Method => S::MethodLabel,
             Slot::Tolerance => S::Tolerances,
             Slot::Speed => S::Speed,
@@ -866,12 +939,7 @@ impl App {
     }
 
     fn slot_width(&self, ui: &Ui, s: &Slot) -> f32 {
-        let g = ui.painter().layout_no_wrap(
-            self.slot_text(s).into(),
-            FontId::proportional(11.0),
-            Color32::PLACEHOLDER,
-        );
-        (g.size().x + 14.0).max(52.0)
+        label_width(ui, self.slot_text(s)).max(52.0)
     }
 
     fn is_playing(&self) -> bool {
@@ -926,7 +994,7 @@ impl App {
         {
             folded += 1;
             let k = groups.len() - folded;
-            widths[k] = 74.0;
+            widths[k] = label_width(ui, self.t(groups[k].0)).max(74.0);
         }
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
@@ -998,6 +1066,21 @@ impl App {
                     if ui.ctx().text_edit_focused() {
                         ui.close();
                     }
+                }
+            }
+            Slot::Views => {
+                let names: Vec<String> = self.doc.views.iter().map(|v| v.name.clone()).collect();
+                let r = big(ui, w, Icon::Image, text, !names.is_empty(), false);
+                if names.is_empty() {
+                    r.on_hover_text(self.t(S::NoSavedViews));
+                } else {
+                    Popup::menu(&r).show(|ui| {
+                        ui.set_width(240.0);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for (k, n) in names.iter().enumerate() {
+                            self.menu_entry(ui, Cmd::View(k), n);
+                        }
+                    });
                 }
             }
             Slot::Presets => {

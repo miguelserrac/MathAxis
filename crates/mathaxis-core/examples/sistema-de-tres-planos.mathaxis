@@ -1,0 +1,259 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 2,
+  "app_version": "0.2.0",
+  "title": "sistema-de-tres-planos",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "2x + y + z = 4",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "translucent",
+        "opacity": 0.6,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -3.0,
+            4.0
+          ],
+          "y": [
+            -3.0,
+            4.0
+          ],
+          "z": [
+            -4.0,
+            5.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "e2",
+      "input": "x - y + 2z = 1",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "translucent",
+        "opacity": 0.6,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -3.0,
+            4.0
+          ],
+          "y": [
+            -3.0,
+            4.0
+          ],
+          "z": [
+            -4.0,
+            5.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "e3",
+      "input": "x + 2y - z = 3",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "translucent",
+        "opacity": 0.6,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -3.0,
+            4.0
+          ],
+          "y": [
+            -3.0,
+            4.0
+          ],
+          "z": [
+            -4.0,
+            5.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "e4",
+      "input": "A = [2, 1, 1; 1, -1, 2; 1, 2, -1]",
+      "visible": true,
+      "color": "#7BC67E",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
+    },
+    {
+      "id": "e5",
+      "input": "solve(A, [4, 1, 3])",
+      "visible": true,
+      "color": "#B48EAD",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
+    },
+    {
+      "id": "e6",
+      "input": "rref([2, 1, 1, 4; 1, -1, 2, 1; 1, 2, -1, 3])",
+      "visible": true,
+      "color": "#E5C07B",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
+    },
+    {
+      "id": "e7",
+      "input": "nota",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
+    }
+  ],
+  "parameters": [],
+  "view": {
+    "mode": "3d",
+    "space": "open",
+    "camera": {
+      "yaw": -52.0,
+      "pitch": 28.0,
+      "distance": 4.0,
+      "target": [
+        0,
+        0,
+        0
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
+      ]
+    },
+    "plane": {
+      "center": [
+        0.0,
+        0.0
+      ],
+      "width": 16.0
+    },
+    "clip_planes": [],
+    "coords": "cartesian"
+  },
+  "simulations": []
+}

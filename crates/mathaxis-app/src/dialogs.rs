@@ -7,7 +7,7 @@ use crate::{
     icons::Icon,
     movie::MovieDraft,
     recovery,
-    settings::GpuChoice,
+    settings::{Detail, GpuChoice},
     theme::{self, Tokens},
     widgets::{self, card, field, kv, section, segmented, Btn, Kind},
 };
@@ -375,7 +375,8 @@ impl App {
             Dialog::Syntax(_) => 640.0,
             Dialog::Mcp(_) => 540.0,
             Dialog::About(true) => 640.0,
-            Dialog::Settings | Dialog::Shortcuts => 440.0,
+            Dialog::Settings => 500.0,
+            Dialog::Shortcuts => 440.0,
             _ => 400.0,
         };
         let width = width.min(ctx.content_rect().width() - 60.0);
@@ -409,7 +410,7 @@ impl App {
 
     fn unsaved_dialog(&mut self, ui: &mut Ui, p: Pending, saving: bool) -> Next {
         title(ui, self.t(S::UnsavedChanges));
-        note(ui, self.t(S::UnsavedQuestion));
+        note(ui, &self.tf(S::UnsavedQuestion, &[&self.name()]));
         let (save, discard, cancel) = row(ui, |ui| {
             let b = |ui: &mut Ui, s, k| Btn::new(s).kind(k).height(28.0).show(ui).clicked();
             (
@@ -439,63 +440,105 @@ impl App {
         match footer(ui, self.t(S::Discard), self.t(S::RecoverButton), true) {
             (true, _) => {
                 recovery::discard(&p);
+                self.next_lost();
                 Next::Close
             }
             (_, true) => {
                 match project::load(&p) {
                     Ok(doc) => {
-                        self.load(doc, None);
-                        self.hub.session.lock().mark_unsaved();
-                        self.notify(self.t(S::Recovered));
+                        if self.load(doc, None) {
+                            self.hub.session.lock().mark_unsaved();
+                            self.notify(self.t(S::Recovered));
+                        }
                     }
                     Err(e) => self.error(e.text(self.lang())),
                 }
                 recovery::discard(&p);
+                self.next_lost();
                 Next::Close
             }
             _ => Next::Keep(Dialog::Recover(p)),
         }
     }
 
+    /// Una ventana con varios proyectos deja varias copias.
+    fn next_lost(&mut self) {
+        let next = self.safety.as_mut().and_then(recovery::Safety::take_lost);
+        self.dialog = next.map(Dialog::Recover);
+    }
+
     fn settings_dialog(&mut self, ui: &mut Ui) -> Next {
         let t = Tokens::of(ui);
         title(ui, self.t(S::Preferences));
         let mut s = self.settings.clone();
-        field(ui, self.t(S::Language), |ui| {
-            let items = [(Lang::Es, "Español"), (Lang::En, "English")];
-            segmented(ui, &mut s.lang, &items)
-        });
-        field(ui, self.t(S::Theme), |ui| {
-            let items = [(true, self.t(S::Dark)), (false, self.t(S::Light))];
-            segmented(ui, &mut s.dark, &items)
-        });
-        field(ui, self.t(S::UiScale), |ui| {
-            let items = [
-                (0.9, "90 %"),
-                (1.0, "100 %"),
-                (1.15, "115 %"),
-                (1.3, "130 %"),
-                (1.5, "150 %"),
-            ];
-            segmented(ui, &mut s.scale, &items)
-        });
-        field(ui, self.t(S::GpuPreference), |ui| {
-            let items = [
-                (GpuChoice::High, self.t(S::GpuHigh)),
-                (GpuChoice::Low, self.t(S::GpuLow)),
-            ];
-            segmented(ui, &mut s.gpu, &items)
-        });
-        let small = |ui: &mut Ui, s: &str| {
-            ui.label(RichText::new(s).size(11.0).color(t.muted));
+        let small = |ui: &mut Ui, s: S| {
+            ui.label(RichText::new(self.t(s)).size(11.0).color(t.muted));
         };
-        small(ui, self.t(S::GpuRestart));
-        ui.add_space(4.0);
-        ui.checkbox(&mut s.autosave, self.t(S::Autosave));
-        small(ui, self.t(S::AutosaveNote));
+        let h = (ui.ctx().content_rect().height() - 180.0).clamp(160.0, 560.0);
+        ScrollArea::vertical()
+            .max_height(h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                section(ui, self.t(S::LookSection));
+                field(ui, self.t(S::Language), |ui| {
+                    let items = [(Lang::Es, "Español"), (Lang::En, "English")];
+                    segmented(ui, &mut s.lang, &items)
+                });
+                field(ui, self.t(S::Theme), |ui| {
+                    let items = [(true, self.t(S::Dark)), (false, self.t(S::Light))];
+                    segmented(ui, &mut s.dark, &items)
+                });
+                field(ui, self.t(S::UiScale), |ui| {
+                    let items = [
+                        (0.9, "90 %"),
+                        (1.0, "100 %"),
+                        (1.15, "115 %"),
+                        (1.3, "130 %"),
+                        (1.5, "150 %"),
+                    ];
+                    segmented(ui, &mut s.scale, &items)
+                });
+                ui.checkbox(&mut s.contrast, self.t(S::HighContrast));
+                ui.checkbox(&mut s.accessible, self.t(S::AccessibleColors));
+                section(ui, self.t(S::ResultsSection));
+                field(ui, self.t(S::DigitsShown), |ui| {
+                    let items = [(4, "4"), (5, "5"), (7, "7"), (10, "10"), (14, "14")];
+                    segmented(ui, &mut s.digits, &items)
+                });
+                small(ui, S::DigitsNote);
+                field(ui, self.t(S::ExactAs), |ui| {
+                    let items = [
+                        (false, self.t(S::AsFractions)),
+                        (true, self.t(S::AsDecimals)),
+                    ];
+                    segmented(ui, &mut s.decimals, &items)
+                });
+                small(ui, S::ExactNote);
+                section(ui, self.t(S::GraphicsSection));
+                field(ui, self.t(S::QualityLabel), |ui| {
+                    let items = [
+                        (Detail::Low, self.t(S::QualityLow)),
+                        (Detail::Medium, self.t(S::QualityMedium)),
+                        (Detail::High, self.t(S::QualityHigh)),
+                    ];
+                    segmented(ui, &mut s.detail, &items)
+                });
+                field(ui, self.t(S::GpuPreference), |ui| {
+                    let items = [
+                        (GpuChoice::High, self.t(S::GpuHigh)),
+                        (GpuChoice::Low, self.t(S::GpuLow)),
+                    ];
+                    segmented(ui, &mut s.gpu, &items)
+                });
+                small(ui, S::GpuRestart);
+                section(ui, self.t(S::StartSection));
+                ui.checkbox(&mut s.welcome, self.t(S::ShowHome));
+                ui.checkbox(&mut s.autosave, self.t(S::Autosave));
+                small(ui, S::AutosaveNote);
+            });
         if s != self.settings {
             self.settings = s;
-            self.apply_theme();
+            self.apply_look();
             self.ctx.set_zoom_factor(self.settings.scale);
         }
         self.close_row(ui, Dialog::Settings)
@@ -611,6 +654,15 @@ impl App {
                 for (k, c) in actions::viewer() {
                     kv(ui, self.t(c.label()), &keys_text(&k, l));
                 }
+                section(ui, self.t(S::ShowSection));
+                for (a, b) in [
+                    (S::ShowKeyNext, S::ShowDoesNext),
+                    (S::ShowKeyPrev, S::ShowDoesPrev),
+                    (S::ShowKeyPlay, S::ShowDoesPlay),
+                    (S::ShowKeyEnd, S::ShowDoesEnd),
+                ] {
+                    kv(ui, self.t(a), self.t(b));
+                }
                 section(ui, self.t(S::MouseSection));
                 for (a, b) in [
                     (S::MouseDrag, S::MouseDragDoes),
@@ -619,6 +671,14 @@ impl App {
                     (S::MouseWheel, S::MouseWheelDoes),
                     (S::MouseClick, S::MouseClickDoes),
                     (S::MouseDouble, S::MouseDoubleDoes),
+                ] {
+                    kv(ui, self.t(a), self.t(b));
+                }
+                section(ui, self.t(S::TouchSection));
+                for (a, b) in [
+                    (S::TouchPinch, S::TouchPinchDoes),
+                    (S::TouchPan, S::TouchPanDoes),
+                    (S::TouchTurn, S::TouchTurnDoes),
                 ] {
                     kv(ui, self.t(a), self.t(b));
                 }

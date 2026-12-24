@@ -1,13 +1,15 @@
 //! Todos los ejemplos se abren, son válidos y vuelven a guardarse igual.
 
-use mathaxis_core::{examples, project, Model};
+use mathaxis_core::{examples, project, Lang, Model};
 
 #[test]
 fn every_example_is_valid() {
-    assert_eq!(examples::ALL.len(), 13);
+    assert_eq!(examples::ALL.len(), 42);
     for e in examples::ALL {
-        let doc = e.document();
+        let doc = e.document(Lang::Es);
         assert!(!doc.expressions.is_empty(), "{}", e.id);
+        let en = e.document(Lang::En);
+        assert_ne!(en.expressions, doc.expressions, "{}: sin nota", e.id);
         let m = Model::build(&doc);
         for (r, x) in m.rows.iter().zip(&doc.expressions) {
             assert!(r.error.is_none(), "{}: {} {:?}", e.id, x.input, r.error);
@@ -43,7 +45,7 @@ fn projects_of_the_first_version_still_open() {
         };
         assert_eq!(doc.view.space, want, "{path:?}");
         let id = path.file_stem().unwrap().to_str().unwrap();
-        let now = examples::find(id).unwrap().document();
+        let now = examples::find(id).unwrap().document(Lang::Es);
         let m = Model::build(&doc);
         assert!(m.rows.iter().all(|r| r.error.is_none()), "{path:?}");
         assert_eq!(doc.parameters, now.parameters, "{path:?}");

@@ -324,8 +324,8 @@ impl Resolver<'_> {
         let names = e.vars();
         let mut ends = Vec::new();
         for n in &names {
-            match self.env.sliders.get(n) {
-                Some(s) => ends.push(*s),
+            match self.travel(n) {
+                Some(s) => ends.push(s),
                 None => return Err(Msg::with(S::ListEnds, [n.to_string()])),
             }
         }

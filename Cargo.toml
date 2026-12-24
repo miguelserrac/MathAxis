@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
 authors = ["Miguel Serra Cortés <miseco.usa@gmail.com>"]
@@ -19,7 +19,7 @@ mathaxis-geometry = { path = "crates/mathaxis-geometry" }
 mathaxis-render = { path = "crates/mathaxis-render" }
 mathaxis-mcp = { path = "crates/mathaxis-mcp" }
 
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts", "links", "accesskit"] }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "x11", "wayland", "default_fonts", "links", "accesskit", "clipboard"] }
 egui = "0.38.1"
 egui-wgpu = { version = "0.38.1", default-features = false }
 egui_kittest = { version = "0.38.1", features = ["eframe", "wgpu"] }

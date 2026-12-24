@@ -92,7 +92,7 @@ impl Item {
         let row = &doc.expressions[i];
         let s = &row.style;
         let by = s.paint().and_then(|t| m.tint(&kind, t).ok());
-        let c = crate::plane::hex(&row.color);
+        let c = crate::plane::ink(&row.color);
         Some(Item {
             name: row.input.clone(),
             all: crate::pieces::members(&m.rows[i].kind, v),

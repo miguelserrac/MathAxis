@@ -51,8 +51,11 @@ confirmación la primera vez que se ejecutan.
 3. Con la fila seleccionada, abre **Cálculo** y pulsa **Plano tangente**.
 4. Arrastra el visor para girar la escena y usa la rueda para acercarte.
 
-El menú **Archivo → Ejemplos** trae trece escenas listas para explorar, desde un
-toro paramétrico hasta un péndulo doble.
+La pantalla de inicio reúne los proyectos recientes y una galería con 42 ejemplos,
+desde un toro paramétrico hasta la ecuación del calor. Se vuelve a ella desde
+**Archivo → Pantalla de inicio**.
+
+![Galería de ejemplos de la pantalla de inicio](docs/mathaxis-home.png)
 
 ## Qué se puede escribir
 
@@ -202,7 +205,19 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
   cuerpos, SIR, mapa logístico, calor, cuerda vibrante, Burgers, membrana, Laplace y
   Gray-Scott, listos para usar.
 
-![Retrato de fases en el tema claro](docs/mathaxis-light.png)
+![Conjunto de Mandelbrot en el tema claro](docs/mathaxis-light.png)
+
+### Proyectos y presentación
+
+- Varios proyectos a la vez, en pestañas. Cada uno conserva su historial, su
+  simulación y su copia de recuperación.
+- **Vistas guardadas**: la cámara, el plano y las filas ocultas, con un nombre.
+- **Modo presentación** (`F5`): recorre las vistas a pantalla completa. Se puede girar,
+  acercar y reproducir sin que el proyecto cambie.
+- Los proyectos, las tablas y los datos se abren soltándolos en la ventana.
+- Gestos táctiles: pellizcar para acercarse, dos dedos para desplazarse y girar.
+- Preferencias de cifras mostradas, fracciones o decimales, calidad gráfica, tamaño de
+  la interfaz, colores distinguibles con daltonismo y alto contraste.
 
 ### Exportación
 
@@ -220,6 +235,7 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 - La búsqueda de primitivas es por reglas: puede no encontrar una que exista. En ese
   caso lo dice y queda la integral numérica.
+- Puede haber hasta 24 proyectos abiertos y 100 vistas guardadas en cada uno.
 - Una lista tiene como mucho 1000 elementos y dibuja hasta 200 curvas o 24
   superficies a la vez.
 - La variable compleja y la unidad `i` solo existen en las filas `complex:`, donde los
@@ -251,6 +267,8 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 | `Ctrl+K` | Buscar acciones, expresiones y ejemplos |
 | `Ctrl+N` / `Ctrl+O` | Nuevo / abrir |
 | `Ctrl+S` / `Ctrl+Mayús+S` | Guardar / guardar como |
+| `Ctrl+W` | Cerrar el proyecto |
+| `Ctrl+Tab` / `Ctrl+Mayús+Tab` | Proyecto siguiente / anterior |
 | `Ctrl+Z` / `Ctrl+Y` | Deshacer / rehacer |
 | `Ctrl+D` | Duplicar la expresión |
 | `Ctrl+E` | Exportar la malla |
@@ -260,6 +278,7 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 | `F` / `Mayús+F` | Encuadrar todo / la selección, con el visor enfocado |
 | `Espacio` | Reproducir, con el visor enfocado |
 | `F1` / `F11` | Sintaxis / pantalla completa |
+| `F5` | Presentar las vistas guardadas. `→` y `←` las recorren, `P` reproduce y `Esc` termina |
 
 ## Servidor MCP
 
@@ -305,9 +324,9 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 | Cálculo | `evaluate`, `differentiate`, `simplify`, `taylor_series`, `integrate`, `integrate_symbolic`, `limit`, `series`, `solve`, `find_features`, `linear_algebra` |
 | Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section`, `lyapunov`, `basins`, `solve_pde` |
 | Datos | `import_data`, `fit_model` |
-| Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `set_section`, `capture_view` |
+| Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `set_section`, `save_view`, `show_view`, `remove_view`, `present`, `capture_view` |
 | Exportación | `export_image`, `export_animation`, `export_mesh`, `export_data`, `export_report` |
-| Proyecto | `open_project`, `save_project`, `load_example`, `batch`, `undo`, `redo` |
+| Proyecto | `new_project`, `open_project`, `save_project`, `list_projects`, `switch_project`, `close_project`, `load_example`, `batch`, `undo`, `redo` |
 
 ## Compilar desde el código
 

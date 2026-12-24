@@ -55,6 +55,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "dumpbin no pudo leer $exe" }
             if ($deps -match 'VCRUNTIME140') { throw "$exe depende de VCRUNTIME140" }
           }
+          if (-not (cargo tree -p mathaxis-app -e normal -i arboard | Select-String '^arboard')) {
+            throw 'La aplicación no incluye el portapapeles del sistema'
+          }
           $answer = & dist/mathaxis-mcp.exe --version
           if ($LASTEXITCODE -ne 0 -or $answer -notmatch '^mathaxis-mcp \d') { throw "Respuesta inesperada: $answer" }
           $p = Start-Process dist/MathAxis.exe -ArgumentList '--captura', 'crates/mathaxis-core/examples/plano-tangente.mathaxis', 'captura.png' -PassThru -Wait

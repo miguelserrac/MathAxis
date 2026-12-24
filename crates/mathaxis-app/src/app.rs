@@ -11,7 +11,7 @@ use crate::{
     formula::widget::State,
     list::Shown,
     palette::PaletteState,
-    recovery::Recovery,
+    recovery::Safety,
     remote::Look,
     revive::{Health, Slot},
     settings::Settings,
@@ -32,7 +32,7 @@ use mathaxis_core::{
     strings::fill,
     Command, Lang, Msg, Session, S,
 };
-use mathaxis_mcp::{Hub, McpConfig, McpServer};
+use mathaxis_mcp::{Hub, McpConfig, McpServer, Present};
 use mathaxis_numeric::Control;
 use mathaxis_render::Renderer;
 use parking_lot::Mutex;
@@ -64,7 +64,8 @@ pub enum Pick {
 pub enum Event {
     Picked(Pick, PathBuf),
     Opened(PathBuf, Box<Result<Document, Msg>>),
-    Saved(PathBuf, Arc<Document>),
+    /// Proyecto guardado, dónde y con qué contenido.
+    Saved(u64, PathBuf, Arc<Document>),
     Exported(PathBuf),
     Pixels(egui::ColorImage),
     Mesh(u64, Box<Result<export::Prepared, Msg>>),
@@ -75,7 +76,8 @@ pub enum Event {
 /// Acción aplazada hasta resolver los cambios sin guardar.
 #[derive(Clone, Debug)]
 pub enum Pending {
-    Cmd(Cmd),
+    /// Cierra la pestaña de un proyecto.
+    Close(u64),
     Quit,
 }
 
@@ -127,6 +129,8 @@ pub struct App {
     pub hub: Arc<Hub>,
     /// Documento que se dibuja en este fotograma.
     pub doc: Arc<Document>,
+    /// El mismo sin la vista de una presentación.
+    pub base: Arc<Document>,
     pub engine: Engine,
     pub renderer: Renderer,
     pub gpu: egui_wgpu::RenderState,
@@ -165,7 +169,13 @@ pub struct App {
     pub icon: egui::TextureHandle,
     pub frame_ms: f32,
     pub memory: (Instant, usize),
-    pub recovery: Option<Recovery>,
+    pub safety: Option<Safety>,
+    pub home: crate::home::Home,
+    pub show: Option<crate::show::Show>,
+    /// Estado de los proyectos que no están a la vista.
+    pub(crate) desks: HashMap<u64, crate::tabs::Desk>,
+    /// Proyectos que se dejan sin guardar al cerrar la ventana.
+    pub(crate) leaving: HashSet<u64>,
     /// Acciones del menú Editar que se entregan al campo que tiene el cursor.
     pub inject: Vec<egui::Event>,
     /// Momento del último cambio de texto, para agrupar los de deshacer.
@@ -173,7 +183,7 @@ pub struct App {
     /// Filas dibujables del fotograma anterior.
     /// Número de objetos, el primero y la vista que le corresponde.
     drawables: (usize, Option<String>, ViewMode),
-    quitting: bool,
+    pub(crate) quitting: bool,
     /// Título que ya tiene la ventana.
     shown_title: String,
     pub health: Arc<Health>,
@@ -238,6 +248,7 @@ impl App {
         let mut app = Self {
             hub: Arc::new(Hub::new(repaint.clone())),
             doc: Arc::default(),
+            base: Arc::default(),
             engine,
             renderer: Renderer::new(&gpu.device, &gpu.queue, move || r()),
             backend: backend.into(),
@@ -268,7 +279,11 @@ impl App {
             icon: ctx.load_texture("icon", image, egui::TextureOptions::LINEAR),
             frame_ms: 16.7,
             memory: (Instant::now(), 0),
-            recovery: None,
+            safety: None,
+            home: Default::default(),
+            show: None,
+            desks: HashMap::new(),
+            leaving: HashSet::new(),
             inject: Vec::new(),
             typed: None,
             drawables: Default::default(),
@@ -290,14 +305,14 @@ impl App {
             gpu,
             ctx,
         };
-        app.apply_theme();
+        app.apply_look();
         app.ctx.set_zoom_factor(app.settings.scale);
         let heir = start.heir.lock().take();
         let revived = heir.is_some();
         if let Some(h) = heir {
-            *app.hub.session.lock() = h.session;
+            app.hub.put_projects(h.projects);
             *app.hub.log.lock() = h.log;
-            app.recovery = h.recovery;
+            app.safety = h.safety;
             let text = app.t(S::WindowRestored).to_owned();
             app.push_notice(text, false, false);
         } else {
@@ -305,9 +320,10 @@ impl App {
         }
         if !start.quiet {
             if !revived {
-                app.recovery = Recovery::start();
+                app.safety = Safety::start();
+                app.home.open = app.settings.welcome && start.open.is_none();
             }
-            if let Some(f) = app.recovery.as_mut().and_then(Recovery::take_lost) {
+            if let Some(f) = app.safety.as_mut().and_then(Safety::take_lost) {
                 app.dialog = Some(Dialog::Recover(f));
             }
             app.restart_server();
@@ -319,7 +335,13 @@ impl App {
         Ok(app)
     }
 
-    pub fn apply_theme(&self) {
+    /// Pone al día lo que depende del tema, el contraste y los colores.
+    pub fn apply_look(&mut self) {
+        crate::theme::set_contrast(self.settings.contrast);
+        crate::theme::set_accessible(self.settings.accessible);
+        crate::theme::style(&self.ctx);
+        self.engine.set_decimals(self.settings.decimals);
+        self.shown.clear();
         self.ctx.set_theme(if self.settings.dark {
             egui::Theme::Dark
         } else {
@@ -383,13 +405,17 @@ impl App {
     pub fn refresh(&mut self) {
         let project = {
             let s = self.hub.session.lock();
-            self.doc = s.doc().clone();
+            self.base = s.doc().clone();
             s.project()
+        };
+        self.doc = match self.show.as_mut().filter(|_| project == self.project) {
+            Some(s) => s.dress(&self.base),
+            None => self.base.clone(),
         };
         self.engine.update(&self.doc);
         if project != self.project {
-            self.project = project;
-            self.new_project();
+            let old = std::mem::replace(&mut self.project, project);
+            self.new_project(old);
         }
         if self
             .selected
@@ -422,6 +448,9 @@ impl App {
 
     /// Cambia la vista. Los ajustes seguidos forman un solo paso.
     pub fn view(&mut self, f: impl FnOnce(&mut View)) {
+        if self.show.is_some() {
+            return self.navigate(f);
+        }
         let mut v = self.hub.session.lock().doc().view.clone();
         f(&mut v);
         self.run(Command::SetView(Box::new(v)), S::ChangeView);
@@ -429,6 +458,12 @@ impl App {
 
     /// Navegación con el ratón: no entra en el historial.
     pub fn navigate(&mut self, f: impl FnOnce(&mut View)) {
+        if let Some(s) = &mut self.show {
+            if s.steer(f) {
+                self.ctx.request_repaint();
+            }
+            return;
+        }
         let mut s = self.hub.session.lock();
         let mut v = s.doc().view.clone();
         f(&mut v);
@@ -614,12 +649,8 @@ impl App {
     // --- Archivos ----------------------------------------------------------
 
     pub fn name(&self) -> String {
-        let file = self.path();
-        match file.as_ref().and_then(|p| p.file_stem()) {
-            Some(s) => s.to_string_lossy().into_owned(),
-            None if !self.doc.title.is_empty() => self.doc.title.clone(),
-            None => self.t(S::Untitled).into(),
-        }
+        let name = self.hub.session.lock().name();
+        name.unwrap_or_else(|| self.t(S::Untitled).into())
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -635,21 +666,9 @@ impl App {
         self.hub.session.lock().file()
     }
 
-    /// Sustituye el proyecto abierto.
-    pub fn load(&mut self, doc: Document, path: Option<PathBuf>) {
-        self.hub.session.lock().open(doc, path);
-        self.refresh();
-        if let Some(r) = &mut self.recovery {
-            r.clear();
-        }
-    }
-
     /// Olvida lo que pertenecía al proyecto anterior.
-    fn new_project(&mut self) {
-        self.hub.animated.lock().clear();
-        self.engine.play.clear();
-        self.engine.trails.clear();
-        self.selected = self.doc.expressions.first().map(|r| r.id.clone());
+    fn new_project(&mut self, old: u64) {
+        self.change_desk(old);
         self.editing = None;
         self.editors.clear();
         self.sheet = Default::default();
@@ -685,11 +704,14 @@ impl App {
     }
 
     fn save_to(&mut self, path: PathBuf) {
-        let doc = self.hub.session.lock().doc().clone();
+        let (id, doc) = {
+            let s = self.hub.session.lock();
+            (s.project(), s.doc().clone())
+        };
         let lang = self.lang();
         self.spawn(move || {
             Some(match project::save(&path, &doc) {
-                Ok(()) => Event::Saved(path, doc),
+                Ok(()) => Event::Saved(id, path, doc),
                 Err(e) => Event::Failed(e.text(lang)),
             })
         });
@@ -805,23 +827,23 @@ impl App {
             Event::Opened(p, r) => match *r {
                 Ok(doc) => {
                     self.settings.remember(&p);
-                    self.load(doc, Some(p));
-                    let t = self.tf(S::Opened, &[&self.name()]);
-                    self.notify(t);
+                    if self.load(doc, Some(p)) {
+                        let t = self.tf(S::Opened, &[&self.name()]);
+                        self.notify(t);
+                    }
                 }
                 Err(e) => {
                     self.settings.recent.retain(|r| *r != p);
                     self.error(e.text(l));
                 }
             },
-            Event::Saved(p, doc) => {
-                self.hub.session.lock().mark_saved_as(doc);
-                if let Some(r) = &mut self.recovery {
-                    r.clear();
-                }
+            Event::Saved(id, p, doc) => {
                 self.settings.remember(&p);
                 let t = self.tf(S::SavedTo, &[&p.display().to_string()]);
-                self.hub.session.lock().set_file(Some(p));
+                self.hub.with_project(id, |s| {
+                    s.mark_saved_as(doc);
+                    s.set_file(Some(p));
+                });
                 self.notify(t);
                 if let Some(Dialog::Unsaved(after, true)) = self.dialog.take() {
                     self.resume(after);
@@ -905,18 +927,6 @@ impl App {
         let (doc, play) = (self.doc.clone(), self.engine.play.clone());
         let trails = self.engine.trails.clone();
         move || crate::capture::shoot_with(&d, &q, &doc, &play, &trails, &shot)
-    }
-
-    /// Continúa la acción aplazada por cambios sin guardar.
-    pub fn resume(&mut self, p: Pending) {
-        self.hub.session.lock().mark_saved();
-        match p {
-            Pending::Cmd(c) => self.exec(c),
-            Pending::Quit => {
-                self.quitting = true;
-                self.ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
-        }
     }
 
     // --- Acciones ----------------------------------------------------------
@@ -1029,26 +1039,40 @@ impl App {
             self.error(self.t(why));
             return;
         }
-        // Sustituir el proyecto descarta el trabajo: se pide confirmación.
-        if matches!(c, Cmd::New | Cmd::Open | Cmd::OpenPath(_) | Cmd::Example(_)) && self.is_dirty()
-        {
-            self.dialog = Some(Dialog::Unsaved(Pending::Cmd(c), false));
-            return;
+        // Lo que actúa sobre el proyecto lo pone a la vista.
+        if !c.is_general() {
+            self.home.open = false;
         }
         match c {
             Cmd::New => {
-                self.load(new_document(), None);
-                self.focus = self.doc.expressions.first().map(|r| r.id.clone());
+                if self.load(new_document(), None) {
+                    self.focus = self.doc.expressions.first().map(|r| r.id.clone());
+                }
             }
             Cmd::Open => self.pick(Pick::Open),
-            Cmd::OpenPath(p) => self.open_path(&p),
+            Cmd::OpenPath(p) => {
+                let list = self.hub.projects();
+                match list.iter().position(|x| x.file.as_ref() == Some(&p)) {
+                    // Ya está abierto: se pasa a él sin perder sus cambios.
+                    Some(k) if !list[k].active || list[k].dirty => self.show_tab(k),
+                    _ => self.open_path(&p),
+                }
+            }
+            Cmd::CloseTab => {
+                let k = self.hub.projects().iter().position(|p| p.active);
+                self.close_tab(k.unwrap_or(0));
+            }
+            Cmd::NextTab => self.turn_tab(1),
+            Cmd::PrevTab => self.turn_tab(-1),
+            Cmd::Home => self.home.open ^= true,
+            Cmd::SaveView => self.save_current_view(),
+            Cmd::View(k) => self.go_to_view(k),
+            Cmd::Present => self.present(Present::Start),
             Cmd::Save => self.save(),
             Cmd::SaveAs => self.pick(Pick::SaveAs),
             Cmd::Example(id) => {
                 if let Some(e) = examples::find(id) {
-                    let mut doc = e.document();
-                    doc.title = self.t(e.name).into();
-                    self.load(doc, None);
+                    self.load(e.document(self.lang()), None);
                 }
             }
             Cmd::Quit => self.ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -1113,7 +1137,7 @@ impl App {
             Cmd::Mode(m) => self.view(|v| v.mode = m),
             Cmd::Theme => {
                 self.settings.dark ^= true;
-                self.apply_theme();
+                self.apply_look();
             }
             Cmd::Language => {
                 self.settings.lang = match self.settings.lang {
@@ -1619,8 +1643,14 @@ impl App {
                 }
             }
         }
+        if self.show.is_some() {
+            return;
+        }
         let modal = self.dialog.is_some();
         let text = self.ctx.text_edit_focused();
+        if !modal && !text && self.editing.is_some() {
+            self.paste_over_formula();
+        }
         for (k, cmd) in actions::global() {
             // En un campo de texto normal, deshacer y duplicar son del campo.
             if text && matches!(cmd, Cmd::Undo | Cmd::Redo | Cmd::Duplicate) {
@@ -1630,7 +1660,7 @@ impl App {
                 self.exec(cmd);
             }
         }
-        if modal || self.palette.open || self.is_typing() {
+        if modal || self.palette.open || self.home.open || self.is_typing() {
             return;
         }
         for (k, cmd) in actions::viewer() {
@@ -1672,6 +1702,29 @@ impl App {
         }
     }
 
+    /// Con el cursor en una fórmula, un bloque de celdas sigue siendo una tabla:
+    /// leído como texto, `1` y `2` en dos columnas darían `12`. Sin tabuladores
+    /// solo se toma así en una fila vacía.
+    fn paste_over_formula(&mut self) {
+        let blank = self.blank_row().map(|i| &self.doc.expressions[i].id);
+        let blank = blank == self.editing.as_ref();
+        let mut found = None;
+        self.ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Paste(t) if blank || t.contains('\t') => {
+                    let table = crate::sheet::looks_like_table(t);
+                    let taken = table.is_some();
+                    found = table.or(found.take());
+                    !taken
+                }
+                _ => true,
+            });
+        });
+        if let Some(i) = found {
+            self.add_import(i);
+        }
+    }
+
     fn count_drawables(&self) -> (usize, Option<String>, ViewMode) {
         let m = &self.engine.model;
         let first = m.drawable().next().map(|r| r.id.clone());
@@ -1686,6 +1739,9 @@ impl App {
     /// Al dibujar el primer objeto se pasa a la vista que le corresponde. Si es
     /// un sistema y gana una tercera ecuación, la vista también lo sigue.
     fn follow_dimension(&mut self) {
+        if self.show.is_some() {
+            return;
+        }
         let n = self.count_drawables();
         let old = &self.drawables;
         let first = old.0 == 0 && n.0 > 0;
@@ -1736,14 +1792,17 @@ impl App {
         }
         self.refresh();
         self.attend();
+        self.tidy_home();
+        self.advance_show();
+        self.refresh();
         self.follow_dimension();
         self.shortcuts();
         self.advance(dt);
         self.refresh();
 
-        let dropped = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()));
-        if let Some(p) = dropped {
-            self.exec(Cmd::OpenPath(p));
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            self.drop_file(f.path().to_owned());
         }
         let live: HashSet<&str> = self.doc.expressions.iter().map(|r| r.id.as_str()).collect();
         self.editors.retain(|k, _| live.contains(k.as_str()));
@@ -1773,11 +1832,8 @@ impl App {
             self.saved_settings = self.settings.clone();
         }
         if self.settings.autosave {
-            let dirty = self.is_dirty();
-            if let Some(r) = &mut self.recovery {
-                if let Some(wait) = r.tick(&self.doc, dirty) {
-                    ctx.request_repaint_after(wait);
-                }
+            if let Some(wait) = self.safety.as_mut().and_then(|s| s.tick(&self.hub)) {
+                ctx.request_repaint_after(wait);
             }
         }
         let title = self.title();
@@ -1786,9 +1842,13 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.shown_title = title;
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.is_dirty() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.hub.projects().iter().any(|p| p.dirty)
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.dialog = Some(Dialog::Unsaved(Pending::Quit, false));
+            self.leaving.clear();
+            self.leave();
         }
     }
 
@@ -1831,6 +1891,23 @@ impl App {
         }
         if busy {
             self.ctx.request_repaint();
+        }
+    }
+
+    /// Abre un proyecto o añade los datos de un archivo que se suelta.
+    fn drop_file(&mut self, p: PathBuf) {
+        let kind = p.extension().map(|e| e.to_string_lossy().to_lowercase());
+        match kind.as_deref() {
+            Some(project::EXTENSION) => self.exec(Cmd::OpenPath(p)),
+            Some("csv" | "tsv" | "txt" | "json") => {
+                self.home.open = false;
+                self.import_file(p);
+            }
+            _ => {
+                let name = p.file_name().unwrap_or(p.as_os_str()).to_string_lossy();
+                let t = self.tf(S::BadDrop, &[&name]);
+                self.error(t);
+            }
         }
     }
 
@@ -1886,7 +1963,16 @@ impl eframe::App for App {
             return;
         }
         self.tick();
+        if self.show.is_some() {
+            let t = crate::theme::Tokens::of(ui);
+            egui::CentralPanel::no_frame()
+                .frame(egui::Frame::new().fill(t.canvas))
+                .show(ui, |ui| self.viewer(ui));
+            self.show_notices();
+            return;
+        }
         self.panels(ui);
+        self.drop_hint();
         self.show_dialogs();
         self.show_palette();
         self.show_notices();
@@ -1917,8 +2003,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         self.server = None;
-        if let Some(r) = &mut self.recovery {
-            r.finish();
+        if let Some(s) = &mut self.safety {
+            s.finish();
         }
     }
 }

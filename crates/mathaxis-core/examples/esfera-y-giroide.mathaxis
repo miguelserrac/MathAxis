@@ -10,9 +10,22 @@
       "visible": true,
       "color": "#5AA9E6",
       "style": {
+        "width": 2.5,
+        "dash": "solid",
         "fill": "translucent",
         "opacity": 0.22,
-        "grid": false
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": false,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
       }
     },
     {
@@ -21,56 +34,107 @@
       "visible": true,
       "color": "#F57C24",
       "style": {
-        "grid": false
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": false,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
       }
+    },
+    {
+      "id": "e3",
+      "input": "nota",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
     }
   ],
   "parameters": [
     {
       "name": "R",
-      "value": 4,
-      "min": 1,
-      "max": 5,
+      "value": 4.0,
+      "min": 1.0,
+      "max": 5.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     },
     {
       "name": "k",
       "value": 1.8,
       "min": 0.5,
-      "max": 3,
+      "max": 3.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     }
   ],
   "view": {
     "mode": "3d",
-    "bounds": {
-      "x": [
-        -5,
-        5
-      ],
-      "y": [
-        -5,
-        5
-      ],
-      "z": [
-        -5,
-        5
-      ]
-    },
+    "space": "open",
     "camera": {
-      "yaw": -52,
-      "pitch": 27,
+      "yaw": -52.0,
+      "pitch": 27.0,
       "distance": 3.111,
       "target": [
-        0,
-        0,
-        0
+        0.0,
+        0.0,
+        0.0
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
       ]
-    }
+    },
+    "plane": {
+      "center": [
+        0.0,
+        0.0
+      ],
+      "width": 16.0
+    },
+    "clip_planes": [],
+    "coords": "cartesian"
   },
   "simulations": []
 }

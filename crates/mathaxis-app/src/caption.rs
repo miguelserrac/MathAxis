@@ -4,7 +4,7 @@ use crate::{
     engine::{eye_of, Engine, Range3},
     formula::{self, layout::Piece as Bit, Layout},
     pieces::{self, value, Piece, Prim},
-    plane::{hex, visible},
+    plane::{ink, visible},
     theme::Tokens,
 };
 use egui::{pos2, vec2, Painter, Pos2, Rect, Stroke, Vec2};
@@ -267,7 +267,7 @@ pub fn paint(
             continue;
         };
         let row = &doc.expressions[*i];
-        let color = visible(hex(&row.color), t.is_dark());
+        let color = visible(ink(&row.color), t.is_dark());
         let half = vec2(l.width, l.height()) / 2.0;
         let mid = match spot {
             Spot::Beside(q) => {

@@ -241,9 +241,9 @@ impl Resolver<'_> {
     ) -> Res<Expr> {
         let mut top = f64::NEG_INFINITY;
         if let [v] = &hi.vars().into_iter().collect::<Vec<_>>()[..] {
-            if let Some([a, b]) = self.env.sliders.get(v) {
+            if let Some([a, b]) = self.travel(v) {
                 for x in [a, b] {
-                    let y = crate::program::eval_const(hi, &|_| Some(*x))?;
+                    let y = crate::program::eval_const(hi, &|_| Some(x))?;
                     top = top.max(y);
                 }
             }
@@ -277,6 +277,18 @@ impl Resolver<'_> {
         })
     }
 
+    /// Recorrido del control de un parámetro. Uno que aún no existe se creará con
+    /// el recorrido de fábrica.
+    pub(super) fn travel(&self, v: &Sym) -> Option<[f64; 2]> {
+        let env = &self.env;
+        let known = env.params.contains(v)
+            || env.fitted.contains_key(v)
+            || env.data.contains_key(v)
+            || matches!(&**v, "x" | "y" | "z");
+        let fresh = || (!known).then_some([-10.0, 10.0]);
+        env.sliders.get(v).copied().or_else(fresh)
+    }
+
     /// Grado de un desarrollo: un entero o un parámetro.
     pub(super) fn taylor(&mut self, f: &Expr, var: &Sym, at: &Expr, n: &Expr) -> Res<Expr> {
         let bad = || Msg::with(S::BadTaylorOrder, [calculus::MAX_TAYLOR.to_string()]);
@@ -290,7 +302,7 @@ impl Resolver<'_> {
         let v = n.vars();
         let top = v
             .iter()
-            .filter_map(|v| self.env.sliders.get(v))
+            .filter_map(|v| self.travel(v))
             .map(|r| r[1])
             .fold(f64::NAN, f64::max);
         if v.len() != 1 || !matches!(n, Expr::Var(_)) || top.is_nan() {

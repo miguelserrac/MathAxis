@@ -1,7 +1,7 @@
 //! Herramientas de proyecto e historial.
 
 use super::*;
-use crate::paths;
+use crate::{hub::MAX_PROJECTS, paths};
 use mathaxis_core::{document::Document, examples, project};
 use serde_json::json;
 use std::path::Path;
@@ -31,6 +31,35 @@ pub fn tools() -> Vec<Tool> {
             example,
         ),
         tool(
+            "new_project",
+            "New project",
+            Effect::Files,
+            "Start an empty project in its own tab and show it. The others stay open.",
+            fresh,
+        ),
+        tool(
+            "list_projects",
+            "List open projects",
+            Effect::Read,
+            "List the projects open in tabs. Every other tool works on the active one.",
+            projects,
+        ),
+        tool(
+            "switch_project",
+            "Switch project",
+            Effect::Files,
+            "Show another open project, by its index in list_projects.",
+            show_project,
+        ),
+        tool(
+            "close_project",
+            "Close project",
+            Effect::Files,
+            "Close an open project, the active one by default. Refuses to lose unsaved changes \
+             unless discard_unsaved is true.",
+            close,
+        ),
+        tool(
             "undo",
             "Undo",
             Effect::Edit,
@@ -52,25 +81,120 @@ fn switch(
     c: &Ctx,
     doc: Document,
     file: Option<PathBuf>,
-    discard: bool,
+    (discard, new_tab): (bool, bool),
     tool: &str,
 ) -> Result<Value, String> {
+    if new_tab {
+        let mut doc = doc;
+        doc.validate().map_err(fail)?;
+        let mut s = Session::default();
+        s.open(doc, file);
+        add_tab(c, s)?;
+        return Ok(brief(&c.hub.session.lock()));
+    }
     let mut s = c.hub.session.lock();
     if s.is_dirty() && !discard {
         return Err(
             "The open project has unsaved changes. Save it with save_project or pass \
-             discard_unsaved: true."
+             discard_unsaved: true, or new_tab: true to keep it open."
                 .into(),
         );
     }
     s.switch(doc, file, label(tool)).map_err(fail)?;
+    Ok(brief(&s))
+}
+
+fn brief(s: &Session) -> Value {
     let d = s.doc();
-    Ok(json!({
+    json!({
         "title": d.title,
         "file": s.file(),
         "expressions": d.expressions.iter()
             .map(|r| json!({ "id": r.id, "input": r.input })).collect::<Vec<_>>(),
-    }))
+    })
+}
+
+/// Abre una sesión en una pestaña nueva, sin tocar las demás.
+fn add_tab(c: &Ctx, s: Session) -> Result<(), String> {
+    if !c.hub.add_project(s) {
+        return Err(format!(
+            "There are already {MAX_PROJECTS} projects open: close one first."
+        ));
+    }
+    c.hub.animated.lock().clear();
+    Ok(())
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+fn fresh(c: &Ctx, _: NoArgs) -> Res {
+    add_tab(c, Session::default())?;
+    projects(c, NoArgs {})
+}
+
+fn projects(c: &Ctx, _: NoArgs) -> Res {
+    let list: Vec<Value> = c
+        .hub
+        .projects()
+        .into_iter()
+        .enumerate()
+        .map(|(k, p)| {
+            json!({ "index": k, "name": p.name, "file": p.file, "active": p.active,
+                    "unsaved_changes": p.dirty })
+        })
+        .collect();
+    let n = list.len();
+    Ok(Out::new(json!({ "projects": list }), format!("{n}")))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TabArgs {
+    /// Index in list_projects, from 0.
+    index: usize,
+}
+
+fn show_project(c: &Ctx, a: TabArgs) -> Res {
+    if !c.hub.show_project(a.index) {
+        return Err(no_tab(c, a.index));
+    }
+    c.hub.animated.lock().clear();
+    projects(c, NoArgs {})
+}
+
+fn no_tab(c: &Ctx, k: usize) -> String {
+    let n = c.hub.projects().len();
+    format!("There is no project {k}; {n} are open, numbered from 0.")
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CloseArgs {
+    /// Index in list_projects, from 0; the active project by default.
+    index: Option<usize>,
+    #[serde(default)]
+    discard_unsaved: bool,
+}
+
+fn close(c: &Ctx, a: CloseArgs) -> Res {
+    let list = c.hub.projects();
+    let active = list.iter().position(|p| p.active).unwrap_or(0);
+    let k = a.index.unwrap_or(active);
+    let p = list.get(k).ok_or_else(|| no_tab(c, k))?;
+    if p.dirty && !a.discard_unsaved {
+        return Err(
+            "That project has unsaved changes. Save it with save_project or pass \
+             discard_unsaved: true."
+                .into(),
+        );
+    }
+    c.hub.close_project(k, Session::default);
+    if k == active {
+        c.hub.animated.lock().clear();
+    }
+    projects(c, NoArgs {})
 }
 
 pub(super) fn show(p: &Path) -> String {
@@ -86,13 +210,22 @@ struct OpenArgs {
     path: String,
     #[serde(default)]
     discard_unsaved: bool,
+    /// Open it in its own tab, keeping the current project open.
+    #[serde(default)]
+    new_tab: bool,
 }
 
 fn open(c: &Ctx, a: OpenArgs) -> Res {
     let p = paths::check(&a.path, &[project::EXTENSION], &c.folders)?;
     let doc = project::load(&p).map_err(fail)?;
     let detail = show(&p);
-    let v = switch(c, doc, Some(p), a.discard_unsaved, "open_project")?;
+    let v = switch(
+        c,
+        doc,
+        Some(p),
+        (a.discard_unsaved, a.new_tab),
+        "open_project",
+    )?;
     Ok(Out::new(v, detail))
 }
 
@@ -142,13 +275,20 @@ struct ExampleArgs {
     id: Option<String>,
     #[serde(default)]
     discard_unsaved: bool,
+    /// Open it in its own tab, keeping the current project open.
+    #[serde(default)]
+    new_tab: bool,
 }
 
 fn example(c: &Ctx, a: ExampleArgs) -> Res {
     let list = || -> Vec<Value> {
         examples::ALL
             .iter()
-            .map(|e| json!({ "id": e.id, "name": e.name.text(Lang::En) }))
+            .map(|e| {
+                let t = |s: mathaxis_core::S| s.text(Lang::En);
+                json!({ "id": e.id, "name": t(e.name), "group": t(e.group.name()),
+                        "about": t(e.note) })
+            })
             .collect()
     };
     let Some(id) = a.id else {
@@ -161,7 +301,13 @@ fn example(c: &Ctx, a: ExampleArgs) -> Res {
             ids.join(", ")
         ));
     };
-    let v = switch(c, e.document(), None, a.discard_unsaved, "load_example")?;
+    let v = switch(
+        c,
+        e.document(Lang::En),
+        None,
+        (a.discard_unsaved, a.new_tab),
+        "load_example",
+    )?;
     Ok(Out::new(v, id))
 }
 

@@ -1,0 +1,110 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 2,
+  "app_version": "0.2.0",
+  "title": "mapa-de-curvatura",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "z = 2 sin(x) cos(y)",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "tint": "curvature",
+        "colormap": "relief",
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": false,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -5.0,
+            5.0
+          ],
+          "y": [
+            -5.0,
+            5.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "e2",
+      "input": "nota",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
+    }
+  ],
+  "parameters": [],
+  "view": {
+    "mode": "3d",
+    "space": "open",
+    "camera": {
+      "yaw": -52.0,
+      "pitch": 34.0,
+      "distance": 4.392442306154062,
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
+      ]
+    },
+    "plane": {
+      "center": [
+        0.0,
+        0.0
+      ],
+      "width": 16.0
+    },
+    "clip_planes": [],
+    "coords": "cartesian",
+    "occlusion": true
+  },
+  "simulations": []
+}

@@ -3,7 +3,7 @@
 use mathaxis_app::capture::{shoot, write_png, Shot, Studio};
 use mathaxis_core::{
     document::{SimView, ViewMode},
-    examples, Command, Session,
+    examples, Command, Lang, Session,
 };
 use mathaxis_render::capture::Image;
 use std::collections::HashSet;
@@ -20,7 +20,7 @@ fn every_example_draws_something() {
                 transparent: false,
                 fit: false,
             };
-            let doc = e.document();
+            let doc = e.document(Lang::Es);
             let img = shoot(&device, &queue, &doc, &Default::default(), &shot).unwrap();
             assert_eq!((img.width, img.height), (320, 220));
             if let Some(dir) = std::env::var_os("MATHAXIS_CAPTURAS") {
@@ -49,7 +49,9 @@ fn every_example_draws_something() {
 #[test]
 fn transparent_and_oversized_shots() {
     let (_, device, queue) = mathaxis_render::capture::headless().unwrap();
-    let doc = examples::find("toro-parametrico").unwrap().document();
+    let doc = examples::find("toro-parametrico")
+        .unwrap()
+        .document(Lang::Es);
     let mut shot = Shot {
         size: [200, 150],
         scale: 2.0,

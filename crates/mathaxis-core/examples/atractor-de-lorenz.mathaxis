@@ -10,7 +10,22 @@
       "visible": true,
       "color": "#F57C24",
       "style": {
-        "width": 1.6
+        "width": 1.6,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
       }
     },
     {
@@ -18,113 +33,237 @@
       "input": "y' = x (ρ - z) - y",
       "visible": true,
       "color": "#F57C24",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
     },
     {
       "id": "e3",
       "input": "z' = x y - β z",
       "visible": true,
       "color": "#F57C24",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
     },
     {
       "id": "e4",
       "input": "x(0) = 1",
       "visible": true,
       "color": "#C9D1DA",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
     },
     {
       "id": "e5",
       "input": "y(0) = 1",
       "visible": true,
       "color": "#C9D1DA",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
     },
     {
       "id": "e6",
       "input": "z(0) = 1",
       "visible": true,
       "color": "#C9D1DA",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
+    },
+    {
+      "id": "e7",
+      "input": "nota",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
     }
   ],
   "parameters": [
     {
       "name": "σ",
-      "value": 10,
-      "min": 0,
-      "max": 20,
+      "value": 10.0,
+      "min": 0.0,
+      "max": 20.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     },
     {
       "name": "ρ",
-      "value": 28,
-      "min": 0,
-      "max": 60,
+      "value": 28.0,
+      "min": 0.0,
+      "max": 60.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     },
     {
       "name": "β",
       "value": 2.6667,
-      "min": 0,
-      "max": 8,
+      "min": 0.0,
+      "max": 8.0,
       "step": 0.0001,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     }
   ],
   "view": {
     "mode": "3d",
-    "bounds": {
-      "x": [
-        -5,
-        5
-      ],
-      "y": [
-        -5,
-        5
-      ],
-      "z": [
-        -5,
-        5
-      ]
-    },
+    "space": "open",
     "camera": {
-      "yaw": -60,
-      "pitch": 18,
+      "yaw": -60.0,
+      "pitch": 18.0,
       "distance": 18.06,
       "target": [
         0.1843,
         0.3518,
         4.88
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
       ]
     },
     "plane": {
       "center": [
-        25,
-        12
+        25.0,
+        12.0
       ],
-      "width": 56,
+      "width": 56.0,
       "stretch": 1.6
-    }
+    },
+    "clip_planes": [],
+    "coords": "cartesian"
   },
   "simulations": [
     {
       "system": "x,y,z",
-      "duration": 50,
+      "method": "auto",
+      "step": 0.01,
+      "rtol": 1e-8,
+      "atol": 1e-10,
+      "duration": 50.0,
       "starts": [
         [
-          1,
-          1,
+          1.0,
+          1.0,
           1.001
         ]
       ],
-      "speed": 2
+      "axes": [],
+      "view": "trajectory",
+      "speed": 2.0,
+      "trail": 0.0,
+      "nullclines": true,
+      "direction_field": true,
+      "equilibria": true
     }
   ]
 }

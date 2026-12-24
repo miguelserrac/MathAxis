@@ -10,9 +10,22 @@
       "visible": true,
       "color": "#F57C24",
       "style": {
-        "flow": true,
+        "width": 2.0,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
         "density": 11,
-        "width": 2
+        "arrows": true,
+        "streamlines": false,
+        "flow": true,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
       }
     },
     {
@@ -20,36 +33,99 @@
       "input": "jacobian(F)",
       "visible": true,
       "color": "#C9D1DA",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
+    },
+    {
+      "id": "e3",
+      "input": "nota",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
     }
   ],
   "parameters": [
     {
       "name": "k",
       "value": 0.6,
-      "min": -2,
-      "max": 2,
+      "min": -2.0,
+      "max": 2.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     }
   ],
   "view": {
     "mode": "3d",
+    "space": "open",
+    "camera": {
+      "yaw": -52.0,
+      "pitch": 27.0,
+      "distance": 6.4,
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "orthographic": false
+    },
     "bounds": {
       "x": [
-        -3,
-        3
+        -3.0,
+        3.0
       ],
       "y": [
-        -3,
-        3
+        -3.0,
+        3.0
       ],
       "z": [
-        -3,
-        3
+        -3.0,
+        3.0
       ]
-    }
+    },
+    "plane": {
+      "center": [
+        0.0,
+        0.0
+      ],
+      "width": 16.0
+    },
+    "clip_planes": [],
+    "coords": "cartesian"
   },
   "simulations": []
 }

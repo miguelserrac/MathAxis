@@ -8,8 +8,8 @@ authors:
     family-names: "Serra Cortés"
     email: "miseco.usa@gmail.com"
     alias: "miguelserrac"
-version: 0.1.0
-date-released: 2026-12-23
+version: 0.2.0
+date-released: 2026-12-24
 license: MIT
 repository-code: "https://github.com/miguelserrac/MathAxis"
 keywords:

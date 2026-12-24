@@ -29,6 +29,28 @@ fn column(w: &mut Window, k: usize) -> Vec<f64> {
 }
 
 #[test]
+fn a_block_is_a_table_also_with_the_cursor_in_a_formula() {
+    let mut w = Window::open([1280.0, 720.0]);
+    w.exec(Cmd::New);
+    assert!(w.app().is_typing());
+    paste(&mut w, LINE);
+    assert_eq!(column(&mut w, 1), [2.1, 3.9, 6.2, 7.8, 10.1]);
+    // La fila vacía se aprovecha.
+    assert_eq!(w.app().doc.expressions.len(), 1);
+    // En una fórmula a medias, las celdas van a una tabla nueva y un texto sin
+    // tabuladores se inserta donde está el cursor.
+    w.exec(Cmd::NewRow);
+    w.write("y = ");
+    paste(&mut w, "1\t2\n3\t4");
+    let doc = w.app().doc.clone();
+    assert_eq!(
+        doc.expressions.iter().filter(|r| r.data.is_some()).count(),
+        2
+    );
+    assert!(doc.expressions.iter().all(|r| r.input != "y = 12"));
+}
+
+#[test]
 fn a_pasted_block_becomes_a_table_and_fits() {
     let mut w = Window::open([1280.0, 720.0]);
     w.settle();

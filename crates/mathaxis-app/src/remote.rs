@@ -75,7 +75,7 @@ impl Host for Remote {
         result: Option<&mathaxis_numeric::answer::Answer>,
     ) -> (String, Vec<String>) {
         let s = crate::formula::parse(input, &m.ctx);
-        let lines = result.map(crate::list::latex).unwrap_or_default();
+        let lines = result.map(|a| crate::list::latex(a, 7)).unwrap_or_default();
         (crate::formula::latex::write(&s), lines)
     }
 
@@ -292,7 +292,12 @@ impl App {
         let list = std::mem::take(&mut *self.hub.requests.lock());
         for r in list {
             match r {
-                Request::Notice(text) => self.push_notice(text, false, true),
+                Request::Notice(text) => {
+                    // El cambio de un cliente se tiene que ver.
+                    self.home.open = false;
+                    self.push_notice(text, false, true);
+                }
+                Request::Present(what) => self.present(what),
                 Request::Play(key) => {
                     let p = Play {
                         time: 0.0,

@@ -624,7 +624,7 @@ impl App {
         }
     }
 
-    fn section(&self, ui: &mut Ui, s: S) {
+    pub(crate) fn section(&self, ui: &mut Ui, s: S) {
         widgets::section(ui, self.t(s));
     }
 
@@ -1914,6 +1914,7 @@ impl App {
         if list::wide(ui, Icon::Fit, self.t(S::Fit)) {
             self.exec(Cmd::Fit);
         }
+        self.saved_views(ui);
         if !old.pins.is_empty() {
             self.section(ui, S::Pins);
             let mut del = None;

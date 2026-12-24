@@ -5,12 +5,15 @@ use parking_lot::Mutex;
 use std::{
     collections::{HashMap, VecDeque},
     net::SocketAddr,
+    path::PathBuf,
     sync::Arc,
 };
 
 /// La ventana y las herramientas trabajan sobre la misma sesión.
 pub struct Hub {
     pub session: Mutex<Session>,
+    /// Los demás proyectos abiertos. Se toma siempre después de `session`.
+    others: Mutex<Shelf>,
     /// Parámetros animados con su valor sin redondear y su sentido.
     pub animated: Mutex<HashMap<String, Motion>>,
     /// Estado del servidor, para mostrarlo en la ventana.
@@ -40,6 +43,17 @@ pub enum Request {
     Play(String),
     /// Avisa de un cambio hecho por un cliente.
     Notice(String),
+    /// Modo presentación.
+    Present(Present),
+}
+
+/// Orden para el modo presentación de la ventana.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Present {
+    Start,
+    Next,
+    Previous,
+    Stop,
 }
 
 /// Llamada registrada de un cliente externo.
@@ -64,10 +78,143 @@ pub struct Motion {
     pub sign: f64,
 }
 
+/// Proyectos abiertos que no están a la vista, en el orden de sus pestañas.
+#[derive(Default)]
+pub struct Shelf {
+    list: Vec<Session>,
+    /// Lugar que ocupa entre ellos el que está a la vista.
+    at: usize,
+}
+
+/// Proyecto abierto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Project {
+    pub id: u64,
+    /// Nombre del archivo o título; vacío si no tiene ninguno.
+    pub name: Option<String>,
+    pub file: Option<PathBuf>,
+    pub dirty: bool,
+    /// Es el que está a la vista.
+    pub active: bool,
+}
+
+/// Proyectos que se pueden tener abiertos a la vez.
+pub const MAX_PROJECTS: usize = 24;
+
+impl Shelf {
+    pub fn sessions(&self) -> &[Session] {
+        &self.list
+    }
+}
+
 impl Hub {
+    /// Los proyectos abiertos, en orden.
+    pub fn projects(&self) -> Vec<Project> {
+        let s = self.session.lock();
+        let o = self.others.lock();
+        let of = |s: &Session, active| Project {
+            id: s.project(),
+            name: s.name(),
+            file: s.file(),
+            dirty: s.is_dirty(),
+            active,
+        };
+        let mut v: Vec<Project> = o.list.iter().map(|x| of(x, false)).collect();
+        v.insert(o.at.min(v.len()), of(&s, true));
+        v
+    }
+
+    pub fn is_alone(&self) -> bool {
+        self.others.lock().list.is_empty()
+    }
+
+    /// Añade un proyecto detrás del que está a la vista y pasa a él. Devuelve
+    /// `false` si ya hay demasiados.
+    pub fn add_project(&self, new: Session) -> bool {
+        let mut s = self.session.lock();
+        let mut o = self.others.lock();
+        if o.list.len() + 1 >= MAX_PROJECTS {
+            return false;
+        }
+        let old = std::mem::replace(&mut *s, new);
+        let at = o.at;
+        o.list.insert(at, old);
+        o.at += 1;
+        true
+    }
+
+    /// Pasa al proyecto de la pestaña `k`.
+    pub fn show_project(&self, k: usize) -> bool {
+        let mut s = self.session.lock();
+        let mut o = self.others.lock();
+        if k > o.list.len() {
+            return false;
+        }
+        if k != o.at {
+            let i = if k < o.at { k } else { k - 1 };
+            let next = o.list.remove(i);
+            let old = std::mem::replace(&mut *s, next);
+            let back = if k < o.at { o.at - 1 } else { o.at };
+            o.list.insert(back, old);
+            o.at = k;
+        }
+        true
+    }
+
+    /// Cierra el proyecto de la pestaña `k`. El último lo sustituye `blank`.
+    pub fn close_project(&self, k: usize, blank: impl FnOnce() -> Session) -> bool {
+        let mut s = self.session.lock();
+        let mut o = self.others.lock();
+        if k > o.list.len() {
+            return false;
+        }
+        if k != o.at {
+            let i = if k < o.at { k } else { k - 1 };
+            o.list.remove(i);
+            o.at -= usize::from(k < o.at);
+        } else if o.list.is_empty() {
+            *s = blank();
+        } else {
+            let i = o.at.min(o.list.len() - 1);
+            *s = o.list.remove(i);
+            o.at = i;
+        }
+        true
+    }
+
+    /// Cambia un proyecto abierto por su identificador, esté o no a la vista.
+    pub fn with_project<T>(&self, id: u64, f: impl FnOnce(&mut Session) -> T) -> Option<T> {
+        let mut s = self.session.lock();
+        if s.project() == id {
+            return Some(f(&mut s));
+        }
+        let mut o = self.others.lock();
+        o.list.iter_mut().find(|s| s.project() == id).map(f)
+    }
+
+    /// Entrega todos los proyectos, para pasarlos a otra ventana.
+    pub fn take_projects(&self) -> (Session, Shelf) {
+        let mut s = self.session.lock();
+        let mut o = self.others.lock();
+        (std::mem::take(&mut *s), std::mem::take(&mut *o))
+    }
+
+    /// Recorre todos los proyectos, el que está a la vista incluido.
+    pub fn each(&self, mut f: impl FnMut(&Session)) {
+        let s = self.session.lock();
+        f(&s);
+        self.others.lock().list.iter().for_each(f);
+    }
+
+    pub fn put_projects(&self, (s, o): (Session, Shelf)) {
+        *self.session.lock() = s;
+        *self.others.lock() = o;
+    }
+
     pub fn new(repaint: Arc<dyn Fn() + Send + Sync>) -> Hub {
         Hub {
             session: Mutex::default(),
+            others: Mutex::default(),
             animated: Mutex::default(),
             server: Mutex::default(),
             log: Mutex::default(),

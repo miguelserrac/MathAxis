@@ -508,3 +508,30 @@ fn maps_take_an_initial_value() {
     assert!(matches!(&m.rows[0].kind, Kind::Map { start: Some(_), .. }));
     assert_eq!(m.rows[1].kind, Kind::Start(0));
 }
+
+/// Un final que aún no existe se crea como cualquier otro parámetro.
+#[test]
+fn unknown_orders_become_sliders() {
+    for row in [
+        "taylor(sin(x), x, 0, n)",
+        "y = sum(sin(k x)/k, k, 1, n)",
+        "fourier(sign(x), n)",
+        "riemann(x^2, 0, 2, n)",
+        "newton(x^2 - 2, 3, n)",
+        "[k^2 for k = 1...n]",
+    ] {
+        let mut s = Session::default();
+        s.execute(Command::add(row), "").unwrap();
+        s.define_missing(None);
+        let m = Model::build(s.doc());
+        assert!(m.rows[0].error.is_none(), "{row}: {:?}", m.rows[0].error);
+        assert_eq!(s.doc().parameters.len(), 1, "{row}");
+        assert_eq!(s.doc().parameters[0].name, "n");
+    }
+    // `x` es la variable, no un parámetro.
+    let mut s = Session::default();
+    s.execute(Command::add("taylor(sin(x), x, 0, x)"), "")
+        .unwrap();
+    s.define_missing(None);
+    assert!(s.doc().parameters.is_empty());
+}

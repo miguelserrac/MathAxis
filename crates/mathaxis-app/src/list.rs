@@ -9,7 +9,7 @@ use crate::{
         widget::{self as formula, Field, State},
     },
     icons::{self, Icon},
-    plane::hex,
+    plane::ink,
     theme::{self, Tokens},
     widgets::{self, Btn, Kind as Weight},
 };
@@ -107,10 +107,10 @@ pub struct ShownLine {
 }
 
 /// Resultados en LaTeX: `x = \frac{1}{2}`.
-pub fn latex(a: &Answer) -> Vec<String> {
+pub fn latex(a: &Answer, digits: usize) -> Vec<String> {
     let line = |l: &mathaxis_numeric::answer::Line| {
         let Body::Expr(e) = &l.body else { return None };
-        let e = rounded(e, l.rel);
+        let e = rounded(e, l.rel, digits);
         let body = formula::expr_latex(&e, a.decimals || l.rel == Rel::Approx);
         let rel = if l.rel == Rel::Eq { "=" } else { "\\approx" };
         let name = l.name.as_ref().map(|n| formula::expr_latex(n, false));
@@ -124,7 +124,7 @@ pub fn latex(a: &Answer) -> Vec<String> {
 }
 
 impl Shown {
-    pub fn new(key: usize, a: &Answer, lang: Lang, size: f32) -> Shown {
+    pub fn new(key: usize, a: &Answer, lang: Lang, digits: usize, size: f32) -> Shown {
         let lines = a
             .lines
             .iter()
@@ -154,7 +154,7 @@ impl Shown {
                         Ok(formula::expr_layout(&Expr::int(0), true, size))
                     }
                     Body::Expr(e) => Ok(formula::expr_layout(
-                        &rounded(e, l.rel),
+                        &rounded(e, l.rel, digits),
                         a.decimals || l.rel == Rel::Approx,
                         size,
                     )),
@@ -173,7 +173,7 @@ impl Shown {
             lines,
             notes: a.notes.iter().map(|n| n.text(lang)).collect(),
             text: a.to_text(lang),
-            latex: latex(a),
+            latex: latex(a, digits),
             steps: std::cell::OnceCell::new(),
         }
     }
@@ -220,15 +220,15 @@ impl Shown {
 
 /// Los valores aproximados se ven con pocas cifras; el texto copiado las tiene
 /// todas.
-fn rounded(e: &Expr, rel: Rel) -> Expr {
+fn rounded(e: &Expr, rel: Rel, digits: usize) -> Expr {
     match e.as_num() {
         _ if rel == Rel::Eq => e.clone(),
         Some(n) if !n.is_exact() => {
             let x = n.to_f64();
-            Expr::real(fmt_sig(x, 7).parse().unwrap_or(x))
+            Expr::real(fmt_sig(x, digits).parse().unwrap_or(x))
         }
         Some(_) => e.clone(),
-        None => e.map(&mut |x| rounded(x, rel)),
+        None => e.map(&mut |x| rounded(x, rel, digits)),
     }
 }
 
@@ -321,8 +321,10 @@ impl App {
         }
         match &**a {
             Some(Ok(x)) => {
-                self.shown
-                    .insert(slot.into(), Shown::new(key, x, lang, size));
+                self.shown.insert(
+                    slot.into(),
+                    Shown::new(key, x, lang, self.settings.digits, size),
+                );
             }
             _ => {
                 self.shown.remove(slot);
@@ -1395,7 +1397,7 @@ impl App {
             for c in PALETTE {
                 let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, c));
-                let color = crate::plane::visible(hex(c), t.is_dark());
+                let color = crate::plane::visible(ink(c), t.is_dark());
                 ui.painter().circle_filled(r.center(), 7.5, color);
                 if row.color.eq_ignore_ascii_case(c) {
                     ui.painter()

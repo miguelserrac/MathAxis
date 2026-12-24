@@ -547,6 +547,34 @@ impl Default for View {
     }
 }
 
+/// Vista a la que se puede volver y que forma parte de una presentación.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedView {
+    pub name: String,
+    #[serde(default)]
+    pub view: View,
+    /// Filas ocultas en ella; las demás se ven.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+}
+
+/// Vistas guardadas admitidas y longitud de su nombre.
+pub const MAX_VIEWS: usize = 100;
+const MAX_VIEW_NAME: usize = 120;
+
+fn check_views(v: &[SavedView]) -> Result<(), Msg> {
+    if v.len() > MAX_VIEWS {
+        return Err(Msg::with(S::TooManyViews, [MAX_VIEWS.to_string()]));
+    }
+    for x in v {
+        if x.name.trim().is_empty() || x.name.chars().count() > MAX_VIEW_NAME {
+            return Err(Msg::with(S::BadViewName, [MAX_VIEW_NAME.to_string()]));
+        }
+        x.view.check()?;
+    }
+    Ok(())
+}
+
 /// Planos de corte admitidos.
 pub const MAX_CLIPS: usize = 3;
 
@@ -950,6 +978,9 @@ pub struct Document {
     pub view: View,
     #[serde(default)]
     pub simulations: Vec<Simulation>,
+    /// Vistas guardadas, en el orden en que se presentan.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<SavedView>,
     /// Semilla de las muestras aleatorias que no fijan la suya.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seed: u64,
@@ -1146,6 +1177,40 @@ impl Document {
         }
     }
 
+    /// La vista actual y las filas que oculta, con un nombre.
+    pub fn save_view(&self, name: impl Into<String>) -> SavedView {
+        SavedView {
+            name: name.into(),
+            view: self.view.clone(),
+            hidden: self
+                .expressions
+                .iter()
+                .filter(|r| !r.visible)
+                .map(|r| r.id.clone())
+                .collect(),
+        }
+    }
+
+    /// Cambios que llevan a una vista guardada.
+    pub fn recall(&self, v: &SavedView) -> Command {
+        let (off, on): (Vec<String>, Vec<String>) = self
+            .expressions
+            .iter()
+            .map(|r| r.id.clone())
+            .partition(|id| v.hidden.contains(id));
+        Command::Batch(vec![
+            Command::SetView(Box::new(v.view.clone())),
+            Command::SetVisible {
+                ids: on,
+                visible: true,
+            },
+            Command::SetVisible {
+                ids: off,
+                visible: false,
+            },
+        ])
+    }
+
     pub fn validate(&mut self) -> Result<(), Msg> {
         if self.expressions.len() > MAX_ROWS {
             return Err(Msg::with(S::TooManyRows, [MAX_ROWS.to_string()]));
@@ -1192,6 +1257,7 @@ impl Document {
             }
         }
         self.view.check()?;
+        check_views(&self.views)?;
         self.simulations.iter().try_for_each(Simulation::check)
     }
 }
@@ -1293,6 +1359,8 @@ pub enum Command {
     },
     RemoveParam(String),
     SetView(Box<View>),
+    /// Sustituye las vistas guardadas.
+    SetViews(Vec<SavedView>),
     SetSimulation(Box<Simulation>),
     SetTitle(String),
     SetAngles(AngleUnit),
@@ -1547,6 +1615,10 @@ fn apply(doc: &mut Document, c: Command) -> Result<Vec<String>, Msg> {
             v.check()?;
             doc.view = *v;
         }
+        Command::SetViews(v) => {
+            check_views(&v)?;
+            doc.views = v;
+        }
         Command::SetSimulation(s) => {
             s.check()?;
             match doc.simulations.iter_mut().find(|x| x.system == s.system) {
@@ -1667,6 +1739,7 @@ impl Session {
                 && a.expressions == b.expressions
                 && a.parameters == b.parameters
                 && a.simulations == b.simulations
+                && a.views == b.views
                 && a.view.space == b.view.space
                 && a.view.bounds == b.view.bounds
                 && a.view.clip_planes == b.view.clip_planes
@@ -1686,6 +1759,15 @@ impl Session {
 
     fn saved(&self) -> Arc<Document> {
         self.lock().1.clone()
+    }
+
+    /// Nombre del archivo o, si no tiene, título del proyecto.
+    pub fn name(&self) -> Option<String> {
+        let file = self.file();
+        let stem = file.as_deref().and_then(std::path::Path::file_stem);
+        let title = || Some(self.doc.title.clone()).filter(|t| !t.is_empty());
+        stem.map(|s| s.to_string_lossy().into_owned())
+            .or_else(title)
     }
 
     /// Archivo del proyecto abierto.

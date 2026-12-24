@@ -197,7 +197,7 @@ pub fn html(
             );
         }
         match e.answer(i, &row.id).as_deref() {
-            Some(Some(Ok(a))) => answer(&mut b, &mut f, &Shown::new(0, a, l, SIZE - 2.0)),
+            Some(Some(Ok(a))) => answer(&mut b, &mut f, &Shown::new(0, a, l, 7, SIZE - 2.0)),
             Some(Some(Err(m))) => {
                 let _ = write!(b, "<div class=\"line bad\">{}</div>", escape(&m.text(l)));
             }

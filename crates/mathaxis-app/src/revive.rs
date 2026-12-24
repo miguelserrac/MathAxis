@@ -1,10 +1,10 @@
 //! Pérdida del dispositivo gráfico o fallo de la ventana: se vuelve a crear en
 //! el mismo proceso con el proyecto y su historial.
 
-use crate::{app::App, recovery::Recovery};
+use crate::{app::App, recovery::Safety};
 use egui::ViewportCommand;
 use mathaxis_core::{Session, S};
-use mathaxis_mcp::LogEntry;
+use mathaxis_mcp::{LogEntry, Shelf};
 use parking_lot::Mutex;
 use std::{
     collections::VecDeque,
@@ -17,9 +17,9 @@ use std::{
 /// Lo que pasa de la ventana perdida a la nueva.
 #[derive(Default)]
 pub struct Heir {
-    pub session: Session,
+    pub projects: (Session, Shelf),
     pub log: VecDeque<LogEntry>,
-    pub recovery: Option<Recovery>,
+    pub safety: Option<Safety>,
 }
 
 /// Hueco por el que la ventana que se cierra deja su trabajo a la siguiente.
@@ -80,9 +80,9 @@ impl App {
         // Suelta el puerto para que lo tome la ventana nueva.
         self.server = None;
         *self.heir.lock() = Some(Heir {
-            session: std::mem::take(&mut *self.hub.session.lock()),
+            projects: self.hub.take_projects(),
             log: std::mem::take(&mut *self.hub.log.lock()),
-            recovery: self.recovery.take(),
+            safety: self.safety.take(),
         });
     }
 

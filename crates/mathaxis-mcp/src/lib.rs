@@ -9,5 +9,5 @@ pub mod tools;
 
 pub use config::McpConfig;
 pub use host::Host;
-pub use hub::{Hub, LogEntry, Request, ServerState};
+pub use hub::{Hub, LogEntry, Present, Project, Request, ServerState, Shelf};
 pub use server::McpServer;

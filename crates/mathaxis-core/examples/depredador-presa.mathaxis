@@ -9,95 +9,225 @@
       "input": "x' = a x - b x y",
       "visible": true,
       "color": "#F57C24",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
     },
     {
       "id": "e2",
       "input": "y' = d x y - c y",
       "visible": true,
       "color": "#F57C24",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
     },
     {
       "id": "e3",
       "input": "x(0) = 2",
       "visible": true,
       "color": "#C9D1DA",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
     },
     {
       "id": "e4",
       "input": "y(0) = 1",
       "visible": true,
       "color": "#C9D1DA",
-      "style": {}
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      }
+    },
+    {
+      "id": "e5",
+      "input": "nota",
+      "visible": true,
+      "color": "#B48EAD",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
     }
   ],
   "parameters": [
     {
       "name": "a",
       "value": 1.1,
-      "min": 0,
-      "max": 3,
+      "min": 0.0,
+      "max": 3.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     },
     {
       "name": "b",
       "value": 0.4,
-      "min": 0,
-      "max": 2,
+      "min": 0.0,
+      "max": 2.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     },
     {
       "name": "c",
       "value": 0.4,
-      "min": 0,
-      "max": 2,
+      "min": 0.0,
+      "max": 2.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     },
     {
       "name": "d",
       "value": 0.1,
-      "min": 0,
-      "max": 1,
+      "min": 0.0,
+      "max": 1.0,
       "step": 0.01,
       "animation": "bounce",
-      "speed": 1
+      "speed": 1.0
     }
   ],
   "view": {
     "mode": "2d",
+    "space": "open",
+    "camera": {
+      "yaw": -52.0,
+      "pitch": 27.0,
+      "distance": 6.4,
+      "target": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
+      ]
+    },
     "plane": {
       "center": [
-        9,
-        4
+        9.0,
+        4.0
       ],
-      "width": 22,
+      "width": 22.0,
       "stretch": 0.75
-    }
+    },
+    "clip_planes": [],
+    "coords": "cartesian"
   },
   "simulations": [
     {
       "system": "x,y",
-      "duration": 60,
-      "view": "phase",
+      "method": "auto",
+      "step": 0.01,
+      "rtol": 1e-8,
+      "atol": 1e-10,
+      "duration": 60.0,
       "starts": [
         [
-          6,
-          3
+          6.0,
+          3.0
         ],
         [
-          10,
-          6
+          10.0,
+          6.0
         ]
       ],
-      "speed": 2
+      "axes": [],
+      "view": "phase",
+      "speed": 2.0,
+      "trail": 0.0,
+      "nullclines": true,
+      "direction_field": true,
+      "equilibria": true
     }
   ]
 }

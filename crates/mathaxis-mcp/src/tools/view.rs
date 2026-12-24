@@ -63,6 +63,38 @@ pub fn tools() -> Vec<Tool> {
             set_section,
         ),
         tool(
+            "save_view",
+            "Save view",
+            Effect::Edit,
+            "Save the current view with a name: camera, 2D window, section, clipping planes and \
+             which rows are visible. The saved views, in order, are the slides of the presentation \
+             mode of the window. A view with the same name is replaced.",
+            save_view,
+        ),
+        tool(
+            "show_view",
+            "Show saved view",
+            Effect::Edit,
+            "Go to a saved view by name. Without a name it lists them.",
+            show_view,
+        ),
+        tool(
+            "remove_view",
+            "Remove saved view",
+            Effect::Edit,
+            "Remove a saved view by name. The others keep their order.",
+            remove_view,
+        ),
+        tool(
+            "present",
+            "Present saved views",
+            Effect::Edit,
+            "Control the full screen presentation of the window, which goes through the saved \
+             views with animated transitions. The document does not change. Without saved views it \
+             shows the current one.",
+            present,
+        ),
+        tool(
             "capture_view",
             "Capture view",
             Effect::Edit,
@@ -119,6 +151,106 @@ struct ViewArgs {
     /// Fit every visible object. Applied after the other changes.
     #[serde(default)]
     fit: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SaveViewArgs {
+    /// Name, up to 120 characters.
+    name: String,
+    /// Place in the list, from 0; the end by default.
+    index: Option<usize>,
+}
+
+/// Nombres de las vistas guardadas, en orden.
+fn names(doc: &Document) -> Value {
+    json!({ "views": doc.views.iter().map(|v| &v.name).collect::<Vec<_>>() })
+}
+
+fn save_view(c: &Ctx, a: SaveViewArgs) -> Res {
+    let doc = c.hub.session.lock().doc().clone();
+    let name = a.name.trim().to_owned();
+    let new = doc.save_view(name.clone());
+    let mut v = doc.views.clone();
+    let old = v.iter().position(|x| x.name == name);
+    if let Some(i) = old {
+        v.remove(i);
+    }
+    let end = v.len();
+    v.insert(a.index.or(old).unwrap_or(end).min(end), new);
+    let doc = scene::edit(c, Command::SetViews(v), "save_view")?;
+    Ok(Out::new(names(&doc), name))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ShowViewArgs {
+    name: Option<String>,
+}
+
+fn saved(doc: &Document, name: &str) -> Result<usize, String> {
+    let found = doc.views.iter().position(|v| v.name == name.trim());
+    found.ok_or_else(|| {
+        let all: Vec<&str> = doc.views.iter().map(|v| v.name.as_str()).collect();
+        let list = if all.is_empty() {
+            "none".into()
+        } else {
+            all.join(", ")
+        };
+        format!("There is no saved view \"{name}\". Saved: {list}.")
+    })
+}
+
+fn show_view(c: &Ctx, a: ShowViewArgs) -> Res {
+    let doc = c.hub.session.lock().doc().clone();
+    let Some(name) = a.name else {
+        return Ok(Out::new(names(&doc), ""));
+    };
+    let v = &doc.views[saved(&doc, &name)?];
+    let doc = scene::edit(c, doc.recall(v), "show_view")?;
+    Ok(Out::new(json!({ "view": doc.view }), name))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoveViewArgs {
+    name: String,
+}
+
+fn remove_view(c: &Ctx, a: RemoveViewArgs) -> Res {
+    let doc = c.hub.session.lock().doc().clone();
+    let mut v = doc.views.clone();
+    v.remove(saved(&doc, &a.name)?);
+    let doc = scene::edit(c, Command::SetViews(v), "remove_view")?;
+    Ok(Out::new(names(&doc), a.name))
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum PresentArg {
+    Start,
+    Next,
+    Previous,
+    Stop,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PresentArgs {
+    action: PresentArg,
+}
+
+fn present(c: &Ctx, a: PresentArgs) -> Res {
+    use crate::hub::Present as P;
+    let doc = c.hub.session.lock().doc().clone();
+    let (what, name) = match a.action {
+        PresentArg::Start => (P::Start, "start"),
+        PresentArg::Next => (P::Next, "next"),
+        PresentArg::Previous => (P::Previous, "previous"),
+        PresentArg::Stop => (P::Stop, "stop"),
+    };
+    c.hub.ask(Request::Present(what));
+    Ok(Out::new(names(&doc), name))
 }
 
 /// Guarda la vista en un paso de deshacer propio.

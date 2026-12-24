@@ -130,6 +130,7 @@ impl App {
 
     /// Añade a la lista unos datos leídos de un archivo o del portapapeles.
     pub fn add_import(&mut self, i: Import) {
+        self.home.open = false;
         let skipped = i.skipped;
         let doc = self.doc.clone();
         match i.table(&|n| doc.is_taken(n)) {

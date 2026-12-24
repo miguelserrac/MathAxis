@@ -72,8 +72,10 @@ fn run(start: &Start) -> Result<(), String> {
         if failures > 3 {
             let lost = start.heir.lock().take();
             // La copia de recuperación se ofrece en el próximo arranque.
-            if let Some(mut r) = lost.and_then(|h| h.recovery.map(|r| (r, h.session))) {
-                r.0.keep(r.1.doc());
+            if let Some((mut s, list)) = lost.and_then(|h| h.safety.map(|s| (s, h.projects))) {
+                let hub = mathaxis_mcp::Hub::new(std::sync::Arc::new(|| {}));
+                hub.put_projects(list);
+                s.keep(&hub);
             }
             return Err("La ventana falla una y otra vez / The window keeps failing".into());
         }

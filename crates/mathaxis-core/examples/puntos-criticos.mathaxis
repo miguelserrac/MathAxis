@@ -1,0 +1,175 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 2,
+  "app_version": "0.2.0",
+  "title": "puntos-criticos",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "f(x, y) = x^3 - 3x + y^2",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": true,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -2.1,
+            2.1
+          ],
+          "y": [
+            -1.8,
+            1.8
+          ]
+        }
+      }
+    },
+    {
+      "id": "e2",
+      "input": "critical(f(x, y))",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -2.1,
+            2.1
+          ],
+          "y": [
+            -1.8,
+            1.8
+          ]
+        }
+      }
+    },
+    {
+      "id": "e3",
+      "input": "descent(f(x, y), (-0.9, 1.6), 0.08, 40)",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -2.1,
+            2.1
+          ],
+          "y": [
+            -1.8,
+            1.8
+          ]
+        }
+      }
+    },
+    {
+      "id": "e4",
+      "input": "nota",
+      "visible": true,
+      "color": "#7BC67E",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
+    }
+  ],
+  "parameters": [],
+  "view": {
+    "mode": "3d",
+    "space": "open",
+    "camera": {
+      "yaw": -35.0,
+      "pitch": 38.0,
+      "distance": 3.0,
+      "target": [
+        0,
+        0,
+        0.05
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
+      ]
+    },
+    "plane": {
+      "center": [
+        0.0,
+        0.0
+      ],
+      "width": 16.0
+    },
+    "clip_planes": [],
+    "coords": "cartesian"
+  },
+  "simulations": []
+}

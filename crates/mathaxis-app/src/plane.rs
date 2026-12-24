@@ -80,7 +80,21 @@ impl Map {
 }
 
 pub fn palette(i: usize) -> Color32 {
-    hex(PALETTE[i % PALETTE.len()])
+    ink(PALETTE[i % PALETTE.len()])
+}
+
+/// Color con el que se dibuja una fila. Los de la paleta tienen otros que se
+/// distinguen con cualquier daltonismo (Okabe e Ito), si así se prefiere.
+pub fn ink(s: &str) -> Color32 {
+    const SAFE: [&str; 6] = [
+        "#E69F00", "#C9D1DA", "#56B4E9", "#009E73", "#CC79A7", "#F0E442",
+    ];
+    if crate::theme::is_accessible() {
+        if let Some(k) = PALETTE.iter().position(|c| c.eq_ignore_ascii_case(s)) {
+            return hex(SAFE[k]);
+        }
+    }
+    hex(s)
 }
 
 pub fn hex(s: &str) -> Color32 {
@@ -286,7 +300,10 @@ pub fn grid(
     }
     let name = |at: Pos2, a: Align2, s: &str| {
         let g = p.layout_no_wrap(s.to_owned(), egui::FontId::new(16.0, theme::math()), t.text);
-        p.galley(a.anchor_size(at, g.size()).min, g, t.text);
+        let r = a.anchor_size(at, g.size());
+        // Sobre un campo de color hay que poder leerlo.
+        p.rect_filled(r.shrink2(vec2(-3.0, 3.0)), 2, halo.gamma_multiply(0.75));
+        p.galley(r.min, g, t.text);
     };
     name(
         pos2(m.rect.right() - 8.0, ty - 3.0),

@@ -4,7 +4,27 @@ use egui::{
     epaint::Shadow, style::ScrollStyle, Color32, Context, CornerRadius, FontData, FontDefinitions,
     FontFamily, FontId, Margin, Stroke, TextStyle, Theme, Vec2, Visuals,
 };
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+/// Preferencias de aspecto de la única ventana del proceso; las imágenes que se
+/// exportan se dibujan igual que ella.
+static CONTRAST: AtomicBool = AtomicBool::new(false);
+static ACCESSIBLE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_contrast(on: bool) {
+    CONTRAST.store(on, Ordering::Relaxed);
+}
+
+pub fn set_accessible(on: bool) {
+    ACCESSIBLE.store(on, Ordering::Relaxed);
+}
+
+pub fn is_accessible() -> bool {
+    ACCESSIBLE.load(Ordering::Relaxed)
+}
 
 const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -62,11 +82,42 @@ impl Tokens {
         selection: hex(0xFCEFE3),
     };
 
+    /// Los mismos con todo el contraste: texto puro y bordes marcados.
+    pub const DARK_STRONG: Self = Self {
+        canvas: hex(0x000000),
+        panel: hex(0x000000),
+        card: hex(0x0E0E0E),
+        hover: hex(0x2C2C2C),
+        border: hex(0x8C949E),
+        text: hex(0xFFFFFF),
+        text2: hex(0xF0F2F5),
+        muted: hex(0xD0D5DB),
+        solid: hex(0xA84700),
+        solid_hover: hex(0xC55C10),
+        accent: hex(0xFFA04D),
+        selection: hex(0x3A2410),
+    };
+    pub const LIGHT_STRONG: Self = Self {
+        canvas: hex(0xFFFFFF),
+        panel: hex(0xFFFFFF),
+        card: hex(0xFFFFFF),
+        hover: hex(0xE2E5E9),
+        border: hex(0x5A616B),
+        text: hex(0x000000),
+        text2: hex(0x1A1D21),
+        muted: hex(0x33383F),
+        solid: hex(0x8F3E00),
+        solid_hover: hex(0x6E2F00),
+        accent: hex(0x8F3E00),
+        selection: hex(0xFFE3CC),
+    };
+
     pub fn get(dark: bool) -> Self {
-        if dark {
-            Self::DARK
-        } else {
-            Self::LIGHT
+        match (dark, CONTRAST.load(Ordering::Relaxed)) {
+            (true, false) => Self::DARK,
+            (false, false) => Self::LIGHT,
+            (true, true) => Self::DARK_STRONG,
+            (false, true) => Self::LIGHT_STRONG,
         }
     }
 
@@ -97,7 +148,7 @@ impl Tokens {
     }
 
     pub fn is_dark(&self) -> bool {
-        self.canvas == Self::DARK.canvas
+        self.canvas.r() < 128
     }
 }
 
@@ -198,6 +249,11 @@ pub fn math() -> FontFamily {
 /// Registra tipografías y estilos de ambos temas.
 pub fn install(ctx: &Context) {
     ctx.set_fonts(fonts());
+    style(ctx);
+}
+
+/// Estilos de ambos temas con el contraste elegido.
+pub fn style(ctx: &Context) {
     for (theme, dark) in [(Theme::Dark, true), (Theme::Light, false)] {
         ctx.style_mut_of(theme, |s| {
             s.visuals = visuals(dark);

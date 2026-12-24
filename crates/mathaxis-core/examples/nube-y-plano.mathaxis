@@ -1,0 +1,147 @@
+{
+  "schema": "mathaxis.project",
+  "schema_version": 2,
+  "app_version": "0.2.0",
+  "title": "nube-y-plano",
+  "expressions": [
+    {
+      "id": "e1",
+      "input": "",
+      "visible": true,
+      "color": "#F57C24",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "table",
+      "data": {
+        "columns": [
+          {
+            "name": "x_1"
+          },
+          {
+            "name": "y_1"
+          },
+          {
+            "name": "z_1"
+          }
+        ],
+        "data": "-2.5,-2.5,0.25\n-1.5,-2.5,1.19\n-0.5,-2.5,0.95\n0.5,-2.5,2.45\n1.5,-2.5,2.56\n2.5,-2.5,2.98\n-2.5,-1.5,0.43\n-1.5,-1.5,0.11\n-0.5,-1.5,1.32\n0.5,-1.5,1.94\n1.5,-1.5,1.9\n2.5,-1.5,3.43\n-2.5,-0.5,-0.6\n-1.5,-0.5,0.14\n-0.5,-0.5,1.26\n0.5,-0.5,0.95\n1.5,-0.5,2.37\n2.5,-0.5,2.67\n-2.5,0.5,-1\n-1.5,0.5,0.45\n-0.5,0.5,0.17\n0.5,0.5,1.22\n1.5,0.5,2.04\n2.5,0.5,1.86\n-2.5,1.5,-0.52\n-1.5,1.5,-0.5\n-0.5,1.5,0.04\n0.5,1.5,1.31\n1.5,1.5,0.98\n2.5,1.5,2.28\n-2.5,2.5,-1.12\n-1.5,2.5,-1.07\n-0.5,2.5,0.44\n0.5,2.5,0.24\n1.5,2.5,1.11\n2.5,2.5,2.12"
+      }
+    },
+    {
+      "id": "e2",
+      "input": "z_1 ~ a x_1 + b y_1 + c",
+      "visible": true,
+      "color": "#C9D1DA",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "translucent",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "residuals": true,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false,
+        "domain": {
+          "x": [
+            -3.0,
+            3.0
+          ],
+          "y": [
+            -3.0,
+            3.0
+          ]
+        }
+      }
+    },
+    {
+      "id": "e3",
+      "input": "nota",
+      "visible": true,
+      "color": "#5AA9E6",
+      "style": {
+        "width": 2.5,
+        "dash": "solid",
+        "fill": "solid",
+        "opacity": 0.55,
+        "by_height": false,
+        "contours": false,
+        "projected": false,
+        "contour_count": 12,
+        "grid": true,
+        "density": 12,
+        "arrows": true,
+        "streamlines": false,
+        "flow": false,
+        "label": true,
+        "progress": 1.0,
+        "svd": false
+      },
+      "type": "note"
+    }
+  ],
+  "parameters": [],
+  "view": {
+    "mode": "3d",
+    "space": "open",
+    "camera": {
+      "yaw": -52.0,
+      "pitch": 22.0,
+      "distance": 2.1649795239752136,
+      "target": [
+        0.0,
+        0.0,
+        0.2019444444444444
+      ],
+      "orthographic": false
+    },
+    "bounds": {
+      "x": [
+        -5.0,
+        5.0
+      ],
+      "y": [
+        -5.0,
+        5.0
+      ],
+      "z": [
+        -5.0,
+        5.0
+      ]
+    },
+    "plane": {
+      "center": [
+        0.0,
+        0.0
+      ],
+      "width": 16.0
+    },
+    "clip_planes": [],
+    "coords": "cartesian"
+  },
+  "simulations": []
+}

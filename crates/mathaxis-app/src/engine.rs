@@ -4,7 +4,7 @@
 use crate::{
     dynamics::{self, Cuts, Portrait, Run, Source},
     pieces::{self, value, Piece, Prim, Tone, Values, Window},
-    plane::{hex, visible, Map},
+    plane::{ink, visible, Map},
     space::{self, Tag},
     theme::Tokens,
     worker::{key, Jobs, Notify},
@@ -101,8 +101,12 @@ pub struct Engine {
     values_key: u64,
     pub play: HashMap<String, Play>,
     pub trails: Trails,
+    /// Los valores exactos con decimales finitos se escriben así.
+    decimals: bool,
     /// Sin los controles que solo sirven en la ventana, como la brújula.
     pub bare: bool,
+    /// Lo que tapa la barra de reproducción de la ventana.
+    pub player: Option<egui::Rect>,
     /// Construcción a medias, que se dibuja en el espacio.
     pub sketch: Vec<Piece>,
     /// Superficie de una familia con la que se trabaja.
@@ -180,7 +184,9 @@ impl Engine {
             values_key: 0,
             play: HashMap::new(),
             trails: Trails::default(),
+            decimals: false,
             bare: false,
+            player: None,
             sketch: Vec::new(),
             member: None,
             fitted: Default::default(),
@@ -227,7 +233,9 @@ impl Engine {
                 k.add(&p.name);
             }
             k.add(doc.seed).add(doc.angles.is_radians());
+            k.add(self.decimals);
         });
+        let decimals = self.decimals;
         if text != self.text || self.model.rows.len() != doc.expressions.len() {
             self.text = text;
             self.model = Arc::new(Model::build(doc));
@@ -239,7 +247,7 @@ impl Engine {
                 .zip(&self.tints)
                 .map(|(r, tint)| {
                     key(|k| {
-                        k.debug(&r.kind).add(r.decimals).debug(tint);
+                        k.debug(&r.kind).add(r.decimals || decimals).debug(tint);
                         if let Kind::Ode(i) | Kind::Init(i) = r.kind {
                             k.debug(&self.model.systems[i]);
                         }
@@ -504,10 +512,16 @@ impl Engine {
             return None;
         }
         let k = self.row_key(i);
-        let (kind, dec, v) = (r.kind.clone(), r.decimals, self.values.clone());
+        let dec = r.decimals || self.decimals;
+        let (kind, v) = (r.kind.clone(), self.values.clone());
         self.answers.get(id, k, &mut self.patience, move |ctl| {
             answer(&kind, dec, &value(&v), ctl)
         })
+    }
+
+    /// Cómo se escriben los valores exactos.
+    pub fn set_decimals(&mut self, on: bool) {
+        self.decimals = on;
     }
 
     /// Resultado de una orden que no está en el documento, para el inspector.
@@ -1176,7 +1190,7 @@ impl Engine {
         } else {
             0.0
         };
-        let c = visible(hex(&row.color), dark);
+        let c = visible(ink(&row.color), dark);
         let map = self.tint(i).map(|_| s.colormap);
         let scale = match map {
             Some(_) => self.tint_scale(doc, i, eye),
@@ -1223,7 +1237,7 @@ impl Engine {
             .is_some_and(|c| c.key == key && c.place.suits(eye));
         if !cached {
             let place = Place::of(eye);
-            let own = hex(&row.color);
+            let own = ink(&row.color);
             let mut shapes = Vec::new();
             let mut tags = Vec::new();
             for whole in [false, true] {
@@ -1294,7 +1308,7 @@ impl Engine {
                 let front = self.pde_front(doc, i).unwrap_or_default();
                 let front: Vec<&Piece> = front.iter().collect();
                 let to = |p| here.local(p);
-                let (s, _) = space::shapes(&front, hex(&row.color), &row.style, dark, &to);
+                let (s, _) = space::shapes(&front, ink(&row.color), &row.style, dark, &to);
                 items.extend(s.into_iter().map(|s| item("", s, here, false)));
             }
             if let Some((k, p)) = self.system_space(doc, i) {
@@ -1367,7 +1381,7 @@ impl Engine {
             if !extra.is_empty() {
                 let all: Vec<&Piece> = extra.iter().collect();
                 let to = |p| here.local(p);
-                let (s, _) = space::shapes(&all, hex(&row.color), &row.style, dark, &to);
+                let (s, _) = space::shapes(&all, ink(&row.color), &row.style, dark, &to);
                 let fade = zone.fade && row.style.flow;
                 items.extend(s.into_iter().map(|s| item("", s, here, fade)));
             }
@@ -1928,5 +1942,5 @@ pub fn map_of(doc: &Document, rect: egui::Rect) -> Map {
 
 /// Color de una fila en el tema activo.
 pub fn row_color(r: &Row, dark: bool) -> Color32 {
-    visible(hex(&r.color), dark)
+    visible(ink(&r.color), dark)
 }

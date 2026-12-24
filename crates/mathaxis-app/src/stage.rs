@@ -63,7 +63,7 @@ fn legend(
         .legend(doc)
         .into_iter()
         .map(|(i, name, tone)| {
-            let own = plane::hex(&doc.expressions[i].color);
+            let own = plane::ink(&doc.expressions[i].color);
             let g = p.layout_no_wrap(name, FontId::new(13.0, theme::math()), t.text);
             (g, plane::tone_color(tone, own, t.is_dark()))
         })
@@ -225,7 +225,7 @@ pub fn paint_plane(
                 drawn.extend(l.iter().step_by(step).map(|q| m.to_screen([q[0], q[1]])));
             }
         }
-        plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
+        plane::pieces(&p, &m, &list, plane::ink(&r.color), &r.style, t);
         if !r.style.caption.is_empty() {
             let whole = crate::pieces::is_finite(&e.model.rows[i].kind, &r.style);
             notes.extend(caption::spot(&list, whole).map(|s| (i, s)));
@@ -233,7 +233,7 @@ pub fn paint_plane(
     }
     for (i, list) in e.plane_flows(doc) {
         let r = &doc.expressions[i];
-        plane::pieces(&p, &m, &list, plane::hex(&r.color), &r.style, t);
+        plane::pieces(&p, &m, &list, plane::ink(&r.color), &r.style, t);
     }
     let to = |q: [f64; 3]| Some(m.to_screen([q[0], q[1]]));
     caption::paint(&p, rect, doc, e, t, &notes, &to);
@@ -272,7 +272,7 @@ fn paint_slice(
     for (i, list) in e.slice(doc, s, Some(&w)) {
         let r = &doc.expressions[i];
         if let Ok(list) = &*list {
-            plane::pieces(p, m, list, plane::hex(&r.color), &r.style, t);
+            plane::pieces(p, m, list, plane::ink(&r.color), &r.style, t);
         }
     }
     slice_tag(p, m.rect, s, t);
@@ -600,7 +600,11 @@ pub fn overlay(
             theme::mono(10.5)
         };
         let gal = p.layout_no_wrap(g.text.clone(), f, g.color);
-        let r = Align2::CENTER_CENTER.anchor_size(a, gal.size());
+        let mut r = Align2::CENTER_CENTER.anchor_size(a, gal.size());
+        // La barra de reproducción no debe tapar el nombre de un eje.
+        if let Some(b) = e.player.filter(|b| g.axis && b.intersects(r)) {
+            r = r.translate(vec2(0.0, b.top() - 2.0 - r.bottom()));
+        }
         // Sin caja, las marcas de dos ejes pueden caer en el mismo sitio.
         if s.eye.open {
             if taken.iter().any(|q| q.expand(2.0).intersects(r)) {

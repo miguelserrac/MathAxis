@@ -62,6 +62,10 @@ pub enum Cmd {
     Save,
     SaveAs,
     Example(&'static str),
+    CloseTab,
+    NextTab,
+    PrevTab,
+    Home,
     Quit,
     Undo,
     Redo,
@@ -83,6 +87,11 @@ pub enum Cmd {
     ZoomOut,
     ZoomReset,
     FullScreen,
+    /// Guarda la vista actual con un nombre.
+    SaveView,
+    /// Va a la vista guardada con este número.
+    View(usize),
+    Present,
     Syntax,
     Shortcuts,
     Mcp,
@@ -167,6 +176,9 @@ pub fn global() -> Vec<(KeyboardShortcut, Cmd)> {
         // Los que llevan más modificadores van primero.
         (key(shift, Key::S), Cmd::SaveAs),
         (key(shift, Key::Z), Cmd::Redo),
+        (key(shift, Key::Tab), Cmd::PrevTab),
+        (key(CTRL, Key::Tab), Cmd::NextTab),
+        (key(CTRL, Key::W), Cmd::CloseTab),
         (key(CTRL, Key::N), Cmd::New),
         (key(CTRL, Key::O), Cmd::Open),
         (key(CTRL, Key::S), Cmd::Save),
@@ -183,6 +195,7 @@ pub fn global() -> Vec<(KeyboardShortcut, Cmd)> {
         (key(CTRL, Key::J), Cmd::Bottom),
         (key(CTRL, Key::F1), Cmd::Ribbon),
         (key(NONE, Key::F1), Cmd::Syntax),
+        (key(NONE, Key::F5), Cmd::Present),
         (key(NONE, Key::F11), Cmd::FullScreen),
     ]
 }
@@ -199,6 +212,30 @@ pub fn viewer() -> Vec<(KeyboardShortcut, Cmd)> {
 }
 
 impl Cmd {
+    /// No actúa sobre el proyecto a la vista: vale también desde el inicio.
+    pub fn is_general(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Open
+                | Cmd::OpenPath(_)
+                | Cmd::Home
+                | Cmd::ImportData
+                | Cmd::Quit
+                | Cmd::Settings
+                | Cmd::Theme
+                | Cmd::Language
+                | Cmd::ZoomIn
+                | Cmd::ZoomOut
+                | Cmd::ZoomReset
+                | Cmd::FullScreen
+                | Cmd::Syntax
+                | Cmd::Shortcuts
+                | Cmd::Mcp
+                | Cmd::About
+                | Cmd::Palette
+        )
+    }
+
     pub fn shortcut(&self) -> Option<KeyboardShortcut> {
         let fixed = match self {
             Cmd::Cut => Some(Key::X),
@@ -223,7 +260,13 @@ impl Cmd {
             Cmd::Open | Cmd::OpenPath(_) => I::Open,
             Cmd::Save | Cmd::SaveAs => I::Save,
             Cmd::Example(_) => I::Library,
-            Cmd::Quit => I::Close,
+            Cmd::Quit | Cmd::CloseTab => I::Close,
+            Cmd::NextTab => I::Right,
+            Cmd::PrevTab => I::Left,
+            Cmd::Home => I::Library,
+            Cmd::SaveView => I::Pin,
+            Cmd::View(_) => I::Image,
+            Cmd::Present => I::Film,
             Cmd::Undo => I::Undo,
             Cmd::Redo => I::Redo,
             Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::Duplicate | Cmd::CopyTable => I::Copy,
@@ -310,6 +353,13 @@ impl Cmd {
             Cmd::SaveAs => S::SaveAs,
             Cmd::Example(_) => S::Examples,
             Cmd::Quit => S::Quit,
+            Cmd::CloseTab => S::CloseTab,
+            Cmd::NextTab => S::NextTab,
+            Cmd::PrevTab => S::PrevTab,
+            Cmd::Home => S::Home,
+            Cmd::SaveView => S::SaveView,
+            Cmd::View(_) => S::SavedViews,
+            Cmd::Present => S::Present,
             Cmd::Undo => S::Undo,
             Cmd::Redo => S::Redo,
             Cmd::Cut => S::CutText,
@@ -431,6 +481,7 @@ impl Cmd {
             Cmd::Report => S::ShortReport,
             Cmd::Mesh(_) => S::ShortObj,
             Cmd::Image => S::ShortPng,
+            Cmd::SaveView => S::SaveViewShort,
             Cmd::Make(m) => m.short(),
             Cmd::Table => S::TableShort,
             Cmd::ImportData => S::ImportShort,
