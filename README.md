@@ -121,7 +121,12 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
   restricciones `{...}` y los dominios que se escriben en **Estilo**. La caja con
   límites es opcional.
 - Puntos notables pulsables, trazado con el ratón y puntos fijados.
-- Color por altura, curvas de nivel, transparencia y hasta tres planos de corte.
+- Color por altura, pendiente, curvatura o cualquier fórmula, con mapas aptos para
+  daltonismo.
+- Curvas de nivel, transparencia correcta entre superficies que se cruzan, sombras de
+  contacto y curvas de intersección.
+- Sección interactiva, que muestra el corte en 2D, y hasta tres planos de corte.
+- Textos anclados a puntos y curvas, con fórmulas y valores.
 - Campos con flechas, líneas de corriente y partículas animadas.
 - Familias de curvas y superficies a partir de listas.
 - Coloreado de dominio de funciones complejas: el tono es el argumento y la luz, el
@@ -203,8 +208,12 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
 
 | Formato | Contenido |
 | --- | --- |
-| STL y OBJ | Superficies en milímetros. Las abiertas se pueden engrosar o cerrar con una base para imprimirlas en 3D |
-| PNG | De 1× a 4×, con fondo transparente opcional, o al portapapeles |
+| STL y OBJ | Superficies en milímetros, una o todas las visibles. Las abiertas se pueden engrosar o cerrar con una base para imprimirlas en 3D |
+| 3MF y GLB | Lo mismo con su color, también el que cambia de un punto a otro |
+| PNG | De 1× a 8K, con fondo transparente opcional, o al portapapeles |
+| SVG | La vista 2D en vectores, con los textos trazados |
+| GIF, APNG y secuencia de PNG | Giro de la cámara, barrido de un parámetro o una simulación |
+| HTML | Informe con las vistas, las fórmulas, los resultados, los datos y los parámetros, en un solo archivo y sin scripts |
 | CSV y JSON | Datos, ajustes con sus residuos, tablas de valores, trayectorias, barridos y matrices |
 
 ### Límites conocidos
@@ -215,6 +224,8 @@ con ejemplos que se insertan con un clic, está en **Ayuda** (`F1`).
   superficies a la vez.
 - La variable compleja y la unidad `i` solo existen en las filas `complex:`, donde los
   ángulos van siempre en radianes.
+- Una animación dura como mucho 120 segundos y 3600 fotogramas, de hasta 3840 píxeles
+  de ancho. El GIF tiene 256 colores por fotograma y no pasa de 50 por segundo.
 - Las tablas admiten 32 columnas y 500 000 celdas. En un ajuste no lineal el mínimo
   encontrado puede ser local: conviene mirar la curva y los residuos.
 - Las soluciones numéricas de una ecuación se buscan en una región, de −10 a 10 en
@@ -295,7 +306,8 @@ Los cambios se ven en vivo, quedan en la pestaña **Registro MCP** y se deshacen
 | Dinámica | `simulate_ode`, `phase_portrait`, `bifurcation`, `poincare_section`, `lyapunov`, `basins`, `solve_pde` |
 | Datos | `import_data`, `fit_model` |
 | Vista | `set_view`, `set_space_mode`, `fit_view`, `set_camera`, `set_clip_plane`, `set_section`, `capture_view` |
-| Proyecto | `open_project`, `save_project`, `load_example`, `export_mesh`, `export_data`, `batch`, `undo`, `redo` |
+| Exportación | `export_image`, `export_animation`, `export_mesh`, `export_data`, `export_report` |
+| Proyecto | `open_project`, `save_project`, `load_example`, `batch`, `undo`, `redo` |
 
 ## Compilar desde el código
 

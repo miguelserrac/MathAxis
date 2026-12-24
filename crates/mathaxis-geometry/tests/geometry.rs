@@ -507,3 +507,79 @@ fn colors_follow_every_mesh_operation() {
     ok(&two);
     assert_eq!(cut.thicken(0.1).paint.len(), 2 * cut.points.len());
 }
+
+/// Lee un archivo de un ZIP por su índice final.
+fn unzip(z: &[u8], want: &str) -> String {
+    let u16_at = |i: usize| u16::from_le_bytes([z[i], z[i + 1]]) as usize;
+    let u32_at = |i: usize| u32::from_le_bytes(z[i..i + 4].try_into().unwrap()) as usize;
+    let end = z.len() - 22;
+    assert_eq!(&z[end..end + 4], b"PK\x05\x06");
+    let mut at = u32_at(end + 16);
+    for _ in 0..u16_at(end + 10) {
+        assert_eq!(&z[at..at + 4], b"PK\x01\x02");
+        let n = u16_at(at + 28);
+        let (packed, local) = (u32_at(at + 20), u32_at(at + 42));
+        if &z[at + 46..at + 46 + n] == want.as_bytes() {
+            let data = local + 30 + n;
+            let v = miniz_oxide::inflate::decompress_to_vec(&z[data..data + packed]).unwrap();
+            assert_eq!(v.len(), u32_at(at + 24));
+            assert_eq!(crc32fast::hash(&v) as usize, u32_at(at + 16));
+            return String::from_utf8(v).unwrap();
+        }
+        at += 46 + n;
+    }
+    panic!("{want}");
+}
+
+#[test]
+fn coloured_files_keep_shape_and_colour() {
+    use mathaxis_geometry::scene::{glb, threemf, Part};
+    // Un tetraedro con un color por vértice y otro translúcido.
+    let m = Mesh {
+        points: vec![[0., 0., 0.], [10., 0., 0.], [0., 10., 0.], [0., 0., 10.]],
+        triangles: vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]],
+        paint: Vec::new(),
+    };
+    assert!(m.is_watertight());
+    let many = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [255, 0, 0, 255],
+        [0, 0, 255, 255],
+    ];
+    let one = [[10, 20, 30, 128]];
+    let part = |colors, name| Part {
+        mesh: &m,
+        name,
+        colors,
+    };
+    let parts = [part(&many[..], "a < b"), part(&one[..], "q\"")];
+    let mut out = Vec::new();
+    threemf(&parts, &mut out).unwrap();
+    let x = unzip(&out, "3D/3dmodel.model");
+    assert_eq!(x.matches("<m:color ").count(), 3, "sin repetidos");
+    assert_eq!(x.matches("<vertex ").count(), 8);
+    assert_eq!(x.matches("<triangle ").count(), 8);
+    assert_eq!(x.matches("type=\"model\"").count(), 2);
+    assert!(x.contains("name=\"a &lt; b\"") && x.contains("displaycolor=\"#0A141E80\""));
+    assert!(unzip(&out, "_rels/.rels").contains("3dmodel.model"));
+    unzip(&out, "[Content_Types].xml");
+
+    let mut out = Vec::new();
+    glb(&parts, &mut out).unwrap();
+    let u = |i: usize| u32::from_le_bytes(out[i..i + 4].try_into().unwrap()) as usize;
+    assert_eq!((&out[..4], u(4), u(8)), (&b"glTF"[..], 2, out.len()));
+    let n = u(12);
+    assert_eq!(
+        (n % 4, &out[16..20], &out[24 + n..28 + n]),
+        (0, &b"JSON"[..], &b"BIN\0"[..])
+    );
+    let t = std::str::from_utf8(&out[20..20 + n]).unwrap();
+    // Cuatro caras vivas de tres vértices; 10 mm son 0,01 m y z pasa a y.
+    assert!(t.contains(
+        "\"count\":12,\"type\":\"VEC3\",\"min\":[0.0, 0.0, -0.01],\"max\":[0.01, 0.01, "
+    ));
+    assert_eq!(t.matches("COLOR_0").count(), 1);
+    assert_eq!(t.matches("\"BLEND\"").count(), 1);
+    assert_eq!(u(20 + n) + 28 + n, out.len());
+}

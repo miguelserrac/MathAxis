@@ -98,11 +98,11 @@ impl ShownStep {
 }
 
 pub struct ShownLine {
-    label: String,
-    name: Option<Layout>,
-    rel: &'static str,
-    body: Result<Layout, String>,
-    error: String,
+    pub label: String,
+    pub name: Option<Layout>,
+    pub rel: &'static str,
+    pub body: Result<Layout, String>,
+    pub error: String,
     pub text: String,
 }
 

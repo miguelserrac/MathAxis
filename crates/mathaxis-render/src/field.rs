@@ -154,6 +154,21 @@ impl Field {
         })
     }
 
+    /// La parte `[x, y, ancho, alto]` de la misma imagen, en píxeles.
+    pub fn part(&self, [x, y, w, h]: [u32; 4]) -> Field {
+        let mid = |k: usize, at: u32, n: u32| {
+            f64::from(at) + f64::from(n) / 2.0 - f64::from(self.size[k]) / 2.0
+        };
+        Field {
+            center: [
+                self.center[0] + mid(0, x, w) * self.unit[0],
+                self.center[1] - mid(1, y, h) * self.unit[1],
+            ],
+            size: [w, h],
+            ..self.clone()
+        }
+    }
+
     fn key(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.opacity.to_bits().hash(&mut h);

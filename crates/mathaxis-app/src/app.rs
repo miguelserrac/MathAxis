@@ -2,9 +2,11 @@
 
 use crate::{
     actions::{self, BottomTab, Cmd, Side},
+    animate::{self, Film},
+    capture::{self, Plays},
     dialogs::{Dialog, ImageDraft},
     dynamics::Source,
-    engine::{Engine, Play},
+    engine::{Engine, Play, Trails},
     export,
     formula::widget::State,
     list::Shown,
@@ -31,6 +33,7 @@ use mathaxis_core::{
     Command, Lang, Msg, Session, S,
 };
 use mathaxis_mcp::{Hub, McpConfig, McpServer};
+use mathaxis_numeric::Control;
 use mathaxis_render::Renderer;
 use parking_lot::Mutex;
 use std::{
@@ -48,6 +51,9 @@ pub enum Pick {
     /// Contenido ya preparado, su extensión y el nombre del tipo.
     Write(Arc<Vec<u8>>, &'static str, S),
     Image(crate::capture::Shot),
+    Svg(crate::capture::Shot),
+    Movie(crate::capture::Shot, crate::animate::Movie),
+    Report,
     /// Carpeta permitida a los clientes MCP.
     Folder,
     /// Datos que se añaden como una tabla.
@@ -71,6 +77,14 @@ pub enum Event {
 pub enum Pending {
     Cmd(Cmd),
     Quit,
+}
+
+/// Archivo que se está escribiendo en segundo plano.
+pub struct Export {
+    pub name: String,
+    pub ctl: Control,
+    /// Vive mientras dura el trabajo.
+    alive: std::sync::Weak<()>,
 }
 
 pub struct Notice {
@@ -145,6 +159,7 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub palette: PaletteState,
     pub notices: Vec<Notice>,
+    pub export: Option<Export>,
     pub events: crossbeam_channel::Receiver<Event>,
     pub tx: crossbeam_channel::Sender<Event>,
     pub icon: egui::TextureHandle,
@@ -247,6 +262,7 @@ impl App {
             dialog: None,
             palette: PaletteState::default(),
             notices: Vec::new(),
+            export: None,
             events,
             tx,
             icon: ctx.load_texture("icon", image, egui::TextureOptions::LINEAR),
@@ -708,6 +724,16 @@ impl App {
                 Pick::SaveAs => save(project::EXTENSION, kind),
                 Pick::Write(_, ext, kind) => save(ext, kind.text(l)),
                 Pick::Image(_) => save("png", S::PngFile.text(l)),
+                Pick::Svg(_) => save("svg", S::SvgFile.text(l)),
+                Pick::Report => save("html", S::HtmlFile.text(l)),
+                Pick::Movie(_, m) => {
+                    let kind = match m.film {
+                        Film::Gif => S::GifFile,
+                        Film::Apng => S::ApngFile,
+                        Film::Frames => S::FramesFile,
+                    };
+                    save(m.film.extension(), kind.text(l))
+                }
                 Pick::Folder => d.pick_folder(),
                 Pick::Data => d
                     .add_filter(S::DataFiles.text(l), &["csv", "tsv", "txt", "json"])
@@ -735,15 +761,45 @@ impl App {
                 })
             }),
             Event::Picked(Pick::Image(shot), p) => {
-                let job = self.image_job(shot);
-                self.spawn(move || {
-                    let r = job()
-                        .and_then(|i| i.png())
-                        .and_then(|b| project::write_atomic(&p, &b).map_err(|e| e.text(l)));
-                    Some(match r {
-                        Ok(()) => Event::Exported(p),
-                        Err(e) => Event::Failed(e),
-                    })
+                let s = self.studio_input();
+                self.run_export(p, move |p, ctl| {
+                    let wrong = |e| Msg::with(S::DrawFailed, [e]);
+                    project::write_with(p, |out| {
+                        let (d, q, doc, play, trails) = &s;
+                        capture::write_png(d, q, doc, play, trails, &shot, out, ctl).map_err(wrong)
+                    })?;
+                    Ok(p.to_owned())
+                });
+            }
+            Event::Picked(Pick::Svg(shot), p) => {
+                let s = self.studio_input();
+                self.run_export(p, move |p, _| {
+                    let (d, q, doc, play, trails) = &s;
+                    let text = crate::svg::plane(d, q, doc, play, trails, &shot)?;
+                    project::write_atomic(p, text.as_bytes())?;
+                    Ok(p.to_owned())
+                });
+            }
+            Event::Picked(Pick::Movie(shot, m), p) => {
+                let s = self.studio_input();
+                self.run_export(p, move |p, ctl| {
+                    let (d, q, doc, play, trails) = &s;
+                    let made = animate::write(d, q, doc, play, trails, &shot, &m, p, ctl)?;
+                    Ok(made.path)
+                });
+            }
+            Event::Picked(Pick::Report, p) => {
+                let s = self.studio_input();
+                let look = crate::report::Look {
+                    lang: l,
+                    name: self.name(),
+                    size: self.viewer.shot(1.0, false, false, false).size,
+                };
+                self.run_export(p, move |p, ctl| {
+                    let (d, q, doc, play, trails) = &s;
+                    let text = crate::report::html(d, q, doc, play, trails, &look, ctl)?;
+                    project::write_atomic(p, text.as_bytes())?;
+                    Ok(p.to_owned())
                 });
             }
             Event::Opened(p, r) => match *r {
@@ -791,6 +847,53 @@ impl App {
                 self.error(t);
             }
         }
+    }
+
+    /// Hay un archivo escribiéndose.
+    pub fn exporting(&self) -> bool {
+        self.export
+            .as_ref()
+            .is_some_and(|e| e.alive.strong_count() > 0)
+    }
+
+    /// Lo que hace falta para dibujar el proyecto en otro hilo.
+    fn studio_input(&self) -> (wgpu::Device, wgpu::Queue, Arc<Document>, Plays, Trails) {
+        (
+            self.gpu.device.clone(),
+            self.gpu.queue.clone(),
+            self.doc.clone(),
+            self.engine.play.clone(),
+            self.engine.trails.clone(),
+        )
+    }
+
+    /// Escribe un archivo en segundo plano, con su progreso a la vista.
+    fn run_export(
+        &mut self,
+        path: PathBuf,
+        job: impl FnOnce(&Path, &Control) -> Result<PathBuf, Msg> + Send + 'static,
+    ) {
+        if self.exporting() {
+            self.error(self.t(S::WhyExporting));
+            return;
+        }
+        let (alive, ctl, l) = (Arc::new(()), Control::default(), self.lang());
+        self.export = Some(Export {
+            name: path
+                .file_name()
+                .map_or(String::new(), |n| n.to_string_lossy().into_owned()),
+            ctl: ctl.clone(),
+            alive: Arc::downgrade(&alive),
+        });
+        self.spawn(move || {
+            let _alive = alive;
+            match job(&path, &ctl) {
+                Ok(p) => Some(Event::Exported(p)),
+                // Quien lo cancela ya lo sabe.
+                Err(_) if ctl.is_cancelled() => None,
+                Err(e) => Some(Event::Failed(e.text(l))),
+            }
+        });
     }
 
     /// Trabajo que dibuja el visor en una imagen.
@@ -898,6 +1001,8 @@ impl App {
                 _ => None,
             },
             Cmd::Mesh(_) => self.exportable().is_none().then_some(S::WhyMesh),
+            Cmd::Svg if self.doc.view.mode == ViewMode::D3 => Some(S::WhySvg),
+            Cmd::Movie if self.movable() == [false; 3] => Some(S::MovieStill),
             Cmd::Data(_) | Cmd::CopyTable => {
                 (!crate::bottom::has_table(self)).then_some(S::WhyTable)
             }
@@ -1248,11 +1353,17 @@ impl App {
             Cmd::SimView(v) => self.sim_view(v),
             Cmd::Mesh(f) => {
                 if let Some(i) = self.exportable() {
-                    let d = export::MeshDraft::new(self.doc.expressions[i].id.clone(), f);
+                    let id = |i: usize| self.doc.expressions[i].id.clone();
+                    let all = export::visible(&self.doc, &self.engine.model);
+                    let d = export::MeshDraft::new(id(i), all.into_iter().map(id).collect(), f);
                     self.dialog = Some(Dialog::Mesh(Box::new(d)));
                 }
             }
-            Cmd::Image => self.dialog = Some(Dialog::Image(ImageDraft::default())),
+            Cmd::Image | Cmd::Svg => {
+                self.dialog = Some(Dialog::Image(ImageDraft::new(c == Cmd::Svg)));
+            }
+            Cmd::Movie => self.dialog = Some(Dialog::Movie(Box::new(self.movie_draft()))),
+            Cmd::Report => self.pick(Pick::Report),
             Cmd::CopyImage => {
                 let job = self.image_job(self.viewer.shot(2.0, self.settings.dark, false, false));
                 self.spawn(move || {
@@ -1642,7 +1753,7 @@ impl App {
         if !self.notices.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
-        if self.engine.busy() > 0 {
+        if self.engine.busy() > 0 || self.exporting() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         if self.memory.0.elapsed() > Duration::from_secs(1) || self.memory.1 == 0 {

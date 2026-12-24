@@ -4,6 +4,7 @@ use crate::{
     app::App,
     icons::Icon,
     list::item,
+    pieces::Values,
     theme::{self, Tokens},
     widgets::Btn,
 };
@@ -16,7 +17,7 @@ use mathaxis_core::{
     document::Row,
     model::{columnar, Kind},
     program::eval_const,
-    Command, Msg, S,
+    Command, Model, Msg, S,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -259,14 +260,7 @@ impl App {
                 return v.clone();
             }
         }
-        let v = match self.engine.model.rows.get(i).map(|r| &r.kind) {
-            Some(Kind::Table(m)) if t.columns().iter().any(Column::is_formula) => {
-                let e: Vec<_> = m.cols.iter().collect();
-                let v = crate::pieces::value(&self.engine.values);
-                columnar(&e, &m.data, m.rows, &v).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
+        let v = computed(&self.engine.model, i, t, &self.engine.values);
         let v = Arc::new(v);
         self.sheet.computed.insert(row.id.clone(), (k, v.clone()));
         v
@@ -714,5 +708,16 @@ impl App {
             self.set_table(&row.id, t.remove_rows(r..r + 1));
             ui.close();
         }
+    }
+}
+
+/// Columnas calculadas de una tabla; vacío si no tiene ninguna.
+pub fn computed(m: &Model, i: usize, t: &DataTable, v: &Values) -> Vec<Vec<f64>> {
+    match m.rows.get(i).map(|r| &r.kind) {
+        Some(Kind::Table(m)) if t.columns().iter().any(Column::is_formula) => {
+            let e: Vec<_> = m.cols.iter().collect();
+            columnar(&e, &m.data, m.rows, &crate::pieces::value(v)).unwrap_or_default()
+        }
+        _ => Vec::new(),
     }
 }

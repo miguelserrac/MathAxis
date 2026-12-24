@@ -51,6 +51,7 @@ pub mod field;
 pub mod pde;
 pub mod section;
 pub mod tint;
+pub use tint::{painted_mesh, shade_of, spread_scale};
 mod trace;
 mod zone;
 
@@ -100,6 +101,8 @@ pub struct Engine {
     values_key: u64,
     pub play: HashMap<String, Play>,
     pub trails: Trails,
+    /// Sin los controles que solo sirven en la ventana, como la brújula.
+    pub bare: bool,
     /// Construcción a medias, que se dibuja en el espacio.
     pub sketch: Vec<Piece>,
     /// Superficie de una familia con la que se trabaja.
@@ -177,6 +180,7 @@ impl Engine {
             values_key: 0,
             play: HashMap::new(),
             trails: Trails::default(),
+            bare: false,
             sketch: Vec::new(),
             member: None,
             fitted: Default::default(),
@@ -1553,7 +1557,7 @@ impl Engine {
                     cut(mesh::over(&b, dom, &Net::uniform(160, 160), p.tint), &own)
                 }
                 (_, _, Some(t)) => {
-                    tint::painted_mesh(&kind, t, &range, &own, &values, 128, ctl).ok()?
+                    tint::painted_mesh(&kind, t, &range, &own, &values, 128, false, ctl).ok()?
                 }
                 _ => mesh_of(&kind, &range, &own, &values, 128, false, ctl).ok()?,
             };

@@ -3,7 +3,7 @@
 
 use crate::{
     caption,
-    engine::{field::Reading, section::Slice, Engine},
+    engine::{field::Reading, section::Slice, Engine, Space},
     plane::{self, Map},
     theme::{self, Tokens},
 };
@@ -104,9 +104,28 @@ fn legend(
     }
 }
 
+/// Tesela `[x, y, ancho, alto]`, en píxeles, de una imagen grande.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tile(pub [u32; 4]);
+
+impl Tile {
+    /// Parte de un recuadro de `size` píxeles con la esquina en `at` que cae en
+    /// la tesela, medida desde esa esquina.
+    pub fn of(&self, at: [u32; 2], size: [u32; 2]) -> Option<[u32; 4]> {
+        let t = self.0;
+        let lo = [0, 1].map(|k| t[k].max(at[k]) - at[k]);
+        let hi = [0, 1].map(|k| (t[k] + t[k + 2]).min(at[k] + size[k]).saturating_sub(at[k]));
+        (0..2)
+            .all(|k| hi[k] > lo[k])
+            .then(|| [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]])
+    }
+}
+
 /// Imagen del plano dentro del dibujo de egui.
 struct Show {
     field: Field,
+    /// Esquina, en píxeles.
+    at: [u32; 2],
     frame: u64,
 }
 
@@ -119,8 +138,15 @@ impl egui_wgpu::CallbackTrait for Show {
         _: &mut wgpu::CommandEncoder,
         all: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        let part = match all.get::<Tile>() {
+            Some(t) => match t.of(self.at, self.field.size) {
+                Some(p) => self.field.part(p),
+                None => return Vec::new(),
+            },
+            None => self.field.clone(),
+        };
         if let Some(f) = all.get_mut::<Fields>() {
-            f.prepare(queue, &self.field, self.frame);
+            f.prepare(queue, &part, self.frame);
         }
         Vec::new()
     }
@@ -163,8 +189,10 @@ pub fn paint_plane(
         .iter()
         .any(|(i, _)| matches!(e.model.rows[*i].kind, mathaxis_core::Kind::Complex(_)));
     for (_, f) in images {
+        let k = p.pixels_per_point();
         let show = Show {
             field: f,
+            at: [rect.left(), rect.top()].map(|x| (x * k).round().max(0.0) as u32),
             frame: ctx.cumulative_pass_nr(),
         };
         p.add(egui_wgpu::Callback::new_paint_callback(rect, show));
@@ -476,6 +504,29 @@ pub fn pin(p: &Painter, at: egui::Pos2, s: &str, t: &Tokens) {
     p.galley(r.min + vec2(5.0, 3.0), g, t.text);
 }
 
+/// Escena del espacio para un recuadro, con todo lo que hace falta compilado si
+/// se trabaja sin esperas.
+pub fn scene(
+    rect: Rect,
+    k: f64,
+    doc: &Document,
+    e: &mut Engine,
+    r: &mut Renderer,
+    t: &Tokens,
+) -> (Space, [f64; 2]) {
+    let size = [
+        (f64::from(rect.width()) * k).round().max(1.0),
+        (f64::from(rect.height()) * k).round().max(1.0),
+    ];
+    let mut s = e.space(doc, size, t, &|key| r.failed(key));
+    if e.is_sync() {
+        r.finish(&s.scene);
+        // Lo que no se pudo compilar se rehace con su malla.
+        s = e.space(doc, size, t, &|key| r.failed(key));
+    }
+    (s, size)
+}
+
 /// Prepara la imagen del espacio y dibuja encima los textos.
 ///
 /// `raise` levanta el indicador de orientación sobre los controles.
@@ -495,16 +546,7 @@ pub fn paint_space(
     register: &mut dyn FnMut(&Renderer, bool) -> TextureId,
 ) -> Eye {
     let k = f64::from(p.pixels_per_point());
-    let size = [
-        (f64::from(rect.width()) * k).round().max(1.0),
-        (f64::from(rect.height()) * k).round().max(1.0),
-    ];
-    let mut s = e.space(doc, size, t, &|key| r.failed(key));
-    if e.is_sync() {
-        r.finish(&s.scene);
-        // Lo que no se pudo compilar se rehace con su malla.
-        s = e.space(doc, size, t, &|key| r.failed(key));
-    }
+    let (s, size) = scene(rect, k, doc, e, r, t);
     if s.more {
         p.ctx().request_repaint();
     }
@@ -518,6 +560,23 @@ pub fn paint_space(
         false
     };
     let id = register(r, fresh);
+    overlay(p, rect, doc, e, &s, id, t, background, raise);
+    s.eye
+}
+
+/// Coloca la imagen del espacio y dibuja encima sus textos.
+pub fn overlay(
+    p: &Painter,
+    rect: Rect,
+    doc: &Document,
+    e: &mut Engine,
+    s: &Space,
+    id: TextureId,
+    t: &Tokens,
+    background: bool,
+    raise: f32,
+) {
+    let k = f64::from(p.pixels_per_point());
     let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
     if background {
         p.rect_filled(rect, 0, t.canvas);
@@ -556,7 +615,7 @@ pub fn paint_space(
     }
     let to = caption::screen_of(&s.eye, rect, k);
     caption::paint(&p, rect, doc, e, t, &s.notes, &to);
-    if s.eye.open && doc.view.axes {
+    if s.eye.open && doc.view.axes && !e.bare {
         compass(&p, rect, &s.eye, raise, t);
     }
     legend(&p, rect, doc, e, t, Vec2::ZERO, &[]);
@@ -566,7 +625,6 @@ pub fn paint_space(
             pin(&p, a, &coords_text(q.at, doc.view.coords), t);
         }
     }
-    s.eye
 }
 
 /// Orientación de los ejes, en la esquina inferior derecha.

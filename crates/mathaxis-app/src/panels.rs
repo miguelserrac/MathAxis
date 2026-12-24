@@ -382,9 +382,19 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
                 vec![
                     Do(Cmd::Mesh(MeshFormat::StlBinary)),
                     Do(Cmd::Mesh(MeshFormat::Obj)),
+                    Do(Cmd::Mesh(MeshFormat::ThreeMf)),
+                    Do(Cmd::Mesh(MeshFormat::Glb)),
                 ],
             ),
-            (S::GroupImage, vec![Do(Cmd::Image), Do(Cmd::CopyImage)]),
+            (
+                S::GroupImage,
+                vec![
+                    Do(Cmd::Image),
+                    Do(Cmd::Svg),
+                    Do(Cmd::CopyImage),
+                    Do(Cmd::Movie),
+                ],
+            ),
             (
                 S::GroupData,
                 vec![
@@ -393,7 +403,10 @@ fn ribbon(tab: RibbonTab) -> Vec<(S, Vec<Slot>)> {
                     Do(Cmd::CopyTable),
                 ],
             ),
-            (S::GroupProject, vec![Do(Cmd::Save), Do(Cmd::SaveAs)]),
+            (
+                S::GroupProject,
+                vec![Do(Cmd::Report), Do(Cmd::Save), Do(Cmd::SaveAs)],
+            ),
         ],
     }
 }
@@ -1204,7 +1217,8 @@ impl App {
 
     /// Avisos breves sobre la barra de estado.
     pub fn show_notices(&mut self) {
-        if self.notices.is_empty() {
+        let running = self.exporting();
+        if self.notices.is_empty() && !running {
             return;
         }
         let ctx = self.ctx.clone();
@@ -1215,6 +1229,27 @@ impl App {
             .show(&ctx, |ui| {
                 let t = Tokens::of(ui);
                 ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(e) = self.export.as_ref().filter(|_| running) {
+                    Frame::new()
+                        .fill(t.card)
+                        .stroke(Stroke::new(1.0, t.border))
+                        .corner_radius(theme::RADIUS)
+                        .shadow(ui.visuals().popup_shadow)
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(280.0);
+                            ui.horizontal(|ui| {
+                                let name = self.tf(S::Exporting, &[&e.name]);
+                                let label = egui::Label::new(RichText::new(name).size(12.5));
+                                ui.add_sized([254.0, 18.0], label.truncate());
+                                let stop = Btn::icon(Icon::Close).height(18.0);
+                                if stop.hint(self.t(S::Cancel)).show(ui).clicked() {
+                                    e.ctl.cancel();
+                                }
+                            });
+                            crate::widgets::progress(ui, e.ctl.progress());
+                        });
+                }
                 for (k, n) in self.notices.iter().enumerate() {
                     let line = if n.error { ALERT } else { t.border };
                     Frame::new()
@@ -1274,8 +1309,13 @@ pub fn exports() -> Vec<Cmd> {
         Cmd::Mesh(MeshFormat::StlBinary),
         Cmd::Mesh(MeshFormat::StlAscii),
         Cmd::Mesh(MeshFormat::Obj),
+        Cmd::Mesh(MeshFormat::ThreeMf),
+        Cmd::Mesh(MeshFormat::Glb),
         Cmd::Image,
+        Cmd::Svg,
         Cmd::CopyImage,
+        Cmd::Movie,
+        Cmd::Report,
         Cmd::Data(DataFormat::Csv),
         Cmd::Data(DataFormat::Json),
         Cmd::CopyTable,

@@ -46,7 +46,23 @@ pub fn stl_ascii(m: &Mesh, w: &mut dyn Write) -> io::Result<()> {
 }
 
 pub fn obj(m: &Mesh, w: &mut dyn Write) -> io::Result<()> {
-    writeln!(w, "# MathAxis - mm\no MathAxis")?;
+    objs(&[(m, "MathAxis")], w)
+}
+
+/// Varias mallas en un OBJ, cada una con su nombre.
+pub fn objs(all: &[(&Mesh, &str)], w: &mut dyn Write) -> io::Result<()> {
+    writeln!(w, "# MathAxis - mm")?;
+    let mut first = 1;
+    for (m, name) in all {
+        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        one_obj(m, &name, first, w)?;
+        first += m.points.len() as u32;
+    }
+    Ok(())
+}
+
+fn one_obj(m: &Mesh, name: &str, first: u32, w: &mut dyn Write) -> io::Result<()> {
+    writeln!(w, "o {name}")?;
     for p in &m.points {
         writeln!(w, "v {} {} {}", p[0] as f32, p[1] as f32, p[2] as f32)?;
     }
@@ -54,7 +70,7 @@ pub fn obj(m: &Mesh, w: &mut dyn Write) -> io::Result<()> {
         writeln!(w, "vn {} {} {}", n[0] as f32, n[1] as f32, n[2] as f32)?;
     }
     for t in &m.triangles {
-        let [a, b, c] = t.map(|i| i + 1);
+        let [a, b, c] = t.map(|i| i + first);
         writeln!(w, "f {a}//{a} {b}//{b} {c}//{c}")?;
     }
     Ok(())

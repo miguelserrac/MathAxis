@@ -220,6 +220,7 @@ fn panels_menus_and_dialogs() {
         (Cmd::Mcp, "mcp"),
         (Cmd::About, "acerca"),
         (Cmd::Image, "imagen"),
+        (Cmd::Movie, "animacion"),
         (Cmd::Mesh(mathaxis_app::actions::MeshFormat::Obj), "malla"),
     ] {
         w.exec(c);

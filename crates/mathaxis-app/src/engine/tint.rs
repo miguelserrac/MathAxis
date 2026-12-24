@@ -64,7 +64,7 @@ impl Engine {
         let slot = format!("{}|t", self.slot(&doc.expressions[i]));
         let r = self.heights.get(&slot, k, &mut self.patience, move |ctl| {
             spread(
-                painted_mesh(&kind, &e, &zone, &own, &v, 48, ctl)
+                painted_mesh(&kind, &e, &zone, &own, &v, 48, false, ctl)
                     .ok()?
                     .paint,
             )
@@ -157,6 +157,7 @@ pub fn painted_mesh(
     own: &Own,
     v: &Values,
     n: usize,
+    cap: bool,
     ctl: &Control,
 ) -> Res<Mesh> {
     let val = value(v);
@@ -166,7 +167,7 @@ pub fn painted_mesh(
         let m = mesh::over(&p.prog.bind(&val), d, &Net::uniform(n, n), p.tint);
         return Ok(cut(m, own));
     }
-    let mut m = mesh_of(kind, b, own, v, n, false, ctl)?;
+    let mut m = mesh_of(kind, b, own, v, n, cap, ctl)?;
     let p = Program::one(tint, &["x", "y", "z"])?;
     let bound = p.bind(&val);
     let mut ev = bound.evaluator();
@@ -181,6 +182,11 @@ pub fn shade_of(v: f64, map: mathaxis_core::colormap::Colormap, r: [f64; 2]) -> 
     } else {
         [128; 3]
     }
+}
+
+/// Escala de color de unos valores.
+pub fn spread_scale(v: &[f64], map: mathaxis_core::colormap::Colormap) -> [f64; 2] {
+    scale(spread(v.to_vec()).unwrap_or([0.0, 1.0]), map)
 }
 
 /// Valores entre los que se reparten los colores: unos pocos muy extremos, como

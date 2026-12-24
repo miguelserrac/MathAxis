@@ -8,9 +8,13 @@ use mathaxis_app::{
     actions::{Cmd, DataFormat, MeshFormat},
     dialogs::Dialog,
     export::Solid,
+    movie::What,
     tools::Tool,
 };
-use mathaxis_core::{document::RowType, project};
+use mathaxis_core::{
+    document::{RowType, ViewMode},
+    project,
+};
 
 /// Comprueba que ninguna fila da error y que todas las de cálculo responden.
 fn healthy(w: &mut Window, what: &str) {
@@ -208,7 +212,7 @@ fn everything_is_exported() {
                 if let Some(r) = &d.done {
                     let p = r.as_ref().expect("malla");
                     assert!(p.open);
-                    assert_eq!(p.mesh.is_watertight(), solid != Solid::Open, "{name}");
+                    assert_eq!(p.summary.watertight, solid != Solid::Open, "{name}");
                     break;
                 }
             }
@@ -240,6 +244,69 @@ fn everything_is_exported() {
         .read_info()
         .unwrap();
     assert!(info.info().width > 1000);
+
+    // Vectores, animación e informe se escriben en segundo plano.
+    w.exec(Cmd::Mode(ViewMode::Split));
+    let done = |w: &mut Window| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        while w.app().exporting() {
+            w.0.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(std::time::Instant::now() < end);
+        }
+        w.settle();
+    };
+    let svg = dir.path().join("v.svg");
+    w.exec(Cmd::Svg);
+    w.shot("exportar-svg");
+    w.choose(&svg, |w| {
+        w.0.get_by_label("Elegir destino").click();
+        w.0.step();
+        w.0.step();
+    });
+    done(&mut w);
+    assert!(std::fs::read_to_string(&svg).unwrap().ends_with("</svg>"));
+    let gif = dir.path().join("v.gif");
+    w.exec(Cmd::Movie);
+    if let Some(Dialog::Movie(d)) = &mut w.app().dialog {
+        d.what = What::Camera;
+        d.seconds = 0.5;
+        d.fps = 10;
+        d.width = 480;
+    }
+    w.settle();
+    w.shot("exportar-animacion");
+    w.choose(&gif, |w| {
+        w.0.get_by_label("Elegir destino").click();
+        w.0.step();
+        w.0.step();
+    });
+    done(&mut w);
+    assert!(std::fs::read(&gif).unwrap().starts_with(b"GIF89a"));
+    // Una larga se puede parar, y no deja nada.
+    let long = dir.path().join("larga.gif");
+    w.exec(Cmd::Movie);
+    if let Some(Dialog::Movie(d)) = &mut w.app().dialog {
+        d.what = What::Camera;
+        d.seconds = 60.0;
+        d.width = 1920;
+    }
+    w.settle();
+    w.app().chosen = Some(long.clone());
+    w.0.get_by_label("Elegir destino").click();
+    while !w.app().exporting() {
+        w.0.step();
+    }
+    w.shot("exportando");
+    assert!(w.app().exporting());
+    w.0.get_by_label("Cancelar").click();
+    done(&mut w);
+    assert!(!long.exists());
+    let html = dir.path().join("v.html");
+    w.choose(&html, |w| w.exec(Cmd::Report));
+    done(&mut w);
+    let text = std::fs::read_to_string(&html).unwrap();
+    assert!(text.starts_with("<!DOCTYPE html>") && text.contains("<figure>"));
 
     for (f, name) in [(DataFormat::Csv, "t.csv"), (DataFormat::Json, "t.json")] {
         let file = dir.path().join(name);

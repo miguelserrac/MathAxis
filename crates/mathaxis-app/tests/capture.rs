@@ -1,7 +1,10 @@
 //! Cada ejemplo se dibuja sin ventana, en los dos temas, y no sale vacío.
 
-use mathaxis_app::capture::{shoot, Shot};
-use mathaxis_core::examples;
+use mathaxis_app::capture::{shoot, write_png, Shot, Studio};
+use mathaxis_core::{
+    document::{SimView, ViewMode},
+    examples, Command, Session,
+};
 use mathaxis_render::capture::Image;
 use std::collections::HashSet;
 
@@ -111,7 +114,6 @@ fn alike(a: &Image, b: &Image, colors: usize, part: usize) {
 
 /// Plano sin ejes alrededor de `(x, 0)`; las cuencas de `system`, si lo hay.
 fn plane(rows: &[&str], x: f64, system: &str) -> Image {
-    use mathaxis_core::{document::SimView, Command, Session};
     let (_, device, queue) = mathaxis_render::capture::headless().unwrap();
     let draw = || {
         let mut s = Session::default();
@@ -126,7 +128,7 @@ fn plane(rows: &[&str], x: f64, system: &str) -> Image {
                 .unwrap();
         }
         let mut doc = s.doc().as_ref().clone();
-        doc.view.mode = mathaxis_core::document::ViewMode::D2;
+        doc.view.mode = ViewMode::D2;
         doc.view.plane.center = [x, 0.0];
         doc.view.plane.width = 6.0;
         doc.view.axes = false;
@@ -141,4 +143,106 @@ fn plane(rows: &[&str], x: f64, system: &str) -> Image {
         shoot(&device, &queue, &doc, &Default::default(), &shot).unwrap()
     };
     draw()
+}
+
+/// Una imagen grande se dibuja por partes: no debe notarse en ningún sitio.
+#[test]
+fn tiles_join_without_seams() {
+    let (_, device, queue) = mathaxis_render::capture::headless().unwrap();
+    let mut s = Session::default();
+    for r in [
+        "complex: (z^2 - 1)/(z^2 + 1)",
+        "y = sin(3x)",
+        "z = sin(x) cos(y)",
+        "x^2 + y^2 + z^2 = 2",
+    ] {
+        s.execute(Command::add(r), "").unwrap();
+    }
+    let mut doc = s.doc().as_ref().clone();
+    doc.view.mode = ViewMode::Split;
+    doc.view.occlusion = true;
+    doc.expressions[3].style.opacity = 0.6;
+    let shot = Shot {
+        size: [300, 200],
+        scale: 2.0,
+        dark: true,
+        transparent: false,
+        fit: false,
+    };
+    let draw = |side: u32| {
+        let mut s = Studio::new(&device, &queue, &shot).unwrap();
+        s.side = side;
+        s.image(&doc, &Default::default()).unwrap()
+    };
+    let (whole, parts) = (draw(1024), draw(152));
+    if let Some(dir) = std::env::var_os("MATHAXIS_CAPTURAS") {
+        for (n, i) in [("entera", &whole), ("mosaico", &parts)] {
+            let p = std::path::Path::new(&dir).join(format!("{n}.png"));
+            std::fs::write(p, i.png().unwrap()).unwrap();
+        }
+    }
+    let far = whole
+        .rgba
+        .iter()
+        .zip(&parts.rgba)
+        .filter(|(a, b)| a.abs_diff(**b) > 12)
+        .count();
+    let share = far as f64 / whole.rgba.len() as f64;
+    assert!(share < 1e-3, "{share}");
+}
+
+/// El PNG escrito por bandas es el mismo que el que se guarda de una vez.
+#[test]
+fn streamed_images_match_and_reach_8k() {
+    let (_, device, queue) = mathaxis_render::capture::headless().unwrap();
+    let doc = {
+        let mut s = Session::default();
+        s.execute(Command::add("y = x^2"), "").unwrap();
+        s.doc().as_ref().clone()
+    };
+    let mut shot = Shot {
+        size: [160, 100],
+        scale: 2.0,
+        dark: false,
+        transparent: false,
+        fit: false,
+    };
+    let write = |shot: &Shot| {
+        let mut out = Vec::new();
+        let (play, trails) = Default::default();
+        let ctl = Default::default();
+        let n = write_png(&device, &queue, &doc, &play, &trails, shot, &mut out, &ctl).unwrap();
+        (n, out)
+    };
+    let decode = |b: &[u8]| {
+        let mut r = png::Decoder::new(std::io::Cursor::new(b))
+            .read_info()
+            .unwrap();
+        let mut v = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut v).unwrap();
+        v
+    };
+    let (n, out) = write(&shot);
+    let img = shoot(&device, &queue, &doc, &Default::default(), &shot).unwrap();
+    assert_eq!(n, [320, 200]);
+    assert_eq!(decode(&out), img.rgba);
+    shot.size = [1024, 128];
+    shot.scale = 8.0;
+    let (n, out) = write(&shot);
+    assert_eq!(n, [8192, 1024]);
+    if let Some(dir) = std::env::var_os("MATHAXIS_CAPTURAS") {
+        std::fs::write(std::path::Path::new(&dir).join("8k.png"), &out).unwrap();
+    }
+    let px = decode(&out);
+    assert_eq!(px.len(), 4 * 8192 * 1024);
+    // La curva cruza la imagen: no hay bandas vacías.
+    let row = |y: usize| &px[4 * 8192 * y..4 * 8192 * (y + 1)];
+    let vivid = |y| {
+        row(y)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p: &[u8; 4]| p[0].abs_diff(p[2]) > 60)
+    };
+    assert!(vivid(300) && vivid(480));
 }

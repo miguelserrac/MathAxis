@@ -86,7 +86,24 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
   condiciones en filas aparte: calor, ondas, advección, reacción y difusión, Laplace y
   Poisson. Se animan como perfil, mapa de color o superficie y muestran su estabilidad y
   su error estimado; un problema mal planteado se rechaza con su motivo.
+- **Color por expresión**: cada superficie se puede colorear por altura, pendiente,
+  curvatura o cualquier fórmula, con su escala a la vista.
+- **Transparencia correcta** entre superficies que se cruzan, sin depender del orden, y
+  sombras de contacto opcionales.
+- **Curvas de intersección** entre superficies y con planos: `intersect(f, g)`.
+- **Sección interactiva**: un plano que se arrastra en 3D y su corte en la vista 2D.
+- **Textos anclados** a puntos y curvas, con fórmulas maquetadas y valores.
+- Las superficies se dibujan con más detalle donde más se curvan.
+- **Animaciones** en GIF, APNG o secuencia de PNG: giro de la cámara, barrido de un
+  parámetro o una simulación, con su duración, fotogramas por segundo y tamaño.
+- Imágenes PNG de hasta 8192 píxeles por lado y **SVG** vectorial de la vista 2D.
+- Mallas **3MF** y **GLB** con color, además de STL y OBJ, de un objeto o de todos los
+  visibles.
+- **Informe** del proyecto en una sola página HTML, sin scripts.
+- Las exportaciones largas avanzan en segundo plano y se pueden cancelar.
 - Mapas de color Viridis, Cividis, Magma, gris y uno para cantidades con signo.
+- MCP: `set_section`, `export_image`, `export_animation` y `export_report`; `.3mf`, `.glb`
+  y `all_visible` en `export_mesh`.
 - MCP: `lyapunov`, `basins` y `solve_pde`.
 - Sistemas preparados: Duffing, Robertson, Van der Pol rígido, doble pozo, calor, cuerda
   vibrante, Burgers, membrana, Laplace y Gray-Scott.

@@ -438,7 +438,7 @@ fn set_clip(c: &Ctx, a: ClipArgs) -> Res {
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum ThemeArg {
+pub(super) enum ThemeArg {
     Dark,
     Light,
 }

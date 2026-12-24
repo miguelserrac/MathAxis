@@ -124,6 +124,28 @@ fn a_client_works_on_the_open_window() {
     assert_eq!(size, 84 + 50 * v["triangles"].as_u64().unwrap());
     let v = c.call("export_data", json!({ "id": id, "path": file("a.csv") }));
     assert_eq!(v["columns"], json!(["x", "y", "z"]));
+    let v = c.call(
+        "export_mesh",
+        json!({ "all_visible": true, "path": file("a.3mf"), "resolution": 32 }),
+    );
+    assert!(v["objects"].as_u64().unwrap() >= 1);
+    assert!(std::fs::read(file("a.3mf")).unwrap().starts_with(b"PK"));
+    let v = c.call(
+        "export_image",
+        json!({ "path": file("a.png"), "width": 3840, "height": 2160 }),
+    );
+    assert_eq!((&v["width"], &v["height"]), (&json!(3840), &json!(2160)));
+    let before = w.app().doc.clone();
+    let v = c.call(
+        "export_animation",
+        json!({ "path": file("a.gif"), "motion": "camera", "seconds": 0.4, "fps": 10,
+                "width": 320, "height": 200 }),
+    );
+    assert_eq!((&v["frames"], &v["width"]), (&json!(4), &json!(320)));
+    c.call("export_report", json!({ "path": file("a.html") }));
+    let page = std::fs::read_to_string(file("a.html")).unwrap();
+    assert!(page.contains("lang=\"en\"") && !page.contains("<script"));
+    assert_eq!(w.app().doc, before);
 
     // Los cambios se deshacen desde la ventana.
     c.call("remove_expression", json!({ "ids": [id] }));

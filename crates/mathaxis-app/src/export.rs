@@ -3,19 +3,25 @@
 use crate::{
     actions::MeshFormat,
     app::{App, Event, Pick},
-    engine::{around, mesh_of, solid_body, Own, Range3},
+    engine::{around, mesh_of, painted_mesh, shade_of, solid_body, spread_scale, Own, Range3},
+    pieces::Values,
 };
 use mathaxis_core::{
-    document::{Document, SpaceMode},
+    colormap::Colormap,
+    document::{Document, Fill, SpaceMode},
     model::Kind,
-    Msg, S,
+    Expr, Model, Msg, S,
 };
 use mathaxis_geometry::{
     mesh::{Mesh, Summary},
+    scene::{glb, threemf, Part},
     write,
 };
 use mathaxis_numeric::Control;
-use std::sync::{atomic::AtomicU64, atomic::Ordering, Arc};
+use std::{
+    io::Write,
+    sync::{atomic::AtomicU64, atomic::Ordering, Arc},
+};
 
 /// Cómo se cierra una superficie abierta.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,22 +48,92 @@ pub struct MeshOptions {
     pub region: Option<Range3>,
 }
 
-pub struct Prepared {
+/// Un objeto con su color.
+pub struct Body {
     pub mesh: Mesh,
+    pub name: String,
+    /// Uno para todo el objeto o uno por punto.
+    pub colors: Vec<[u8; 4]>,
+}
+
+pub struct Prepared {
+    pub bodies: Vec<Body>,
     pub summary: Summary,
-    /// La superficie original no encierra un volumen.
+    /// Alguna de las superficies originales no encierra un volumen.
     pub open: bool,
     /// Región a la que se ha limitado, si la superficie no se acaba sola.
     pub region: Option<Range3>,
 }
 
+/// Lo que hace falta de una fila para exportarla.
+#[derive(Clone)]
+pub struct Item {
+    name: String,
+    kind: Kind,
+    own: Own,
+    /// Valores de cada miembro de una familia.
+    all: Vec<Values>,
+    color: [u8; 3],
+    opacity: f32,
+    paint: Option<Paint>,
+}
+
+/// Color según una expresión.
+#[derive(Clone)]
+struct Paint {
+    by: Expr,
+    map: Colormap,
+    range: Option<[f64; 2]>,
+}
+
+impl Item {
+    pub fn of(doc: &Document, m: &Model, i: usize, v: &Values) -> Option<Item> {
+        let kind = crate::engine::exportable(&m.rows.get(i)?.kind)?;
+        let row = &doc.expressions[i];
+        let s = &row.style;
+        let by = s.paint().and_then(|t| m.tint(&kind, t).ok());
+        let c = crate::plane::hex(&row.color);
+        Some(Item {
+            name: row.input.clone(),
+            all: crate::pieces::members(&m.rows[i].kind, v),
+            own: s.domain.clone(),
+            color: [c.r(), c.g(), c.b()],
+            opacity: if s.fill == Fill::Solid {
+                1.0
+            } else {
+                s.opacity
+            },
+            paint: by.map(|by| Paint {
+                by,
+                map: s.colormap,
+                range: s.tint_range,
+            }),
+            kind,
+        })
+    }
+}
+
+/// Filas visibles que se pueden exportar.
+pub fn visible(doc: &Document, m: &Model) -> Vec<usize> {
+    (0..m.rows.len())
+        .filter(|i| {
+            let row = &doc.expressions[*i];
+            row.visible && crate::engine::exportable(&m.rows[*i].kind).is_some()
+        })
+        .collect()
+}
+
 /// Exportación en curso.
 pub struct MeshDraft {
+    /// Objeto elegido y todos los visibles que se pueden exportar.
     pub row: String,
+    pub all: Vec<String>,
+    /// Se exportan todos juntos.
+    pub every: bool,
     pub format: MeshFormat,
     pub options: MeshOptions,
     /// Opciones a las que corresponde lo calculado o lo que se calcula.
-    pub asked: Option<MeshOptions>,
+    pub asked: Option<(MeshOptions, bool)>,
     job: u64,
     pub done: Option<Result<Arc<Prepared>, Msg>>,
 }
@@ -65,9 +141,11 @@ pub struct MeshDraft {
 static JOB: AtomicU64 = AtomicU64::new(1);
 
 impl MeshDraft {
-    pub fn new(row: String, format: MeshFormat) -> MeshDraft {
+    pub fn new(row: String, all: Vec<String>, format: MeshFormat) -> MeshDraft {
         MeshDraft {
             row,
+            all,
+            every: false,
             format,
             options: MeshOptions {
                 scale: 10.0,
@@ -89,16 +167,51 @@ impl MeshDraft {
     }
 }
 
-/// Calcula la malla de una superficie con las opciones dadas.
+/// Calcula las mallas de unos objetos con las opciones dadas.
 pub fn build(
-    kind: &Kind,
-    own: &Own,
+    items: &[Item],
     doc: &Document,
-    all: &[crate::pieces::Values],
     o: &MeshOptions,
     ctl: &Control,
 ) -> Result<Prepared, Msg> {
-    if all.len() > crate::pieces::SOLIDS {
+    let mut out = Prepared {
+        bodies: Vec::new(),
+        summary: Mesh::default().summary(),
+        open: false,
+        region: None,
+    };
+    let mut joined = Mesh::default();
+    for (k, item) in items.iter().enumerate() {
+        let (body, open, region) = match one(item, doc, o, ctl) {
+            // Entre varios, uno que no llega a la región elegida no molesta.
+            Err(e) if items.len() > 1 && e == Msg::from(S::EmptyMesh) => continue,
+            r => r?,
+        };
+        joined.append(&Mesh {
+            paint: Vec::new(),
+            ..body.mesh.clone()
+        });
+        out.bodies.push(body);
+        out.open |= open;
+        out.region = out.region.or(region);
+        ctl.set_progress((k + 1) as f64 / items.len() as f64);
+    }
+    if out.bodies.is_empty() {
+        return Err(S::EmptyMesh.into());
+    }
+    out.summary = joined.summary();
+    Ok(out)
+}
+
+/// Malla de un objeto, si estaba abierto y la región que lo limita.
+fn one(
+    item: &Item,
+    doc: &Document,
+    o: &MeshOptions,
+    ctl: &Control,
+) -> Result<(Body, bool, Option<Range3>), Msg> {
+    let (kind, own) = (&item.kind, &item.own);
+    if item.all.len() > crate::pieces::SOLIDS {
         let n = crate::pieces::SOLIDS.to_string();
         return Err(Msg::with(S::FamilyTooBig, [n]));
     }
@@ -108,7 +221,7 @@ pub fn build(
         SpaceMode::Open => {
             let mut hull: Option<Range3> = None;
             let mut open = false;
-            for v in all {
+            for v in &item.all {
                 match solid_body(kind, own, v, ctl)? {
                     None => open = true,
                     Some(r) => {
@@ -127,8 +240,12 @@ pub fn build(
     let b = whole.or(region).unwrap_or(doc.view.bounds.axes());
     // Los sólidos implícitos se cierran con las caras de la región.
     let mut m = Mesh::default();
-    for v in all {
-        m.append(&mesh_of(kind, &b, own, v, o.cells, true, ctl)?);
+    for v in &item.all {
+        let part = match &item.paint {
+            Some(p) => painted_mesh(kind, &p.by, &b, own, v, o.cells, true, ctl)?,
+            None => mesh_of(kind, &b, own, v, o.cells, true, ctl)?,
+        };
+        m.append(&part);
     }
     let size = b.map(|r| r[1] - r[0]);
     let tol = 1e-7 * size.iter().fold(0.0f64, |a, x| a.max(*x));
@@ -157,63 +274,92 @@ pub fn build(
         };
     }
     m.orient();
-    let summary = m.summary();
-    Ok(Prepared {
+    let a = (item.opacity * 255.0).round() as u8;
+    let full = |[r, g, b]: [u8; 3]| [r, g, b, a];
+    let colors = match &item.paint {
+        Some(p) if m.paint.len() == m.points.len() => {
+            let r = p.range.unwrap_or_else(|| spread_scale(&m.paint, p.map));
+            m.paint
+                .iter()
+                .map(|v| full(shade_of(*v, p.map, r)))
+                .collect()
+        }
+        _ => vec![full(item.color)],
+    };
+    let body = Body {
         mesh: m,
-        summary,
-        open,
-        region: region.filter(|_| doc.view.space == SpaceMode::Open),
-    })
+        name: item.name.clone(),
+        colors,
+    };
+    let region = region.filter(|_| doc.view.space == SpaceMode::Open);
+    Ok((body, open, region))
 }
 
-pub fn encode(m: &Mesh, f: MeshFormat) -> std::io::Result<Vec<u8>> {
-    let mut out = Vec::new();
+pub fn encode(p: &Prepared, f: MeshFormat, out: &mut dyn Write) -> std::io::Result<()> {
+    let joined = || {
+        let mut m = Mesh::default();
+        for b in &p.bodies {
+            m.append(&b.mesh);
+        }
+        m
+    };
+    let parts = || -> Vec<Part> {
+        p.bodies
+            .iter()
+            .map(|b| Part {
+                mesh: &b.mesh,
+                name: &b.name,
+                colors: &b.colors,
+            })
+            .collect()
+    };
     match f {
-        MeshFormat::StlBinary => write::stl_binary(m, &mut out)?,
-        MeshFormat::StlAscii => write::stl_ascii(m, &mut out)?,
-        MeshFormat::Obj => write::obj(m, &mut out)?,
+        MeshFormat::StlBinary => write::stl_binary(&joined(), out),
+        MeshFormat::StlAscii => write::stl_ascii(&joined(), out),
+        MeshFormat::Obj => {
+            let all: Vec<_> = p.bodies.iter().map(|b| (&b.mesh, &*b.name)).collect();
+            write::objs(&all, out)
+        }
+        MeshFormat::ThreeMf => threemf(&parts(), out),
+        MeshFormat::Glb => glb(&parts(), out),
     }
-    Ok(out)
 }
 
 impl App {
     /// Lanza el cálculo si han cambiado las opciones.
     pub fn prepare_mesh(&self, d: &mut MeshDraft) {
-        if d.asked.as_ref() == Some(&d.options) {
+        let ask = (d.options.clone(), d.every);
+        if d.asked.as_ref() == Some(&ask) {
             return;
         }
-        let row = self.doc.index(&d.row).ok();
-        let kind = row.and_then(|i| crate::engine::exportable(&self.engine.model.rows[i].kind));
-        let own = row
-            .map(|i| self.doc.expressions[i].style.domain.clone())
-            .unwrap_or_default();
-        d.asked = Some(d.options.clone());
+        d.asked = Some(ask);
         d.job = JOB.fetch_add(1, Ordering::Relaxed);
-        let Some(kind) = kind else {
+        let one = std::slice::from_ref(&d.row);
+        let ids = if d.every { &d.all[..] } else { one };
+        let items: Vec<Item> = ids
+            .iter()
+            .filter_map(|id| self.doc.index(id).ok())
+            .filter_map(|i| Item::of(&self.doc, &self.engine.model, i, &self.engine.values))
+            .collect();
+        if items.is_empty() {
             d.done = Some(Err(S::WhyMesh.into()));
             return;
-        };
+        }
         d.done = None;
-        let (job, o) = (d.job, d.options.clone());
-        let doc = self.doc.clone();
-        let v = row.map_or(Vec::new(), |i| {
-            crate::pieces::members(&self.engine.model.rows[i].kind, &self.engine.values)
-        });
+        let (job, o, doc) = (d.job, d.options.clone(), self.doc.clone());
         self.spawn(move || {
-            let r = build(&kind, &own, &doc, &v, &o, &Control::default());
+            let r = build(&items, &doc, &o, &Control::default());
             Some(Event::Mesh(job, Box::new(r)))
         });
     }
 
     /// Escribe la malla ya calculada donde elija el usuario.
     pub fn write_mesh(&mut self, p: &Prepared, f: MeshFormat) {
-        match encode(&p.mesh, f) {
-            Ok(b) => {
-                let (ext, name) = match f {
-                    MeshFormat::Obj => ("obj", S::ObjFile),
-                    _ => ("stl", S::StlFile),
-                };
-                self.pick(Pick::Write(Arc::new(b), ext, name));
+        let mut out = Vec::new();
+        match encode(p, f, &mut out) {
+            Ok(()) => {
+                let (ext, name) = f.file();
+                self.pick(Pick::Write(Arc::new(out), ext, name));
             }
             Err(e) => self.error(e.to_string()),
         }

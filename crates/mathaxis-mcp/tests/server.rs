@@ -2,7 +2,7 @@
 
 use mathaxis_core::{document::View, table::Table, Command, Document};
 use mathaxis_mcp::{
-    host::{MeshFile, MeshRequest, Shot, TableRequest},
+    host::{ExportFile, ExportRequest, MeshFile, MeshRequest, Shot, TableRequest},
     Host, Hub, McpConfig, McpServer,
 };
 use mathaxis_numeric::Control;
@@ -22,18 +22,34 @@ impl Host for Plain {
     fn capture(&self, _: &Document, s: &Shot) -> Result<(Vec<u8>, [u32; 2]), String> {
         Ok((b"png".to_vec(), s.size))
     }
+    fn export(
+        &self,
+        _: &Document,
+        r: &ExportRequest,
+        p: &std::path::Path,
+        _: &Control,
+    ) -> Result<ExportFile, String> {
+        std::fs::write(p, format!("{r:?}")).unwrap();
+        Ok(ExportFile {
+            path: p.to_owned(),
+            bytes: 1,
+            pixels: None,
+            frames: None,
+        })
+    }
     fn fit(&self, _: &Document, _: Option<&[usize]>) -> Option<View> {
         None
     }
     fn mesh(
         &self,
         _: &Document,
-        _: usize,
+        _: Option<usize>,
         _: &MeshRequest,
         _: &Control,
     ) -> Result<MeshFile, String> {
         Ok(MeshFile {
             bytes: b"solid".to_vec(),
+            objects: 1,
             triangles: 1,
             size: [1.0; 3],
             watertight: false,
@@ -143,7 +159,7 @@ fn handshake_and_catalog() {
     assert_eq!(r.post(note, &[]).0, 202);
     let v = r.rpc("tools/list", json!({}));
     let tools = v["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 48);
+    assert_eq!(tools.len(), 51);
     let get = tools.iter().find(|t| t["name"] == "get_scene").unwrap();
     assert_eq!(get["annotations"]["readOnlyHint"], true);
     // Los clientes leen los esquemas en inglés.
@@ -603,6 +619,43 @@ fn files_are_protected() {
         .bad("export_data", json!({ "path": text(&a, "../b/m.csv") }))
         .contains(".."));
     r.ok("export_data", out(&a, "m.csv"));
+    // Las exportaciones largas siguen las mismas reglas.
+    let to = |n: &str| json!({ "path": text(&a, n) });
+    r.ok("export_image", to("m2.png"));
+    assert!(r.bad("export_image", to("m2.png")).contains("overwrite"));
+    r.ok("export_image", to("m.svg"));
+    assert!(std::fs::read_to_string(a.join("m.svg"))
+        .unwrap()
+        .starts_with("Svg("));
+    r.ok("export_report", to("m.html"));
+    assert!(r.bad("export_report", to("m.pdf")).contains(".html"));
+    let film = |n: &str, more: Value| {
+        let mut v = json!({ "path": text(&a, n), "motion": "camera" });
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    };
+    r.ok("export_animation", film("g.gif", json!({})));
+    let told = std::fs::read_to_string(a.join("g.gif")).unwrap();
+    assert!(told.contains("Turn(360.0)") && told.contains("film: Gif"));
+    let bad = |v: Value| r.bad("export_animation", v);
+    assert!(bad(film("h.gif", json!({ "transparent": true }))).contains("GIF"));
+    assert!(bad(film("h.gif", json!({ "png_sequence": true }))).contains(".png"));
+    assert!(bad(film("h.gif", json!({ "motion": "parameter" }))).contains("parameter"));
+    let q = json!({ "motion": "parameter", "parameter": "q" });
+    assert!(bad(film("h.gif", q)).contains("no parameter"));
+    std::fs::write(a.join("h-0001.png"), "x").unwrap();
+    let many = film("h.png", json!({ "png_sequence": true }));
+    assert!(bad(many).contains("h-0001.png"));
+    let v = r.ok(
+        "export_mesh",
+        json!({ "all_visible": true, "path": text(&a, "m.3mf") }),
+    );
+    assert_eq!(v["objects"], 1);
+    assert!(r
+        .bad("export_mesh", json!({ "path": text(&a, "m.glb") }))
+        .contains("all_visible"));
     r.ok("capture_view", json!({ "path": text(&a, "m.png") }));
     assert!(a.join("m.png").exists() && !b.join("m.stl").exists());
 }
@@ -714,7 +767,7 @@ fn stdio_bridge() {
         json!({ "name": "add_expression", "arguments": { "inputs": ["y = x"] } }),
     );
     assert_eq!(b.read()["result"]["serverInfo"]["name"], "mathaxis");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 48);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 51);
     assert_eq!(b.read()["result"]["isError"], false);
     assert!(r
         .hub
@@ -770,7 +823,7 @@ fn bridge_works_with_the_window_closed() {
     );
     b.ask(4, "resources/list", json!({}));
     assert_eq!(b.read()["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 48);
+    assert_eq!(b.read()["result"]["tools"].as_array().unwrap().len(), 51);
     let v = b.read();
     assert_eq!(v["result"]["isError"], true);
     let text = v["result"]["content"][0]["text"].as_str().unwrap();

@@ -13,6 +13,8 @@ categories.workspace = true
 [dependencies]
 mathaxis-core.workspace = true
 rayon.workspace = true
+miniz_oxide = { workspace = true, features = ["with-alloc"] }
+crc32fast.workspace = true
 
 [lints]
 workspace = true

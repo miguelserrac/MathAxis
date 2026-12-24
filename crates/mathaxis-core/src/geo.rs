@@ -109,7 +109,7 @@ pub enum Skin {
     /// `f(x, y, z) = 0` donde se cumplen las condiciones.
     Level { f: Expr, only: Vec<Cond> },
     /// Paramétrica, o en coordenadas cilíndricas o esféricas.
-    Sheet(Surface),
+    Sheet(Box<Surface>),
 }
 
 impl<T> Geo<T> {

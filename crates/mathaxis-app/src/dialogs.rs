@@ -5,13 +5,14 @@ use crate::{
     app::{App, Pending, Pick},
     export::{MeshDraft, Solid},
     icons::Icon,
+    movie::MovieDraft,
     recovery,
     settings::GpuChoice,
     theme::{self, Tokens},
     widgets::{self, card, field, kv, section, segmented, Btn, Kind},
 };
 use egui::{vec2, Align, DragValue, Id, Label, Layout, Modal, RichText, ScrollArea, TextEdit, Ui};
-use mathaxis_core::{num::fmt_sig, project, Lang, S};
+use mathaxis_core::{document::ViewMode, num::fmt_sig, project, Lang, S};
 use mathaxis_mcp::McpConfig;
 use std::path::PathBuf;
 
@@ -28,23 +29,41 @@ pub enum Dialog {
     About(bool),
     Mesh(Box<MeshDraft>),
     Image(ImageDraft),
+    Movie(Box<MovieDraft>),
 }
 
 /// Opciones de una imagen.
 #[derive(Clone, Copy, Debug)]
 pub struct ImageDraft {
-    /// Píxeles por punto.
-    scale: u32,
-    transparent: bool,
-    fit: bool,
+    pub svg: bool,
+    pub width: Width,
+    pub transparent: bool,
+    pub fit: bool,
 }
 
-impl Default for ImageDraft {
-    fn default() -> Self {
+/// Tamaño de una imagen: un múltiplo del visor o su ancho en píxeles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Width {
+    Times(u32),
+    Pixels(u32),
+}
+
+impl ImageDraft {
+    pub fn new(svg: bool) -> Self {
         ImageDraft {
-            scale: 2,
+            svg,
+            width: Width::Times(2),
             transparent: false,
             fit: false,
+        }
+    }
+
+    /// Píxeles por punto para un visor de `size` puntos.
+    pub fn scale(&self, size: [u32; 2]) -> f32 {
+        let most = crate::capture::MAX_SIDE as f32 / size[0].max(size[1]) as f32;
+        match self.width {
+            Width::Times(k) => (k as f32).min(most),
+            Width::Pixels(w) => (w as f32 / size[0] as f32).min(most),
         }
     }
 }
@@ -65,7 +84,7 @@ pub struct McpDraft {
 }
 
 /// Resultado de mostrar un diálogo.
-enum Next {
+pub enum Next {
     Keep(Dialog),
     Close,
 }
@@ -317,12 +336,12 @@ const SYNTAX: &[(S, &[(&str, S)])] = &[
     ),
 ];
 
-fn title(ui: &mut Ui, text: &str) {
+pub(crate) fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::strong(16.0)));
     ui.add_space(4.0);
 }
 
-fn note(ui: &mut Ui, text: &str) {
+pub(crate) fn note(ui: &mut Ui, text: &str) {
     let c = Tokens::of(ui).text2;
     ui.label(RichText::new(text).color(c));
 }
@@ -338,7 +357,7 @@ fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// Botones inferiores, con el principal a la derecha.
-fn footer(ui: &mut Ui, cancel: &str, ok: &str, enabled: bool) -> (bool, bool) {
+pub(crate) fn footer(ui: &mut Ui, cancel: &str, ok: &str, enabled: bool) -> (bool, bool) {
     row(ui, |ui| {
         let b = Btn::new(ok).kind(Kind::Primary).height(28.0);
         let ok = ui.add_enabled_ui(enabled, |ui| b.show(ui)).inner;
@@ -374,6 +393,7 @@ impl App {
                     Dialog::About(l) => self.about_dialog(ui, l),
                     Dialog::Mesh(m) => self.mesh_dialog(ui, m),
                     Dialog::Image(d) => self.image_dialog(ui, d),
+                    Dialog::Movie(d) => self.movie_dialog(ui, d),
                 }
             });
         let dismissed = r.should_close();
@@ -778,9 +798,18 @@ impl App {
                 (MeshFormat::StlBinary, "STL"),
                 (MeshFormat::StlAscii, self.t(S::StlAscii)),
                 (MeshFormat::Obj, "OBJ"),
+                (MeshFormat::ThreeMf, "3MF"),
+                (MeshFormat::Glb, "GLB"),
             ];
             segmented(ui, &mut d.format, &items)
         });
+        // Un archivo puede llevar todo lo que se ve.
+        if d.all.len() > 1 {
+            field(ui, self.t(S::MeshWhat), |ui| {
+                let items = [(false, self.t(S::MeshOne)), (true, self.t(S::MeshAll))];
+                segmented(ui, &mut d.every, &items)
+            });
+        }
         let o = &mut d.options;
         field(ui, self.t(S::MmPerUnit), |ui| {
             let w = DragValue::new(&mut o.scale)
@@ -828,7 +857,7 @@ impl App {
             o.region = endless;
             // Lo calculado ya corresponde a esa región.
             if let (Some(a), Some(_)) = (&mut d.asked, endless) {
-                a.region = endless;
+                a.0.region = endless;
             }
         }
         if let Some(r) = &mut o.region {
@@ -865,7 +894,7 @@ impl App {
                     (S::NotWatertight, t.warn_text())
                 };
                 widgets::kv_color(ui, self.t(S::Mesh), self.t(text), c);
-                if s.watertight {
+                if s.watertight && p.bodies.len() == 1 {
                     kv(
                         ui,
                         self.t(S::Volume),
@@ -895,20 +924,42 @@ impl App {
 
     fn image_dialog(&mut self, ui: &mut Ui, mut d: ImageDraft) -> Next {
         let t = Tokens::of(ui);
-        title(ui, self.t(S::ExportPng));
-        field(ui, self.t(S::Resolution), |ui| {
-            segmented(
-                ui,
-                &mut d.scale,
-                &[(1, "1×"), (2, "2×"), (3, "3×"), (4, "4×")],
-            )
-        });
+        let plane = self.doc.view.mode != ViewMode::D3;
+        title(ui, self.t(if d.svg { S::ExportSvg } else { S::ExportPng }));
+        if plane {
+            field(ui, self.t(S::Format), |ui| {
+                segmented(ui, &mut d.svg, &[(false, "PNG"), (true, "SVG")])
+            });
+        }
+        let mut shot = self
+            .viewer
+            .shot(1.0, self.settings.dark, d.transparent, d.fit);
+        if d.svg {
+            // Solo la mitad del plano si la vista está dividida.
+            let [w, h] = shot.size.map(|x| x as f32);
+            let all = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h));
+            if let (Some(r), _) = crate::stage::split(all, self.doc.view.mode) {
+                shot.size = [r.width() as u32, r.height() as u32];
+            }
+        } else {
+            field(ui, self.t(S::Resolution), |ui| {
+                let items = [
+                    (Width::Times(1), "1×"),
+                    (Width::Times(2), "2×"),
+                    (Width::Times(4), "4×"),
+                    (Width::Pixels(3840), "4K"),
+                    (Width::Pixels(7680), "8K"),
+                ];
+                segmented(ui, &mut d.width, &items)
+            });
+            shot.scale = d.scale(shot.size);
+        }
         ui.checkbox(&mut d.transparent, self.t(S::TransparentBackground));
         ui.checkbox(&mut d.fit, self.t(S::FitContent));
-        let px = self
-            .viewer
-            .size
-            .map(|v| (v * d.scale as f32).round() as u32);
+        if d.svg {
+            note(ui, self.t(S::SvgNote));
+        }
+        let px = shot.size.map(|v| (v as f32 * shot.scale).round() as u32);
         ui.label(
             RichText::new(format!("{} × {} px", px[0], px[1]))
                 .font(theme::mono(11.0))
@@ -917,11 +968,11 @@ impl App {
         match footer(ui, self.t(S::Cancel), self.t(S::ChooseLocation), true) {
             (true, _) => return Next::Close,
             (_, true) => {
-                let shot = {
-                    let dark = self.settings.dark;
-                    self.viewer.shot(d.scale as f32, dark, d.transparent, d.fit)
-                };
-                self.pick(Pick::Image(shot));
+                self.pick(if d.svg {
+                    Pick::Svg(shot)
+                } else {
+                    Pick::Image(shot)
+                });
                 return Next::Close;
             }
             _ => {}

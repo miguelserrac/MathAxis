@@ -1,6 +1,7 @@
 //! MathAxis: interfaz, motor de dibujo y servidor integrado.
 
 pub mod actions;
+pub mod animate;
 pub mod app;
 pub mod bottom;
 pub mod caption;
@@ -14,18 +15,21 @@ pub mod geometry;
 pub mod icons;
 pub mod inspector;
 pub mod list;
+pub mod movie;
 pub mod palette;
 pub mod panels;
 pub mod pieces;
 pub mod plane;
 pub mod recovery;
 pub mod remote;
+pub mod report;
 pub mod revive;
 pub mod settings;
 pub mod sheet;
 pub mod slice;
 pub mod space;
 pub mod stage;
+pub mod svg;
 pub mod theme;
 pub mod tools;
 pub mod viewer;

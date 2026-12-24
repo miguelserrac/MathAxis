@@ -9,6 +9,7 @@ pub mod implicit2;
 pub mod mesh;
 pub mod net;
 pub mod pick;
+pub mod scene;
 pub mod sheet;
 pub mod surface;
 pub mod ticks;

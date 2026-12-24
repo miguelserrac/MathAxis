@@ -4,6 +4,7 @@ use crate::{
     actions::{BottomTab, Cmd, DataFormat},
     app::{App, Pick},
     dynamics::Source,
+    engine::Engine,
     icons::Icon,
     list::show_line,
     pieces::Values,
@@ -14,8 +15,9 @@ use egui::{pos2, vec2, DragValue, Id, Margin, RichText, ScrollArea, Sense, Strok
 use mathaxis_core::{
     model::{Curve, Kind},
     num::fmt_sig,
+    strings::fill,
     table::Table,
-    Calc, Document, Program, S,
+    Calc, Document, Lang, Program, S,
 };
 use std::sync::Arc;
 
@@ -397,63 +399,9 @@ impl App {
     fn system_summary(&mut self, ui: &mut Ui, i: usize, src: &Source) -> bool {
         let t = Tokens::of(ui);
         let key = src.key();
-        let mut lines: Vec<String> = Vec::new();
-        if src.is_pde() {
-            let Some(Ok(s)) = self.engine.last_pde(&key).map(|r| &**r) else {
-                return false;
-            };
-            let n = s.nodes[..s.dims].iter().map(|n| n.to_string());
-            let n = n.collect::<Vec<_>>().join(" × ");
-            let last = s.times.last().map_or("—".into(), |t| fmt_sig(*t, 5));
-            for (v, r) in s.vars.iter().zip(&s.range) {
-                let k = [&n, &last, &fmt_sig(r[0], 6), &fmt_sig(r[1], 6)];
-                lines.push(format!("{v}: {}", self.tf(S::PdeSummary, &k.map(|x| &**x))));
-            }
-        }
-        let run = match self.engine.solution(&key).map(|r| &**r) {
-            Some(Ok(r)) => Some(r),
-            _ if src.is_pde() => None,
-            _ => return false,
+        let Some(lines) = system_lines(&self.engine, src, self.lang()) else {
+            return false;
         };
-        let tracks = run.map_or(&[][..], |r| &r.tracks);
-        for (k, x) in tracks.iter().enumerate() {
-            let last = x.t.last().copied().unwrap_or(0.0);
-            let end = if x.is_empty() {
-                Vec::new()
-            } else {
-                x.state(x.len() - 1).to_vec()
-            };
-            let end = run
-                .iter()
-                .flat_map(|r| &r.states)
-                .zip(end)
-                .map(|(n, v)| format!("{n} = {}", fmt_sig(v, 7)))
-                .collect::<Vec<_>>()
-                .join(",  ");
-            lines.push(self.tf(
-                S::TrackSummary,
-                &[
-                    &(k + 1).to_string(),
-                    &x.steps.to_string(),
-                    &x.rejected.to_string(),
-                    &fmt_sig(last, 5),
-                    &end,
-                ],
-            ));
-        }
-        if let Some(r) = run.filter(|r| !r.orbit.is_empty()) {
-            let last = r.orbit.last().copied().unwrap_or(f64::NAN);
-            lines.push(self.tf(
-                S::OrbitSummary,
-                &[
-                    &(r.first + r.orbit.len() as i64 - 1).to_string(),
-                    &fmt_sig(last, 9),
-                ],
-            ));
-        }
-        if let Some(d) = run.and_then(|r| r.diagram.as_ref()) {
-            lines.push(self.tf(S::DiagramSummary, &[&d.points.len().to_string()]));
-        }
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!("{}", i + 1))
@@ -658,4 +606,71 @@ fn grid(ui: &mut Ui, d: &Table, t: &Tokens) {
                     }
                 });
         });
+}
+
+/// Resumen de la última solución de un sistema.
+pub fn system_lines(e: &Engine, src: &Source, l: Lang) -> Option<Vec<String>> {
+    let tf = |s: S, a: &[&str]| {
+        let a: Vec<String> = a.iter().map(|x| (*x).to_owned()).collect();
+        fill(s.text(l), &a)
+    };
+    let key = src.key();
+    let mut lines: Vec<String> = Vec::new();
+    if src.is_pde() {
+        let Some(Ok(s)) = e.last_pde(&key).map(|r| &**r) else {
+            return None;
+        };
+        let n = s.nodes[..s.dims].iter().map(|n| n.to_string());
+        let n = n.collect::<Vec<_>>().join(" × ");
+        let last = s.times.last().map_or("—".into(), |t| fmt_sig(*t, 5));
+        for (v, r) in s.vars.iter().zip(&s.range) {
+            let k = [&n, &last, &fmt_sig(r[0], 6), &fmt_sig(r[1], 6)];
+            lines.push(format!("{v}: {}", tf(S::PdeSummary, &k.map(|x| &**x))));
+        }
+    }
+    let run = match e.solution(&key).map(|r| &**r) {
+        Some(Ok(r)) => Some(r),
+        _ if src.is_pde() => None,
+        _ => return None,
+    };
+    let tracks = run.map_or(&[][..], |r| &r.tracks);
+    for (k, x) in tracks.iter().enumerate() {
+        let last = x.t.last().copied().unwrap_or(0.0);
+        let end = if x.is_empty() {
+            Vec::new()
+        } else {
+            x.state(x.len() - 1).to_vec()
+        };
+        let end = run
+            .iter()
+            .flat_map(|r| &r.states)
+            .zip(end)
+            .map(|(n, v)| format!("{n} = {}", fmt_sig(v, 7)))
+            .collect::<Vec<_>>()
+            .join(",  ");
+        lines.push(tf(
+            S::TrackSummary,
+            &[
+                &(k + 1).to_string(),
+                &x.steps.to_string(),
+                &x.rejected.to_string(),
+                &fmt_sig(last, 5),
+                &end,
+            ],
+        ));
+    }
+    if let Some(r) = run.filter(|r| !r.orbit.is_empty()) {
+        let last = r.orbit.last().copied().unwrap_or(f64::NAN);
+        lines.push(tf(
+            S::OrbitSummary,
+            &[
+                &(r.first + r.orbit.len() as i64 - 1).to_string(),
+                &fmt_sig(last, 9),
+            ],
+        ));
+    }
+    if let Some(d) = run.and_then(|r| r.diagram.as_ref()) {
+        lines.push(tf(S::DiagramSummary, &[&d.points.len().to_string()]));
+    }
+    Some(lines)
 }

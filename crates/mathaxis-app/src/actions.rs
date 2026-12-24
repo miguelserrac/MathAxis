@@ -16,6 +16,20 @@ pub enum MeshFormat {
     StlBinary,
     StlAscii,
     Obj,
+    ThreeMf,
+    Glb,
+}
+
+impl MeshFormat {
+    /// Extensión y nombre del tipo de archivo.
+    pub fn file(self) -> (&'static str, S) {
+        match self {
+            MeshFormat::StlBinary | MeshFormat::StlAscii => ("stl", S::StlFile),
+            MeshFormat::Obj => ("obj", S::ObjFile),
+            MeshFormat::ThreeMf => ("3mf", S::ThreeMfFile),
+            MeshFormat::Glb => ("glb", S::GlbFile),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +143,9 @@ pub enum Cmd {
     SimView(SimView),
     Mesh(MeshFormat),
     Image,
+    Svg,
+    Movie,
+    Report,
     CopyImage,
     Data(DataFormat),
     CopyTable,
@@ -277,6 +294,9 @@ impl Cmd {
             Cmd::SimView(SimView::Lyapunov) => I::Lyapunov,
             Cmd::Mesh(_) => I::Cube,
             Cmd::Image | Cmd::CopyImage => I::Image,
+            Cmd::Svg => I::Curve,
+            Cmd::Movie => I::Film,
+            Cmd::Report => I::Note,
             Cmd::Data(_) => I::Table,
             Cmd::Go(_) => I::Curve,
         }
@@ -386,6 +406,11 @@ impl Cmd {
             Cmd::Mesh(MeshFormat::StlBinary) => S::ExportStl,
             Cmd::Mesh(MeshFormat::StlAscii) => S::ExportStlText,
             Cmd::Mesh(MeshFormat::Obj) => S::ExportObj,
+            Cmd::Mesh(MeshFormat::ThreeMf) => S::ExportThreeMf,
+            Cmd::Mesh(MeshFormat::Glb) => S::ExportGlb,
+            Cmd::Svg => S::ExportSvg,
+            Cmd::Movie => S::ExportMovie,
+            Cmd::Report => S::ExportReport,
             Cmd::Image => S::ExportPng,
             Cmd::CopyImage => S::CopyImage,
             Cmd::Data(DataFormat::Csv) => S::ExportCsv,
@@ -399,6 +424,11 @@ impl Cmd {
     pub fn short(&self) -> S {
         match self {
             Cmd::Mesh(MeshFormat::StlBinary) => S::ShortStl,
+            Cmd::Mesh(MeshFormat::ThreeMf) => S::ShortThreeMf,
+            Cmd::Mesh(MeshFormat::Glb) => S::ShortGlb,
+            Cmd::Svg => S::ShortSvg,
+            Cmd::Movie => S::ShortMovie,
+            Cmd::Report => S::ShortReport,
             Cmd::Mesh(_) => S::ShortObj,
             Cmd::Image => S::ShortPng,
             Cmd::Make(m) => m.short(),

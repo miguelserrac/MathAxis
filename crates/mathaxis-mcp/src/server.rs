@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn every_tool_is_described() {
         let all = announced();
-        assert_eq!(all.len(), 48);
+        assert_eq!(all.len(), 51);
         for t in &all {
             assert!(
                 t.description.as_ref().is_some_and(|d| d.len() > 20),

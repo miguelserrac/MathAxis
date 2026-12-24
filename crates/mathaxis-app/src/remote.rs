@@ -3,24 +3,25 @@
 
 use crate::{
     actions::MeshFormat,
+    animate::{self, Film, Motion, Movie},
     app::App,
     bottom::{row_table, TableForm},
     capture::{self, shoot},
-    engine::{exportable, Engine, Play},
-    export::{build, encode, MeshOptions, Solid},
+    engine::{Engine, Play},
+    export::{build, encode, visible, Item, MeshOptions, Solid},
     pieces::{value, Values},
     plane::Map,
-    stage,
+    report, stage, svg,
 };
 use egui::{pos2, vec2, Rect};
-use mathaxis_core::{document::View, table::Table, Document, Lang, Model, Msg};
+use mathaxis_core::{document::View, project, table::Table, Document, Lang, Model, Msg, S};
 use mathaxis_mcp::{
-    host::{self, MeshFile, MeshRequest, MeshSolid, Shot, TableRequest},
+    host::{self, ExportFile, ExportRequest, MeshFile, MeshRequest, MeshSolid, Shot, TableRequest},
     Host, McpServer, Request, ServerState,
 };
 use mathaxis_numeric::{system, Control};
 use parking_lot::Mutex;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 /// Estado de la ventana que ven los hilos del servidor.
 pub struct Look {
@@ -46,20 +47,24 @@ fn values(doc: &Document, m: &Model, ctl: &Control) -> Values {
     Arc::new(v)
 }
 
+/// `dark` es el tema de la ventana.
+fn shot(s: &Shot, dark: bool) -> capture::Shot {
+    capture::Shot {
+        size: s.size,
+        scale: s.scale,
+        dark: s.dark.unwrap_or(dark),
+        transparent: s.transparent,
+        fit: s.fit,
+    }
+}
+
 impl Host for Remote {
     fn capture(&self, doc: &Document, s: &Shot) -> Result<(Vec<u8>, [u32; 2]), String> {
         let (d, q, play, dark) = {
             let l = self.0.lock();
             (l.device.clone(), l.queue.clone(), l.play.clone(), l.dark)
         };
-        let shot = capture::Shot {
-            size: s.size,
-            scale: s.scale,
-            dark: s.dark.unwrap_or(dark),
-            transparent: s.transparent,
-            fit: s.fit,
-        };
-        let img = shoot(&d, &q, doc, &play, &shot)?;
+        let img = shoot(&d, &q, doc, &play, &shot(s, dark))?;
         Ok((img.png()?, [img.width, img.height]))
     }
 
@@ -91,25 +96,23 @@ impl Host for Remote {
     fn mesh(
         &self,
         doc: &Document,
-        row: usize,
+        row: Option<usize>,
         r: &MeshRequest,
         ctl: &Control,
     ) -> Result<MeshFile, String> {
         let m = Model::build(doc);
-        if let Some(e) = m.rows.get(row).and_then(|r| r.error.as_ref()) {
+        if let Some(e) = row.and_then(|i| m.rows.get(i)?.error.as_ref()) {
             return Err(en(e.msg.clone()));
         }
-        let own = doc
-            .expressions
-            .get(row)
-            .map(|r| r.style.domain.clone())
-            .unwrap_or_default();
-        let kind = m
-            .rows
-            .get(row)
-            .and_then(|r| exportable(&r.kind))
-            .ok_or("Only surfaces can be exported as a mesh.")?;
-        let all = crate::pieces::members(&m.rows[row].kind, &values(doc, &m, ctl));
+        let v = values(doc, &m, ctl);
+        let rows = row.map_or_else(|| visible(doc, &m), |i| vec![i]);
+        let items: Vec<Item> = rows
+            .into_iter()
+            .filter_map(|i| Item::of(doc, &m, i, &v))
+            .collect();
+        if items.is_empty() {
+            return Err("Only surfaces can be exported as a mesh.".into());
+        }
         let o = MeshOptions {
             scale: r.scale,
             cells: r.cells,
@@ -122,19 +125,112 @@ impl Host for Remote {
             // Como en la primera versión, la zona de referencia por defecto.
             region: Some(r.region.unwrap_or(doc.view.bounds.axes())),
         };
-        let p = build(&kind, &own, doc, &all, &o, ctl).map_err(en)?;
+        let p = build(&items, doc, &o, ctl).map_err(en)?;
         let f = match r.format {
             host::MeshFormat::StlBinary => MeshFormat::StlBinary,
             host::MeshFormat::StlAscii => MeshFormat::StlAscii,
             host::MeshFormat::Obj => MeshFormat::Obj,
+            host::MeshFormat::ThreeMf => MeshFormat::ThreeMf,
+            host::MeshFormat::Glb => MeshFormat::Glb,
         };
+        let mut bytes = Vec::new();
+        encode(&p, f, &mut bytes).map_err(|e| e.to_string())?;
         Ok(MeshFile {
-            bytes: encode(&p.mesh, f).map_err(|e| e.to_string())?,
-            triangles: p.mesh.triangles.len(),
-            size: p.mesh.extent().map(|r| r[1] - r[0]),
-            watertight: p.mesh.is_watertight(),
+            bytes,
+            objects: p.bodies.len(),
+            triangles: p.summary.triangles,
+            size: p.summary.size,
+            watertight: p.summary.watertight,
             region: p.region,
         })
+    }
+
+    fn export(
+        &self,
+        doc: &Document,
+        r: &ExportRequest,
+        path: &Path,
+        ctl: &Control,
+    ) -> Result<ExportFile, String> {
+        let (d, q, play, dark, size) = {
+            let l = self.0.lock();
+            let (d, q) = (l.device.clone(), l.queue.clone());
+            (d, q, l.play.clone(), l.dark, l.size)
+        };
+        let trails = Default::default();
+        let done = |pixels, frames| {
+            let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
+            Ok(ExportFile {
+                path: path.to_owned(),
+                bytes,
+                pixels,
+                frames,
+            })
+        };
+        let wrong = |e| Msg::with(S::DrawFailed, [e]);
+        match r {
+            ExportRequest::Image(s) => {
+                let s = shot(s, dark);
+                let px = project::write_with(path, |out| {
+                    capture::write_png(&d, &q, doc, &play, &trails, &s, out, ctl).map_err(wrong)
+                });
+                done(Some(px.map_err(en)?), None)
+            }
+            ExportRequest::Svg(s) => {
+                let s = shot(s, dark);
+                let text = svg::plane(&d, &q, doc, &play, &trails, &s).map_err(en)?;
+                project::write_atomic(path, text.as_bytes()).map_err(en)?;
+                done(None, None)
+            }
+            ExportRequest::Report { title, lang } => {
+                let look = report::Look {
+                    lang: *lang,
+                    name: title.clone(),
+                    size: size.map(|x| x.round().max(64.0) as u32),
+                };
+                let text = report::html(&d, &q, doc, &play, &trails, &look, ctl).map_err(en)?;
+                project::write_atomic(path, text.as_bytes()).map_err(en)?;
+                done(None, None)
+            }
+            ExportRequest::Movie(s, m) => {
+                let s = shot(s, dark);
+                let m = Movie {
+                    motion: match &m.motion {
+                        host::Motion::Turn(a) => Motion::Turn(*a),
+                        host::Motion::Sweep {
+                            name,
+                            from,
+                            to,
+                            back,
+                        } => Motion::Sweep {
+                            name: name.clone(),
+                            from: *from,
+                            to: *to,
+                            back: *back,
+                        },
+                        host::Motion::Run { system, from, to } => Motion::Run {
+                            system: system.clone(),
+                            span: [*from, *to],
+                        },
+                    },
+                    seconds: m.seconds,
+                    fps: m.fps,
+                    film: match m.film {
+                        host::Film::Gif => Film::Gif,
+                        host::Film::Apng => Film::Apng,
+                        host::Film::Frames => Film::Frames,
+                    },
+                };
+                let x = animate::write(&d, &q, doc, &play, &trails, &s, &m, path, ctl);
+                let x = x.map_err(en)?;
+                Ok(ExportFile {
+                    path: x.path,
+                    bytes: x.bytes,
+                    pixels: Some(x.pixels),
+                    frames: Some(x.frames),
+                })
+            }
+        }
     }
 
     fn table(&self, doc: &Document, r: &TableRequest, ctl: &Control) -> Result<Table, String> {

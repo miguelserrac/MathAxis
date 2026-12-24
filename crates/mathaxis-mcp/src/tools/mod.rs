@@ -6,6 +6,7 @@ mod batch;
 mod calc;
 mod data;
 mod dynamics;
+mod export;
 mod geometry;
 mod project;
 mod scene;
@@ -145,6 +146,7 @@ pub fn catalog() -> &'static [Tool] {
         v.extend(dynamics::tools());
         v.extend(view::tools());
         v.extend(project::tools());
+        v.extend(export::tools());
         v.extend(batch::tools());
         v
     })

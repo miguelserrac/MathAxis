@@ -263,7 +263,7 @@ pub fn figure_of(m: &Model, i: usize) -> Option<Geo> {
             dim: 3,
             f: s.value.clone(),
         },
-        Kind::Surface(s) => Geo::Skin(Box::new(Skin::Sheet((**s).clone()))),
+        Kind::Surface(s) => Geo::Skin(Box::new(Skin::Sheet(s.clone()))),
         Kind::Implicit { dim: 3, f, only } => Geo::level(f.clone(), only.clone()),
         _ => return None,
     })

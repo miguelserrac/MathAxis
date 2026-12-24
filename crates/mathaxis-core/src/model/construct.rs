@@ -535,13 +535,13 @@ fn sheet(p: &[Expr], a: Range, b: Range) -> Res<Geo> {
     let [x, y, z] = p else {
         return Err(S::SurfaceNeeds3.into());
     };
-    Ok(Geo::Skin(Box::new(Skin::Sheet(Surface {
+    Ok(Geo::Skin(Box::new(Skin::Sheet(Box::new(Surface {
         form: SurfaceForm::Param,
         vars: [a.var, b.var],
         dom: [Dom::Fixed(a.lo, a.hi), Dom::Fixed(b.lo, b.hi)],
         pos: [x.clone(), y.clone(), z.clone()],
         value: Expr::int(0),
-    }))))
+    })))))
 }
 
 fn is_coordinate(v: &str) -> bool {
