@@ -78,7 +78,7 @@ impl Window {
     }
 
     /// Queda alguna imagen del plano por terminar.
-    fn painting(&mut self) -> bool {
+    pub fn painting(&mut self) -> bool {
         let gpu = self.app().gpu.renderer.clone();
         let r = gpu.read();
         let f = r.callback_resources.get::<mathaxis_render::Fields>();

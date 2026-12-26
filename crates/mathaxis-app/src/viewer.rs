@@ -23,7 +23,7 @@ use mathaxis_core::{
     S,
 };
 use mathaxis_numeric::answer::Mark;
-use mathaxis_render::{camera::OPEN_DISTANCE, Eye, Quality};
+use mathaxis_render::{camera::OPEN_DISTANCE, Eye, Fields, Quality};
 use std::{
     collections::HashMap,
     sync::Arc,
@@ -1084,7 +1084,8 @@ impl App {
             })
             .collect();
         let compiling = self.renderer.pending();
-        if running.is_empty() && !compiling {
+        let drawing = self.is_blank();
+        if running.is_empty() && !compiling && !drawing {
             return;
         }
         let area = Rect::from_min_size(full.min + vec2(10.0, 10.0), vec2(230.0, 30.0));
@@ -1113,14 +1114,24 @@ impl App {
                         }
                     });
                 }
-                if compiling {
-                    ui.label(
-                        RichText::new(self.t(S::Compiling))
-                            .size(11.0)
-                            .color(t.text2),
-                    );
+                for (on, s) in [(compiling, S::Compiling), (drawing, S::Computing)] {
+                    if on {
+                        ui.label(RichText::new(self.t(s)).size(11.0).color(t.text2));
+                    }
                 }
             });
+    }
+
+    /// Una imagen del plano se está calculando y no hay otra que enseñar.
+    fn is_blank(&self) -> bool {
+        let rows = self.doc.expressions.iter();
+        let mut rows = rows.filter(|r| self.engine.is_drawing(&r.id)).peekable();
+        if rows.peek().is_none() {
+            return false;
+        }
+        let g = self.gpu.renderer.read();
+        let f = g.callback_resources.get::<Fields>();
+        f.is_some_and(|f| rows.any(|r| !f.shows(&r.id)))
     }
 }
 

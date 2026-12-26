@@ -105,6 +105,8 @@ pub struct Engine {
     decimals: bool,
     /// Sin los controles que solo sirven en la ventana, como la brújula.
     pub bare: bool,
+    /// Resolución de las imágenes del plano respecto a la pantalla.
+    pub scale: f64,
     /// Lo que tapa la barra de reproducción de la ventana.
     pub player: Option<egui::Rect>,
     /// Construcción a medias, que se dibuja en el espacio.
@@ -186,6 +188,7 @@ impl Engine {
             trails: Trails::default(),
             decimals: false,
             bare: false,
+            scale: 1.0,
             player: None,
             sketch: Vec::new(),
             member: None,
@@ -405,6 +408,14 @@ impl Engine {
         self.heights.sweep();
         self.nets.sweep();
         self.domains.sweep();
+    }
+
+    /// Olvida las imágenes de la CPU: las filas de otro proyecto pueden tener
+    /// los mismos identificadores.
+    pub fn forget_images(&mut self) {
+        // La segunda pasada quita lo que la primera marca como no usado.
+        self.rasters.sweep();
+        self.rasters.sweep();
     }
 
     pub fn is_sync(&self) -> bool {

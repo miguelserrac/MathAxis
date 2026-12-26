@@ -2,10 +2,8 @@ struct Blit {
     // Esquina y tamaño, en la textura, de lo que ocupa el recuadro.
     corner: vec2f,
     size: vec2f,
-    // Parte de la textura ya calculada; 1 si el destino guarda luz lineal.
-    done: f32,
+    // 1 si el destino guarda luz lineal.
     linear: f32,
-    pad: vec2f,
 }
 @group(0) @binding(0) var<uniform> b: Blit;
 @group(0) @binding(1) var image: texture_2d<f32>;
@@ -26,7 +24,7 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
 @fragment
 fn fs(v: Out) -> @location(0) vec4f {
     let c = textureSampleLevel(image, smooth_, v.uv, 0.0);
-    if (any(v.uv < vec2f(0.0)) || v.uv.x > 1.0 || v.uv.y > b.done) { discard; }
+    if (any(v.uv < vec2f(0.0)) || any(v.uv > vec2f(1.0))) { discard; }
     if (b.linear < 0.5 || c.a <= 0.0) { return c; }
     let s = c.rgb / c.a;
     let low = s / 12.92;

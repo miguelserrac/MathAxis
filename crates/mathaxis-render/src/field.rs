@@ -15,7 +15,7 @@ use std::{
     num::NonZeroU64,
     sync::{
         mpsc::{channel, Receiver, Sender},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
 };
 
@@ -131,6 +131,8 @@ pub enum Source {
         look: Look,
     },
     Raster(Arc<Raster>),
+    /// La CPU aún la calcula: se sigue viendo la última imagen.
+    Waiting,
 }
 
 /// Lo que hay que dibujar en un recuadro del plano.
@@ -169,31 +171,70 @@ impl Field {
         }
     }
 
-    fn key(&self) -> u64 {
-        let mut h = DefaultHasher::new();
-        self.opacity.to_bits().hash(&mut h);
-        match &self.source {
-            Source::Shader {
-                shader,
-                params,
-                look,
-            } => {
-                shader.key.hash(&mut h);
-                let points = look.points.iter().flat_map(|(p, t)| p.iter().chain([t]));
-                params
-                    .iter()
-                    .chain(look.look.iter().flatten())
-                    .chain(points)
-                    .for_each(|x| x.to_bits().hash(&mut h));
-                self.size.hash(&mut h);
-                for x in self.center.iter().chain(&self.unit) {
-                    x.to_bits().hash(&mut h);
-                }
-            }
-            Source::Raster(r) => Arc::as_ptr(r).hash(&mut h),
+    fn view(&self) -> View {
+        View {
+            center: self.center,
+            unit: self.unit,
+            size: self.size,
         }
-        h.finish()
     }
+}
+
+/// Parte del plano que ocupa una imagen, con su tamaño en píxeles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct View {
+    center: [f64; 2],
+    unit: [f64; 2],
+    size: [u32; 2],
+}
+
+impl View {
+    fn range(&self) -> [[f64; 2]; 2] {
+        [0, 1].map(|k| {
+            let h = self.unit[k] * f64::from(self.size[k]) / 2.0;
+            [self.center[k] - h, self.center[k] + h]
+        })
+    }
+
+    /// Esquina y tamaño de la vista dentro de una imagen que cubre `range`.
+    fn inside(&self, range: &[[f64; 2]; 2]) -> [[f64; 2]; 2] {
+        let (mut from, mut size) = ([0.0; 2], [0.0; 2]);
+        for k in 0..2 {
+            let w = range[k][1] - range[k][0];
+            let h = self.unit[k] * f64::from(self.size[k]);
+            size[k] = h / w;
+            let a = if k == 0 {
+                self.center[0] - h / 2.0 - range[0][0]
+            } else {
+                range[1][1] - self.center[1] - h / 2.0
+            };
+            from[k] = a / w;
+        }
+        [from, size]
+    }
+
+    /// Una imagen de la vista `old` sigue siendo útil en esta.
+    fn near(&self, old: &View) -> bool {
+        let [from, size] = self.inside(&old.range());
+        self.size == old.size
+            && (0..2).all(|k| {
+                (0.5..=2.0).contains(&size[k]) && (from[k] + size[k] / 2.0 - 0.5).abs() < 0.5
+            })
+    }
+}
+
+/// Lo que dibuja un sombreador, sin la vista.
+fn content(shader: &FieldShader, params: &[f32], look: &Look, opacity: f32) -> u64 {
+    let mut h = DefaultHasher::new();
+    opacity.to_bits().hash(&mut h);
+    shader.key.hash(&mut h);
+    let points = look.points.iter().flat_map(|(p, t)| p.iter().chain([t]));
+    params
+        .iter()
+        .chain(look.look.iter().flatten())
+        .chain(points)
+        .for_each(|x| x.to_bits().hash(&mut h));
+    h.finish()
 }
 
 /// Sombreadores que el controlador no ha podido compilar.
@@ -215,9 +256,8 @@ struct Block {
 struct Blit {
     from: [f32; 2],
     size: [f32; 2],
-    done: f32,
     linear: f32,
-    pad: [f32; 2],
+    pad: [f32; 3],
 }
 
 struct Layer {
@@ -227,12 +267,45 @@ struct Layer {
     blit: wgpu::Buffer,
     /// Filas ya calculadas.
     rows: u32,
+    /// Vista para la que se calculó; `None` si viene de la CPU o ya no vale.
+    view: Option<View>,
+    /// Zona del plano que cubre.
+    range: [[f64; 2]; 2],
 }
 
+impl Layer {
+    /// Empieza de nuevo para otra vista.
+    fn aim(&mut self, v: View) {
+        self.rows = 0;
+        self.view = Some(v);
+        self.range = v.range();
+    }
+
+    fn is_whole(&self) -> bool {
+        self.rows == self.size[1]
+    }
+
+    /// Lado de un píxel suyo en el plano.
+    fn texel(&self) -> f64 {
+        (self.range[0][1] - self.range[0][0]) / f64::from(self.size[0])
+    }
+}
+
+#[derive(Default)]
 struct Image {
-    key: u64,
-    /// Versión reducida y definitiva.
-    layers: [Option<Layer>; 2],
+    /// Contenido de las capas de la GPU; `None` si lo que se ve es de la CPU.
+    content: Option<u64>,
+    /// Imagen de la CPU que se ve. Una referencia débil impide que otra ocupe
+    /// su dirección y se confunda con ella.
+    raster: Weak<Raster>,
+    /// Vista previa reducida.
+    small: Option<Layer>,
+    /// Última imagen completa.
+    whole: Option<Layer>,
+    /// La que se está calculando. No se ve hasta que está entera.
+    next: Option<Layer>,
+    /// Hay algo dibujado en la vista actual.
+    seen: bool,
     frame: u64,
 }
 
@@ -537,6 +610,8 @@ impl Fields {
             bind,
             blit,
             rows: 0,
+            view: None,
+            range: [[0.0; 2]; 2],
         }
     }
 
@@ -544,126 +619,160 @@ impl Fields {
     pub fn prepare(&mut self, queue: &wgpu::Queue, f: &Field, frame: u64) {
         if frame != self.frame {
             self.frame = frame;
-            self.left = BUDGET;
+            // Lo gastado de más en un fotograma se descuenta del siguiente.
+            self.left = (BUDGET + self.left.min(0.0)).max(BUDGET / 2.0);
             self.more = false;
             self.images.retain(|_, i| i.frame + 2 >= frame);
         }
         if f.size.contains(&0) {
             return;
         }
-        let key = f.key();
+        let mut image = self.images.remove(&f.id).unwrap_or_default();
+        image.frame = frame;
         match &f.source {
-            Source::Raster(r) => {
-                let mut layers = match self.images.remove(&f.id) {
-                    Some(i) if i.key == key => i.layers,
-                    _ => [None, None],
-                };
-                if layers[1].is_none() {
-                    let mut l = self.layer(r.size);
-                    queue.write_texture(
-                        l.texture.as_image_copy(),
-                        &r.rgba,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(4 * r.size[0]),
-                            rows_per_image: None,
-                        },
-                        extent(r.size),
-                    );
-                    l.rows = r.size[1];
-                    layers = [None, Some(l)];
-                }
-                if let Some(l) = &layers[1] {
-                    // Sitio de la vista dentro de la imagen, que suele ser mayor.
-                    let (mut from, mut size) = ([0.0; 2], [0.0; 2]);
-                    for k in 0..2 {
-                        let w = r.range[k][1] - r.range[k][0];
-                        let h = f.unit[k] * f64::from(f.size[k]);
-                        size[k] = (h / w) as f32;
-                        let a = if k == 0 {
-                            f.center[0] - h / 2.0 - r.range[0][0]
-                        } else {
-                            r.range[1][1] - f.center[1] - h / 2.0
-                        };
-                        from[k] = (a / w) as f32;
-                    }
-                    self.place(queue, l, from, size);
-                }
-                let image = Image { key, layers, frame };
-                self.images.insert(f.id.clone(), image);
-            }
+            Source::Waiting => image.next = None,
+            Source::Raster(r) => self.upload(queue, &mut image, r),
             Source::Shader {
                 shader,
                 params,
                 look,
             } => {
-                let Some(pipe) = self.pipeline(shader) else {
-                    // Mientras se compila se sigue viendo la imagen anterior.
-                    if let Some(i) = self.images.get_mut(&f.id) {
-                        i.frame = frame;
-                    }
-                    return;
-                };
-                let old = self.images.remove(&f.id);
-                let same = old.as_ref().is_some_and(|i| i.key == key);
-                let mut layers = old.map_or([None, None], |i| i.layers);
-                let cost = |s: [u32; 2]| f64::from(s[0]) * f64::from(s[1]) * shader.ops;
-                let whole = cost(f.size);
-                let small = f.size.map(|x| x.div_ceil(COARSE));
-                let coarse = whole > BUDGET;
-                if !same {
-                    for (l, size) in layers.iter_mut().zip([small, f.size]) {
-                        match l {
-                            Some(l) if l.size == size => l.rows = 0,
-                            l => *l = None,
-                        }
-                    }
-                    if !coarse {
-                        layers[0] = None;
-                    }
+                // Mientras se compila se sigue viendo la imagen anterior.
+                if let Some(pipe) = self.pipeline(shader) {
+                    self.refine(queue, &pipe, &mut image, f, shader, params, look);
                 }
-                let todo: &[(usize, [u32; 2])] = if coarse && !self.sync {
-                    &[(0, small), (1, f.size)]
-                } else {
-                    &[(1, f.size)]
-                };
-                // Con margen de sobra se suavizan los bordes.
-                let n = if whole * 4.0 < BUDGET { 2.0 } else { 1.0 };
-                for (k, size) in todo {
-                    let mut l = layers[*k].take().unwrap_or_else(|| self.layer(*size));
-                    let samples = if *k == 0 { 1.0 } else { n };
-                    let row = f64::from(size[0]) * shader.ops * f64::from(samples * samples);
-                    while l.rows < size[1] {
-                        // Al menos una franja por fotograma, para acabar siempre.
-                        let can = (self.left / row).max(f64::from(size[1]) / 256.0);
-                        let rows = (can as u32).clamp(1, size[1] - l.rows);
-                        self.strip(queue, &pipe, &l, f, params, look, samples, rows);
-                        l.rows += rows;
-                        self.left -= row * f64::from(rows);
-                        if self.sync {
-                            self.left = BUDGET;
-                        } else if self.left <= 0.0 {
-                            break;
-                        }
-                    }
-                    self.more |= l.rows < size[1];
-                    self.place(queue, &l, [0.0; 2], [1.0; 2]);
-                    layers[*k] = Some(l);
-                    if self.left <= 0.0 {
-                        break;
-                    }
-                }
-                if layers[1].as_ref().is_some_and(|l| l.rows == l.size[1]) {
-                    layers[0] = None;
-                } else {
-                    self.more = true;
-                }
-                let image = Image { key, layers, frame };
-                self.images.insert(f.id.clone(), image);
             }
         }
+        image.seen = false;
+        for l in [&image.small, &image.whole].into_iter().flatten() {
+            image.seen |= self.place(queue, l, f.view());
+        }
+        self.images.insert(f.id.clone(), image);
         if self.more {
             (self.notify)();
+        }
+    }
+
+    fn upload(&self, queue: &wgpu::Queue, image: &mut Image, r: &Arc<Raster>) {
+        if image.content.is_none() && std::ptr::eq(image.raster.as_ptr(), Arc::as_ptr(r)) {
+            return;
+        }
+        let mut l = self.layer(r.size);
+        queue.write_texture(
+            l.texture.as_image_copy(),
+            &r.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * r.size[0]),
+                rows_per_image: None,
+            },
+            extent(r.size),
+        );
+        l.rows = r.size[1];
+        l.range = r.range;
+        *image = Image {
+            raster: Arc::downgrade(r),
+            whole: Some(l),
+            frame: image.frame,
+            ..Default::default()
+        };
+    }
+
+    /// Avanza en la imagen de la vista actual lo que permite el fotograma.
+    #[allow(clippy::too_many_arguments)]
+    fn refine(
+        &mut self,
+        queue: &wgpu::Queue,
+        pipe: &wgpu::RenderPipeline,
+        image: &mut Image,
+        f: &Field,
+        shader: &FieldShader,
+        params: &[f32],
+        look: &Look,
+    ) {
+        let view = f.view();
+        let now = content(shader, params, look, f.opacity);
+        if image.content.is_some_and(|c| c != now) {
+            // Es otra imagen: de la anterior solo se aprovecha la textura.
+            let old = image.whole.take();
+            image.next = image.next.take().or(old);
+            for l in [&mut image.next, &mut image.small].into_iter().flatten() {
+                l.view = None;
+            }
+        }
+        image.content = Some(now);
+        let done = |l: &Option<Layer>| l.as_ref().is_some_and(|l| l.view == Some(view));
+        if done(&image.whole) {
+            (image.small, image.next) = (None, None);
+            return;
+        }
+        let whole = f64::from(f.size[0]) * f64::from(f.size[1]) * shader.ops;
+        // Con margen de sobra se suavizan los bordes.
+        let samples = if whole * 4.0 < BUDGET { 2.0 } else { 1.0 };
+        let cost = whole * f64::from(samples * samples);
+        let draw = |me: &mut Fields, l: &mut Layer, samples: f32, all: bool| {
+            let row = f64::from(l.size[0]) * shader.ops * f64::from(samples * samples);
+            while !l.is_whole() {
+                // Al menos una franja por fotograma, para acabar siempre.
+                let can = if all { BUDGET } else { me.left };
+                let can = (can / row).max(f64::from(l.size[1]) / 256.0);
+                let rows = (can as u32).clamp(1, l.size[1] - l.rows);
+                me.strip(queue, pipe, l, f.opacity, params, look, samples, rows);
+                l.rows += rows;
+                me.left -= row * f64::from(rows);
+                if !all && me.left <= 0.0 {
+                    break;
+                }
+            }
+        };
+        if self.sync || cost <= self.left {
+            // Cabe en este fotograma: no hace falta otra textura.
+            let old = image.whole.take().or(image.next.take());
+            let mut l = old
+                .filter(|l| l.size == f.size)
+                .unwrap_or_else(|| self.layer(f.size));
+            l.aim(view);
+            draw(self, &mut l, samples, true);
+            if self.sync {
+                self.left = BUDGET;
+            }
+            image.whole = Some(l);
+            (image.small, image.next) = (None, None);
+            return;
+        }
+        if !done(&image.small) {
+            // Siempre entera, aunque para eso tenga que ser más pequeña.
+            let k = (whole / BUDGET).sqrt().ceil().max(f64::from(COARSE)) as u32;
+            let size = f.size.map(|x| x.div_ceil(k));
+            let mut l = (image.small.take())
+                .filter(|l| l.size == size)
+                .unwrap_or_else(|| self.layer(size));
+            l.aim(view);
+            draw(self, &mut l, 1.0, true);
+            image.small = Some(l);
+        }
+        // Al moverse se acaba la imagen empezada mientras siga siendo útil: si
+        // se empezara otra en cada fotograma no se completaría ninguna.
+        let mut l = (image.next.take())
+            .filter(|l| l.size == f.size)
+            .unwrap_or_else(|| self.layer(f.size));
+        if !l.view.is_some_and(|v| view.near(&v)) {
+            l.aim(view);
+        }
+        draw(self, &mut l, samples, false);
+        if l.is_whole() {
+            // La textura de la anterior sirve para la siguiente.
+            image.next = image.whole.replace(l);
+            if let Some(l) = &mut image.next {
+                l.view = None;
+            }
+        } else {
+            image.next = Some(l);
+        }
+        if done(&image.whole) {
+            (image.small, image.next) = (None, None);
+        } else {
+            self.more = true;
         }
     }
 
@@ -675,22 +784,23 @@ impl Fields {
         queue: &wgpu::Queue,
         pipe: &wgpu::RenderPipeline,
         l: &Layer,
-        f: &Field,
+        opacity: f32,
         params: &[f32],
         look: &Look,
         samples: f32,
         rows: u32,
     ) {
-        let k = f64::from(f.size[0]) / f64::from(l.size[0]);
-        let j = f64::from(f.size[1]) / f64::from(l.size[1]);
+        let Some(v) = l.view else { return };
+        let k = f64::from(v.size[0]) / f64::from(l.size[0]);
+        let j = f64::from(v.size[1]) / f64::from(l.size[1]);
         let mut b = Block {
             view: [
-                f.center[0] as f32,
-                f.center[1] as f32,
-                (f.unit[0] * k) as f32,
-                (f.unit[1] * j) as f32,
+                v.center[0] as f32,
+                v.center[1] as f32,
+                (v.unit[0] * k) as f32,
+                (v.unit[1] * j) as f32,
             ],
-            size: [l.size[0] as f32, l.size[1] as f32, samples, f.opacity],
+            size: [l.size[0] as f32, l.size[1] as f32, samples, opacity],
             look: look.look,
             params: [[0.0; 4]; 16],
             points: [[0.0; 4]; MAX_POINTS],
@@ -735,22 +845,45 @@ impl Fields {
         queue.submit([e.finish()]);
     }
 
-    fn place(&self, queue: &wgpu::Queue, l: &Layer, from: [f32; 2], size: [f32; 2]) {
+    /// Sitúa la capa en la vista actual y dice si se ve algo de ella.
+    fn place(&self, queue: &wgpu::Queue, l: &Layer, v: View) -> bool {
+        let [from, size] = if l.view == Some(v) {
+            [[0.0; 2], [1.0; 2]]
+        } else {
+            v.inside(&l.range)
+        };
         let b = Blit {
-            from,
-            size,
-            done: l.rows as f32 / l.size[1] as f32,
+            from: from.map(|x| x as f32),
+            size: size.map(|x| x as f32),
             linear: f32::from(u8::from(self.linear)),
-            pad: [0.0; 2],
+            pad: [0.0; 3],
         };
         queue.write_buffer(&l.blit, 0, bytemuck::bytes_of(&b));
+        (0..2).all(|k| from[k] < 1.0 && from[k] + size[k] > 0.0)
+    }
+
+    /// Olvida todas las imágenes.
+    pub fn clear(&mut self) {
+        self.images.clear();
+    }
+
+    /// Hay algo de la imagen que enseñar en la vista actual.
+    pub fn shows(&self, id: &str) -> bool {
+        self.images.get(id).is_some_and(|i| i.seen)
     }
 
     /// Pega la imagen en el recuadro actual.
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'static>, id: &str) {
         let Some(i) = self.images.get(id) else { return };
+        let mut layers = [&i.small, &i.whole].map(Option::as_ref);
+        // Encima, la que tiene más detalle en la vista actual.
+        if let [Some(a), Some(b)] = layers {
+            if a.texel() < b.texel() {
+                layers.reverse();
+            }
+        }
         pass.set_pipeline(&self.blit);
-        for l in i.layers.iter().flatten().filter(|l| l.rows > 0) {
+        for l in layers.into_iter().flatten() {
             pass.set_bind_group(0, &l.bind, &[]);
             pass.draw(0..3, 0..1);
         }

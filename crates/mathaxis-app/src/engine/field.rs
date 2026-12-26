@@ -97,8 +97,12 @@ impl Engine {
     /// Imágenes de las filas visibles para la vista `m`, con su fila.
     pub fn fields(&mut self, doc: &Document, m: &Map, pixels: f64) -> Vec<(usize, Field)> {
         let size = [m.rect.width(), m.rect.height()]
-            .map(|x| (f64::from(x) * pixels).round().clamp(1.0, 16384.0) as u32);
-        let unit = m.unit.map(|u| u / pixels);
+            .map(|x| (f64::from(x) * pixels).round().clamp(1.0, 16384.0));
+        // Con calidad ligera se calculan menos píxeles y se amplían.
+        let less = size.map(|n| (n * self.scale).round().max(1.0));
+        let unit = [0, 1].map(|k| m.unit[k] / pixels * (size[k] / less[k]));
+        let size = less.map(|n| n as u32);
+        let pixels = pixels * self.scale;
         let mut out = Vec::new();
         for (i, pic) in self.pictures(doc, &m.window(pixels)) {
             let id = &doc.expressions[i].id;
@@ -127,8 +131,9 @@ impl Engine {
                     }
                 }
                 None => match self.raster(i, id, pic, m, pixels) {
-                    Some(r) => Paint::Raster(r),
-                    None => continue,
+                    Some(Ok(r)) => Paint::Raster(r),
+                    Some(Err(_)) => continue,
+                    None => Paint::Waiting,
                 },
             };
             out.push((
@@ -241,7 +246,7 @@ impl Engine {
         (!bad).then(|| s.clone())
     }
 
-    /// La misma imagen con doble precisión.
+    /// La misma imagen con doble precisión; `None` si aún no hay ninguna.
     fn raster(
         &mut self,
         i: usize,
@@ -249,11 +254,11 @@ impl Engine {
         pic: Picture,
         m: &Map,
         pixels: f64,
-    ) -> Option<Arc<Raster>> {
+    ) -> Option<Res<Arc<Raster>>> {
         let w = m.window(pixels);
         let row = self.row_key(i);
         let k = key(|k| {
-            k.add(row);
+            k.add(row).num(pixels);
             match &pic {
                 Picture::Domain(_, grid) => k.add(*grid),
                 Picture::Fractal(_, map) => k.add(map.index()),
@@ -272,7 +277,12 @@ impl Engine {
             .get(id, k, &mut self.patience, move |ctl| {
                 raster(&pic, &v, &w, ctl)
             })
-            .and_then(|r| r.as_ref().as_ref().ok().cloned())
+            .map(|r| r.as_ref().clone())
+    }
+
+    /// La CPU lleva un rato calculando la imagen de una fila.
+    pub fn is_drawing(&self, id: &str) -> bool {
+        self.rasters.progress(id).is_some()
     }
 
     /// Fila cuya imagen se lee: la elegida o la última visible, que es la que

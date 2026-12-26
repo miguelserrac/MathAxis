@@ -14,7 +14,7 @@ pub enum GpuChoice {
     Low,
 }
 
-/// Detalle con el que se dibuja el espacio.
+/// Detalle con el que se dibujan el espacio y las imágenes del plano.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Detail {

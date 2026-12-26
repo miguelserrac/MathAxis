@@ -34,7 +34,7 @@ use mathaxis_core::{
 };
 use mathaxis_mcp::{Hub, McpConfig, McpServer, Present};
 use mathaxis_numeric::Control;
-use mathaxis_render::Renderer;
+use mathaxis_render::{Fields, Quality, Renderer};
 use parking_lot::Mutex;
 use std::{
     collections::{HashMap, HashSet},
@@ -235,16 +235,13 @@ impl App {
         };
         let engine = Engine::new(repaint.clone(), false);
         let again = repaint.clone();
-        gpu.renderer
-            .write()
-            .callback_resources
-            .insert(mathaxis_render::Fields::new(
-                &gpu.device,
-                gpu.target_format,
-                engine.broken.clone(),
-                false,
-                move || again(),
-            ));
+        gpu.renderer.write().callback_resources.insert(Fields::new(
+            &gpu.device,
+            gpu.target_format,
+            engine.broken.clone(),
+            false,
+            move || again(),
+        ));
         let mut app = Self {
             hub: Arc::new(Hub::new(repaint.clone())),
             doc: Arc::default(),
@@ -341,6 +338,7 @@ impl App {
         crate::theme::set_accessible(self.settings.accessible);
         crate::theme::style(&self.ctx);
         self.engine.set_decimals(self.settings.decimals);
+        self.engine.scale = self.settings.detail.apply(Quality::STILL).scale;
         self.shown.clear();
         self.ctx.set_theme(if self.settings.dark {
             egui::Theme::Dark
@@ -674,6 +672,11 @@ impl App {
         self.sheet = Default::default();
         self.shown.clear();
         self.viewer.forget();
+        self.engine.forget_images();
+        let all = &mut self.gpu.renderer.write().callback_resources;
+        if let Some(f) = all.get_mut::<Fields>() {
+            f.clear();
+        }
         self.drawables = self.count_drawables();
     }
 
