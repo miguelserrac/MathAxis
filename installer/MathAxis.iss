@@ -1,8 +1,8 @@
 ﻿; Instalador de MathAxis (Inno Setup 6)
-; ISCC.exe /DAppVersion=0.2.0 installer\MathAxis.iss
+; ISCC.exe /DAppVersion=0.2.1 installer\MathAxis.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.2.1"
 #endif
 #define AppName "MathAxis"
 #define AppPublisher "Miguel Serra Cortés"

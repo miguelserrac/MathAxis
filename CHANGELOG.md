@@ -3,6 +3,23 @@
 El formato sigue [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y
 el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 
+## [0.2.1] - 2026-12-26
+
+### Cambiado
+
+- La **calidad gráfica** ligera también calcula con menos resolución las imágenes del
+  plano: coloreado de dominio, fractales, cuencas y mapas de las EDP. Lo que se
+  exporta sale siempre a resolución completa.
+- Icono nuevo.
+
+### Corregido
+
+- Al desplazarse o ampliar una imagen del plano costosa, la parte de abajo se veía a
+  bloques. Ahora se ve la última imagen completa y la nueva aparece de una vez.
+- Un fractal, un coloreado o unas cuencas ya no desaparecen al ampliar mucho: la
+  última imagen sigue a la vista hasta que la CPU termina la nueva. Si no hay ninguna
+  anterior, el visor avisa de que está calculando.
+
 ## [0.2.0] - 2026-12-24
 
 ### Añadido
@@ -188,5 +205,6 @@ el proyecto usa [versionado semántico](https://semver.org/lang/es/).
 - Interfaz en español e inglés con temas oscuro y claro.
 - Instalador para Windows y versión portable.
 
+[0.2.1]: https://github.com/miguelserrac/MathAxis/releases/tag/v0.2.1
 [0.2.0]: https://github.com/miguelserrac/MathAxis/releases/tag/v0.2.0
 [0.1.0]: https://github.com/miguelserrac/MathAxis/releases/tag/v0.1.0

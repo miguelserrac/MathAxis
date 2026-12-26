@@ -2294,7 +2294,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "mathaxis-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "mathaxis-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "mathaxis-geometry"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "mathaxis-core",
@@ -2343,7 +2343,7 @@ dependencies = [
 
 [[package]]
 name = "mathaxis-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "mathaxis-numeric"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "faer",
  "mathaxis-core",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "mathaxis-render"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bytemuck",
  "mathaxis-core",
