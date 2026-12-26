@@ -1,1 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><rect width="256" height="256" rx="54" fill="#17191d"/><path d="M50 40V208H218" fill="none" stroke="#eef0f2" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity=".38"/><path d="M62 176C96 176 98 70 132 70S168 164 208 128" fill="none" stroke="#f57c24" stroke-width="18" stroke-linecap="round"/><circle cx="132" cy="70" r="17" fill="#f4f5f6"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9033"/><stop offset="1" stop-color="#d4570a"/></linearGradient></defs>
+  <rect width="256" height="256" rx="54" fill="url(#bg)"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M108 170 L108 36" stroke="#1d1f23" stroke-width="9" opacity="0.85"/>
+    <path d="M108 170 L220 198" stroke="#1d1f23" stroke-width="9" opacity="0.85"/>
+    <path d="M108 170 L34 206" stroke="#1d1f23" stroke-width="9" opacity="0.85"/>
+    <path d="M88.3 149.7 L89 147.4 L90.3 145.1 L92.1 142.8 L94.4 140.6 L97.1 138.4 L100.3 136.3 L103.8 134.2 L107.7 132.2 L112 130.4 L116.5 128.5 L121.3 126.8 L126.3 125.2 L131.5 123.7 L136.7 122.3 L142 121 L147.3 119.8 L152.5 118.7 L157.7 117.7 L162.7 116.8 L167.5 116 L172 115.4 L176.3 114.7 L180.2 114.2 L183.7 113.8 L186.9 113.4 L189.6 113.1 L191.9 112.8 L193.7 112.6 L195 112.4 L195.7 112.2 L196 112 L195.7 111.8" stroke="#ffd2a8" stroke-width="18"/>
+    <path d="M88.3 69.7 L89 67.4 L90.3 65.1 L92.1 62.8 L94.4 60.6 L97.1 58.4 L100.3 56.3 L103.8 54.2 L107.7 52.2 L112 50.4 L116.5 48.5 L121.3 46.8 L126.3 45.2 L131.5 43.7 L136.7 42.3 L142 41" stroke="#ffd2a8" stroke-width="18"/>
+    <path d="M196 192 L195.7 191.8 L195 191.6 L193.7 191.4 L191.9 191.2 L189.6 190.9 L186.9 190.6 L183.7 190.2 L180.2 189.8 L176.3 189.3 L172 188.6 L167.5 188 L162.7 187.2 L157.7 186.3 L152.5 185.3 L147.3 184.2 L142 183 L136.7 181.7 L131.5 180.3 L126.3 178.8 L121.3 177.2 L116.5 175.5 L112 173.6 L107.7 171.8 L103.8 169.8 L100.3 167.7 L97.1 165.6 L94.4 163.4 L92.1 161.2 L90.3 158.9 L89 156.6 L88.3 154.3 L88 152 L88.3 149.7" stroke="#ffffff" stroke-width="18"/>
+    <path d="M195.7 111.8 L195 111.6 L193.7 111.4 L191.9 111.2 L189.6 110.9 L186.9 110.6 L183.7 110.2 L180.2 109.8 L176.3 109.3 L172 108.6 L167.5 108 L162.7 107.2 L157.7 106.3 L152.5 105.3 L147.3 104.2 L142 103 L136.7 101.7 L131.5 100.3 L126.3 98.8 L121.3 97.2 L116.5 95.5 L112 93.6 L107.7 91.8 L103.8 89.8 L100.3 87.7 L97.1 85.6 L94.4 83.4 L92.1 81.2 L90.3 78.9 L89 76.6 L88.3 74.3 L88 72 L88.3 69.7" stroke="#ffffff" stroke-width="18"/>
+  </g>
+</svg>
