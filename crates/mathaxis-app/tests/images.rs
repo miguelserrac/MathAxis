@@ -114,12 +114,17 @@ fn a_deep_project_says_it_is_computing() {
     let row = "complex: mandelbrot(z^2 + c, 5000)".to_owned();
     w.app().insert(vec![row], mathaxis_core::S::Paste);
     look(&mut w, [0.249999, 0.0], 1e-9);
-    for _ in 0..8 {
-        w.0.step();
+    w.0.step();
+    // Una fila nueva se encuadra sola a los pocos segundos; un proyecto que se
+    // abre, no.
+    w.app().viewer.fit = false;
+    for _ in 0..3 {
         w.0.render().unwrap();
         assert!(!shows(&mut w), "se ve la imagen de otro proyecto");
-        std::thread::sleep(Duration::from_millis(50));
+        w.0.step();
     }
+    // El aviso espera un poco, para no parpadear con lo que es rápido.
+    std::thread::sleep(Duration::from_millis(300));
     w.0.step();
     let notes = w.0.query_all_by_label("Calculando…").count();
     assert!(notes >= 2, "falta el aviso del visor");
